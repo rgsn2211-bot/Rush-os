@@ -7,6 +7,14 @@ import { z } from "zod";
  */
 
 const fils = z.number().int().nonnegative();
+/**
+ * A per-unit cost RATE, in fils. Deliberately NOT an integer: one purchase or
+ * base unit routinely costs a fraction of a fil (lids at 0.00533 BHD/pc = 5.33
+ * fils/pc, milk at 0.00054 BHD/ml = 0.54 fils/ml), and rounding that to a whole
+ * fil is a large relative error. Money AMOUNTS — line totals, register cash,
+ * stock value — still use `fils` and stay integers.
+ */
+const filsRate = z.number().nonnegative();
 const positive = z.number().positive();
 
 export const expiryModeSchema = z.enum(["required", "optional", "not_needed"]);
@@ -69,7 +77,7 @@ export type ProductGroupCreateInput = z.infer<typeof productGroupCreateSchema>;
 export const purchaseItemSchema = z.object({
   inventoryItemId: z.string().uuid(),
   purchaseQty: positive, // in purchase units
-  unitCostFils: fils, // per purchase unit
+  unitCostFils: filsRate, // per purchase unit (may be a fraction of a fil)
   expiryDate: z.string().date().optional(),
 });
 
@@ -86,7 +94,7 @@ export type PurchaseCreateInput = z.infer<typeof purchaseCreateSchema>;
 export const workerPurchaseItemSchema = z.object({
   inventoryItemId: z.string().uuid(),
   purchaseQty: positive,
-  unitCostFils: fils.default(0),
+  unitCostFils: filsRate.default(0),
   expiryDate: z.string().date().optional(),
 });
 
@@ -103,7 +111,7 @@ export type WorkerPurchaseCreateInput = z.infer<
 
 export const purchaseApproveItemSchema = z.object({
   purchaseItemId: z.string().uuid(),
-  unitCostFils: fils,
+  unitCostFils: filsRate,
 });
 
 export const purchaseApproveSchema = z.object({
@@ -121,7 +129,7 @@ export type PurchaseApproveInput = z.infer<typeof purchaseApproveSchema>;
 export const purchaseOrderItemSchema = z.object({
   inventoryItemId: z.string().uuid(),
   purchaseQty: positive,
-  unitCostFils: fils.default(0),
+  unitCostFils: filsRate.default(0),
   expiryDate: z.string().date().optional(),
 });
 
@@ -140,7 +148,7 @@ export type PurchaseOrderCreateInput = z.infer<typeof purchaseOrderCreateSchema>
 export const purchaseReceiveItemSchema = z.object({
   purchaseItemId: z.string().uuid(),
   purchaseQty: positive,
-  unitCostFils: fils.optional(),
+  unitCostFils: filsRate.optional(),
   expiryDate: z.string().date().optional(),
 });
 

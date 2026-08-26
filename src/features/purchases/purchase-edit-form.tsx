@@ -8,7 +8,11 @@ import type {
   Purchase,
   PurchaseItem,
 } from "@/types/inventory";
-import { formatFils, bhdToFils, filsToBhd } from "@/lib/calculations/currency";
+import {
+  formatFils,
+  formatFilsRate,
+  bhdRateToFils,
+} from "@/lib/calculations/currency";
 import { purchaseToBaseQty } from "@/lib/calculations/costing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -71,7 +75,9 @@ export function PurchaseEditForm({
         unitsPerPurchase: item?.unitsPerPurchase ?? 1,
         basePerStock: item?.basePerStock ?? 1,
         purchaseQty: pi.purchaseQty,
-        unitCostBhd: String(filsToBhd(pi.unitCostFils)),
+        // A rate, so formatFilsRate — keeps sub-fil precision and avoids
+        // float noise like "5.330000000000001".
+        unitCostBhd: formatFilsRate(pi.unitCostFils),
         expiryDate: pi.expiryDate ?? undefined,
       };
     }),
@@ -80,7 +86,7 @@ export function PurchaseEditForm({
   const canPay = purchase.status !== "ordered";
 
   function lineTotalFils(line: EditLine): number {
-    return Math.round(line.purchaseQty * bhdToFils(Number(line.unitCostBhd) || 0));
+    return Math.round(line.purchaseQty * bhdRateToFils(Number(line.unitCostBhd) || 0));
   }
   const totalFils = lines.reduce((sum, l) => sum + lineTotalFils(l), 0);
 
@@ -128,7 +134,7 @@ export function PurchaseEditForm({
       items: lines.map((l) => ({
         inventoryItemId: l.inventoryItemId,
         purchaseQty: l.purchaseQty,
-        unitCostFils: bhdToFils(Number(l.unitCostBhd) || 0),
+        unitCostFils: bhdRateToFils(Number(l.unitCostBhd) || 0),
         expiryDate: l.expiryDate || undefined,
       })),
     };
@@ -341,7 +347,7 @@ export function PurchaseEditForm({
                             <input
                               type="number"
                               min="0"
-                              step="0.001"
+                              step="any"
                               value={l.unitCostBhd}
                               placeholder="0.000"
                               onChange={(e) =>

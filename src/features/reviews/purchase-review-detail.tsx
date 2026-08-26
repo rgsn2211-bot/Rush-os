@@ -3,7 +3,11 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Purchase, PurchaseItem, InventoryItem, Supplier } from "@/types/inventory";
-import { formatFils, bhdToFils, filsToBhd } from "@/lib/calculations/currency";
+import {
+  formatFils,
+  formatFilsRate,
+  bhdRateToFils,
+} from "@/lib/calculations/currency";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -38,7 +42,9 @@ export function PurchaseReviewDetail({
   const [costs, setCosts] = useState<CostEntry[]>(
     items.map((pi) => ({
       purchaseItemId: pi.id,
-      unitCostBhd: pi.unitCostFils > 0 ? filsToBhd(pi.unitCostFils).toFixed(3) : "",
+      // formatFilsRate, not toFixed(3): a unit cost can be a fraction of a
+      // fil, and rounding here would clobber it every time the page reloads.
+      unitCostBhd: pi.unitCostFils > 0 ? formatFilsRate(pi.unitCostFils) : "",
     })),
   );
 
@@ -48,7 +54,7 @@ export function PurchaseReviewDetail({
 
   const previewTotal = costs.reduce((sum, c, i) => {
     const pi = items[i];
-    const unitFils = bhdToFils(Number(c.unitCostBhd) || 0);
+    const unitFils = bhdRateToFils(Number(c.unitCostBhd) || 0);
     return sum + Math.round(pi.purchaseQty * unitFils);
   }, 0);
 
@@ -67,7 +73,7 @@ export function PurchaseReviewDetail({
     const body = {
       items: costs.map((c) => ({
         purchaseItemId: c.purchaseItemId,
-        unitCostFils: bhdToFils(Number(c.unitCostBhd)),
+        unitCostFils: bhdRateToFils(Number(c.unitCostBhd)),
       })),
     };
 
@@ -153,7 +159,7 @@ export function PurchaseReviewDetail({
                   ? ([
                       [
                         "Paid from register",
-                        `${filsToBhd(purchase.totalFils).toFixed(3)} BHD (already deducted)`,
+                        `${formatFils(purchase.totalFils)} BHD (already deducted)`,
                       ],
                     ] as [string, string][])
                   : []),
@@ -211,7 +217,7 @@ export function PurchaseReviewDetail({
                     <input
                       type="number"
                       min="0"
-                      step="0.001"
+                      step="any"
                       value={costs[i].unitCostBhd}
                       placeholder="0.000"
                       onChange={(e) => updateCost(i, e.target.value)}
@@ -224,7 +230,7 @@ export function PurchaseReviewDetail({
                       {formatFils(
                         Math.round(
                           pi.purchaseQty *
-                            bhdToFils(Number(costs[i].unitCostBhd) || 0),
+                            bhdRateToFils(Number(costs[i].unitCostBhd) || 0),
                         ),
                       )}{" "}
                       BHD
