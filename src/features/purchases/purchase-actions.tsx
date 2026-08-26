@@ -3,7 +3,11 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ExpiryMode } from "@/types/inventory";
-import { bhdToFils, filsToBhd, formatFils } from "@/lib/calculations/currency";
+import {
+  bhdRateToFils,
+  formatFils,
+  formatFilsRate,
+} from "@/lib/calculations/currency";
 import { purchaseToBaseQty } from "@/lib/calculations/costing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -56,7 +60,7 @@ export function PurchaseActions({
       qty: l.expectedQty,
       unitCostBhd:
         l.expectedUnitCostFils > 0
-          ? filsToBhd(l.expectedUnitCostFils).toFixed(3)
+          ? formatFilsRate(l.expectedUnitCostFils)
           : "",
       expiryDate: l.expiryDate ?? "",
     })),
@@ -94,7 +98,7 @@ export function PurchaseActions({
           purchaseQty: rows[i].qty,
           ...(prepaid
             ? {}
-            : { unitCostFils: bhdToFils(Number(rows[i].unitCostBhd) || 0) }),
+            : { unitCostFils: bhdRateToFils(Number(rows[i].unitCostBhd) || 0) }),
           ...(rows[i].expiryDate ? { expiryDate: rows[i].expiryDate } : {}),
         })),
       }),
@@ -180,7 +184,7 @@ export function PurchaseActions({
                         <Input
                           type="number"
                           min="0"
-                          step="0.001"
+                          step="any"
                           value={rows[i].unitCostBhd}
                           placeholder="0.000"
                           onChange={(e) =>
@@ -261,7 +265,14 @@ export function PurchaseActions({
 
         {prepaid && canReceive && (
           <p className="text-ink-3 mt-3 text-xs">
-            Total {formatFils(lines.reduce((s, l) => s + l.expectedUnitCostFils * l.expectedQty, 0))} already paid.
+            Total {formatFils(
+              lines.reduce(
+                // Round per line, as purchases.ts does server-side — a fractional
+                // unit rate must not leak fractional fils into a money total.
+                (s, l) => s + Math.round(l.expectedUnitCostFils * l.expectedQty),
+                0,
+              ),
+            )} already paid.
           </p>
         )}
       </CardContent>

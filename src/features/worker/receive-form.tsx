@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { InventoryItemOps, Supplier, PurchaseMode } from "@/types/inventory";
-import { bhdToFils, formatFils } from "@/lib/calculations/currency";
+import { bhdRateToFils, formatFils } from "@/lib/calculations/currency";
 import { purchaseToBaseQty } from "@/lib/calculations/costing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -114,7 +114,7 @@ export function ReceiveForm({ inventoryItems, suppliers }: ReceiveFormProps) {
       items: lines.map((l) => ({
         inventoryItemId: l.inventoryItemId,
         purchaseQty: l.purchaseQty,
-        unitCostFils: isCash ? bhdToFils(Number(l.unitCostBhd) || 0) : 0,
+        unitCostFils: isCash ? bhdRateToFils(Number(l.unitCostBhd) || 0) : 0,
         expiryDate: l.expiryDate || undefined,
       })),
     };
@@ -283,7 +283,7 @@ export function ReceiveForm({ inventoryItems, suppliers }: ReceiveFormProps) {
                   <Input
                     type="number"
                     min="0"
-                    step="0.001"
+                    step="any"
                     value={l.unitCostBhd}
                     placeholder="0.000"
                     onChange={(e) => updateLine(i, { unitCostBhd: e.target.value })}
@@ -321,7 +321,7 @@ export function ReceiveForm({ inventoryItems, suppliers }: ReceiveFormProps) {
                     · line total{" "}
                     {formatFils(
                       Math.round(
-                        l.purchaseQty * bhdToFils(Number(l.unitCostBhd)),
+                        l.purchaseQty * bhdRateToFils(Number(l.unitCostBhd)),
                       ),
                     )}{" "}
                     BHD
@@ -401,7 +401,7 @@ export function ReceiveForm({ inventoryItems, suppliers }: ReceiveFormProps) {
                       (sum, l) =>
                         sum +
                         Math.round(
-                          l.purchaseQty * bhdToFils(Number(l.unitCostBhd) || 0),
+                          l.purchaseQty * bhdRateToFils(Number(l.unitCostBhd) || 0),
                         ),
                       0,
                     ),

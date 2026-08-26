@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { InventoryItem, Supplier } from "@/types/inventory";
-import { formatFils, bhdToFils } from "@/lib/calculations/currency";
+import { formatFils, bhdRateToFils } from "@/lib/calculations/currency";
 import { purchaseToBaseQty } from "@/lib/calculations/costing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -45,7 +45,7 @@ export function PurchaseForm({ inventoryItems, suppliers }: PurchaseFormProps) {
   const isOrder = mode === "order";
 
   function lineTotalFils(line: PurchaseLine): number {
-    return Math.round(line.purchaseQty * bhdToFils(Number(line.unitCostBhd) || 0));
+    return Math.round(line.purchaseQty * bhdRateToFils(Number(line.unitCostBhd) || 0));
   }
 
   const totalFils = lines.reduce((sum, l) => sum + lineTotalFils(l), 0);
@@ -94,7 +94,7 @@ export function PurchaseForm({ inventoryItems, suppliers }: PurchaseFormProps) {
           items: lines.map((l) => ({
             inventoryItemId: l.inventoryItemId,
             purchaseQty: l.purchaseQty,
-            unitCostFils: bhdToFils(Number(l.unitCostBhd) || 0),
+            unitCostFils: bhdRateToFils(Number(l.unitCostBhd) || 0),
           })),
         }
       : {
@@ -106,7 +106,7 @@ export function PurchaseForm({ inventoryItems, suppliers }: PurchaseFormProps) {
           items: lines.map((l) => ({
             inventoryItemId: l.inventoryItemId,
             purchaseQty: l.purchaseQty,
-            unitCostFils: bhdToFils(Number(l.unitCostBhd) || 0),
+            unitCostFils: bhdRateToFils(Number(l.unitCostBhd) || 0),
           })),
         };
 
@@ -351,7 +351,7 @@ export function PurchaseForm({ inventoryItems, suppliers }: PurchaseFormProps) {
                             <input
                               type="number"
                               min="0"
-                              step="0.001"
+                              step="any"
                               value={l.unitCostBhd}
                               placeholder="0.000"
                               onChange={(e) =>

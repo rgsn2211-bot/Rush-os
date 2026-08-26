@@ -49,6 +49,10 @@ describe("unit-rate conversion (sub-fil precision)", () => {
   it("keeps fractional fils for a per-unit cost rate", () => {
     // 0.00054 BHD/ml = 0.54 fils/ml — must NOT round to a whole fil.
     expect(bhdRateToFils(0.00054)).toBe(0.54);
+    // Lids at 0.00533 BHD/pc = 5.33 fils/pc. bhdToFils would round this to 5,
+    // understating a 1000-piece delivery by 6%.
+    expect(bhdRateToFils(0.00533)).toBe(5.33);
+    expect(bhdToFils(0.00533)).toBe(5); // the money helper, for contrast
     expect(bhdRateToFils(0.001)).toBe(1);
     expect(bhdRateToFils(0)).toBe(0);
   });
