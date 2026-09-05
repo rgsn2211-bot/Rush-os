@@ -12,6 +12,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 
+/** Bahrain is UTC+3, so the local calendar day is what the owner means. */
+const todayIso = new Date(Date.now() + 3 * 3600_000)
+  .toISOString()
+  .split("T")[0];
+
 interface CostEntry {
   purchaseItemId: string;
   unitCostBhd: string;
@@ -48,6 +53,11 @@ export function PurchaseReviewDetail({
     })),
   );
 
+  // The date the goods actually arrived, which defaults to the day the worker
+  // logged them — NOT today. Approving a week late must not book the stock a
+  // week late, or every sale in between stays costed as if it never arrived.
+  const [deliveredOn, setDeliveredOn] = useState(purchase.purchasedOn);
+
   function updateCost(index: number, value: string) {
     setCosts(costs.map((c, i) => (i === index ? { ...c, unitCostBhd: value } : c)));
   }
@@ -75,6 +85,7 @@ export function PurchaseReviewDetail({
         purchaseItemId: c.purchaseItemId,
         unitCostFils: bhdRateToFils(Number(c.unitCostBhd)),
       })),
+      effectiveOn: deliveredOn,
     };
 
     const res = await fetch(`/api/reviews/${purchase.id}`, {
@@ -261,6 +272,22 @@ export function PurchaseReviewDetail({
               ? " The register cash was already deducted at submit; approving reconciles it to the total above, and rejecting refunds it."
               : ""}
           </p>
+
+          <div className="mb-5">
+            <Label htmlFor="delivered-on">Delivery date</Label>
+            <input
+              id="delivered-on"
+              type="date"
+              value={deliveredOn}
+              max={todayIso}
+              onChange={(e) => setDeliveredOn(e.target.value)}
+              className="border-line-2 mt-1 w-full rounded-lg border px-3 py-2 text-sm"
+            />
+            <p className="text-ink-3 mt-1.5 text-xs">
+              When the goods actually arrived. Approving late still books the
+              stock — and re-prices anything sold since — on this date.
+            </p>
+          </div>
 
           {error && (
             <div className="bg-rush-red-bg text-rush-red mb-4 rounded-lg px-3 py-2 text-sm">

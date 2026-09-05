@@ -10,6 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DeleteItemButton } from "@/features/inventory/delete-item-button";
+import { RecostButton } from "@/features/inventory/recost-button";
 
 export default async function InventoryItemPage({
   params,
@@ -255,6 +256,18 @@ export default async function InventoryItemPage({
         </Card>
 
       </div>
+
+      <Card className="mt-5">
+        <CardContent>
+          <h2 className="text-ink text-base font-bold">Cost history</h2>
+          <p className="text-ink-3 mt-1 mb-3 text-sm">
+            If a delivery was approved days after it arrived, everything sold in
+            between was costed as if the goods were not on the shelf. This
+            recalculates those costs from the deliveries as recorded now.
+          </p>
+          <RecostButton itemId={item.id} itemName={item.name} />
+        </CardContent>
+      </Card>
 
       {impact && (
         <Card className="mt-5">

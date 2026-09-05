@@ -113,6 +113,26 @@ export async function listUsageForItemBetween(
   return data.map(toInventoryUsage);
 }
 
+/**
+ * Every ledger row for one item on or after a date, with no upper bound — the
+ * re-cost replay has to see all the way to the present, because correcting a
+ * cost in the past changes the running average for everything after it.
+ */
+export async function listUsageForItemFrom(
+  db: SupabaseClient,
+  inventoryItemId: string,
+  fromInclusive: string,
+): Promise<InventoryUsage[]> {
+  const { data, error } = await db
+    .from("inventory_usage")
+    .select("*")
+    .eq("inventory_item_id", inventoryItemId)
+    .gte("occurred_on", fromInclusive);
+
+  if (error) throw error;
+  return data.map(toInventoryUsage);
+}
+
 export interface UpdateUsageRowInput {
   qtyBase?: number;
   cogsFils?: number;

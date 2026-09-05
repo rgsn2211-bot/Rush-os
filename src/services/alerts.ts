@@ -4,6 +4,7 @@ import { getAllItems } from "@/services/inventory";
 import { listInventoryItemsOps } from "@/repositories/worker-inventory";
 import { listPendingPurchases, listExpiringStock } from "@/repositories/purchases";
 import { getUsageReport } from "@/services/usage-report";
+import { listOpenRecostRuns } from "@/repositories/recost-runs";
 import { WASTE_ALERT_PCT } from "@/lib/calculations/usage-mix";
 import { formatFils } from "@/lib/calculations/currency";
 import { addDays, todayInBahrain, type Period } from "@/lib/dates";
@@ -22,6 +23,7 @@ export interface Alert {
     | "low_stock"
     | "negative_stock"
     | "high_waste"
+    | "recost_needed"
     | "pending_review"
     | "expiring"
     | "expired";
@@ -111,13 +113,14 @@ export async function getExpiryAlerts(
 export async function getOwnerAlerts(db: SupabaseClient): Promise<Alert[]> {
   const wasteWindow = trailingPeriod(WASTE_WINDOW_DAYS);
 
-  const [items, pending, expiry, usage] = await Promise.all([
+  const [items, pending, expiry, usage, openRecosts] = await Promise.all([
     getAllItems(db),
     listPendingPurchases(db),
     getExpiryAlerts(db),
     // Waste rates are financial, so this is owner-only — there is no
     // equivalent in getWorkerAlerts.
     getUsageReport(db, wasteWindow),
+    listOpenRecostRuns(db),
   ]);
 
   const alerts: Alert[] = [];
@@ -161,6 +164,19 @@ export async function getOwnerAlerts(db: SupabaseClient): Promise<Alert[]> {
       title: `${line.name} is over ${WASTE_ALERT_PCT}% waste`,
       detail: `${line.mix.wasteRatePct.toFixed(1)}% of what was used in the last ${WASTE_WINDOW_DAYS} days was wasted or went missing (${formatFils(line.lostFils)} BHD)`,
       link: `/owner/losses/${line.inventoryItemId}?from=${wasteWindow.fromInclusive}&to=${wasteWindow.toInclusive}`,
+    });
+  }
+
+  // A re-cost that never finished leaves an item's costs half-corrected. It is
+  // never retried automatically — the owner re-runs it and sees what changed.
+  const itemNames = new Map(items.map((i) => [i.id, i.name]));
+  for (const run of openRecosts) {
+    alerts.push({
+      id: `recost-${run.id}`,
+      type: "recost_needed",
+      title: `${itemNames.get(run.inventoryItemId) ?? "An item"} needs re-costing`,
+      detail: `A cost correction from ${run.fromDate} did not finish — its COGS may be part-corrected. Re-run it from the item page.`,
+      link: `/owner/inventory/${run.inventoryItemId}`,
     });
   }
 

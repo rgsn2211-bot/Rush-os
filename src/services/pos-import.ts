@@ -22,6 +22,7 @@ import { getInventoryItem, adjustStock } from "@/repositories/inventory-items";
 import {
   insertUsageRows,
   deleteUsageBySource,
+  listUsageBySource,
   type InsertInventoryUsageInput,
 } from "@/repositories/inventory-usage";
 import { consumeStockAllowNegative } from "@/lib/calculations/costing";
@@ -333,30 +334,39 @@ export async function voidImport(
   const posImport = await getPosImport(db, importId);
   if (!posImport) throw new Error("Import not found");
 
-  if (
-    posImport.inventoryDeducted &&
-    posImport.deductionDetails &&
-    typeof posImport.deductionDetails === "object"
-  ) {
-    const details = posImport.deductionDetails as {
-      deductions?: DeductionItem[];
-    };
-    if (details.deductions) {
-      for (const d of details.deductions) {
-        const item = await getInventoryItem(db, d.inventoryItemId);
-        if (!item) continue;
-
-        await adjustStock(
-          db,
-          d.inventoryItemId,
-          item.stockBaseQty + d.baseQtyDeducted,
-          item.stockValueFils + d.cogsFils,
-        );
-      }
+  if (posImport.inventoryDeducted) {
+    // Reverse from the LEDGER, not from `deduction_details`.
+    //
+    // That JSON froze a copy of each item's cost at deduction time, and a
+    // re-cost corrects the ledger rows without it. Reversing from the stale
+    // copy would restore the wrong value and silently re-inject the error the
+    // re-cost just removed. The ledger is the single source of truth, and this
+    // now matches how revertWasteStock and revertCountStock already work.
+    //
+    // `deduction_details` is kept for audit — it records what the import did at
+    // the time — but is no longer read for stock.
+    const rows = await listUsageBySource(db, "pos_import", importId);
+    const byItem = new Map<string, { baseQty: number; cogsFils: number }>();
+    for (const r of rows) {
+      const agg = byItem.get(r.inventoryItemId) ?? { baseQty: 0, cogsFils: 0 };
+      agg.baseQty += r.qtyBase;
+      agg.cogsFils += r.cogsFils;
+      byItem.set(r.inventoryItemId, agg);
     }
 
-    // The usage ledger must mirror deduction_details exactly — a voided
-    // import's consumption never appears in COGS reports.
+    for (const [inventoryItemId, agg] of byItem) {
+      const item = await getInventoryItem(db, inventoryItemId);
+      if (!item) continue;
+
+      await adjustStock(
+        db,
+        inventoryItemId,
+        item.stockBaseQty + agg.baseQty,
+        item.stockValueFils + agg.cogsFils,
+      );
+    }
+
+    // A voided import's consumption never appears in COGS reports.
     await deleteUsageBySource(db, "pos_import", importId);
   }
 

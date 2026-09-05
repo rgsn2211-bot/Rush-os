@@ -17,6 +17,7 @@ export interface InsertPurchaseInput {
   createdBy: string;
   status?: ReviewStatus;
   receivedOn?: string | null;
+  effectiveOn?: string | null;
 }
 
 export interface InsertPurchaseItemInput {
@@ -141,6 +142,54 @@ export async function listExpiringStock(
   }));
 }
 
+/** One approved receipt of an item, as the re-cost replay needs it. */
+export interface ItemReceipt {
+  purchaseId: string;
+  /** Business receipt date, already resolved through the fallback chain. */
+  date: string;
+  baseQty: number;
+  valueFils: number;
+}
+
+/**
+ * Every approved receipt of one item on or after a date.
+ *
+ * Two queries rather than a join: the fake Supabase stub used in tests has no
+ * join support, and the row counts here are tiny for a single shop.
+ */
+export async function listApprovedReceiptsForItemFrom(
+  db: SupabaseClient,
+  inventoryItemId: string,
+  fromInclusive: string,
+): Promise<ItemReceipt[]> {
+  const { data: purchases, error: pErr } = await db
+    .from("purchases")
+    .select("*")
+    .eq("status", "approved");
+  if (pErr) throw pErr;
+
+  const dateById = new Map<string, string>();
+  for (const row of purchases ?? []) {
+    const date = toPurchase(row).effectiveOn ?? row.received_on ?? row.purchased_on;
+    if (date >= fromInclusive) dateById.set(row.id, date);
+  }
+  if (dateById.size === 0) return [];
+
+  const { data: lines, error: lErr } = await db
+    .from("purchase_items")
+    .select("*")
+    .eq("inventory_item_id", inventoryItemId)
+    .in("purchase_id", [...dateById.keys()]);
+  if (lErr) throw lErr;
+
+  return (lines ?? []).map((row) => ({
+    purchaseId: row.purchase_id,
+    date: dateById.get(row.purchase_id)!,
+    baseQty: Number(row.base_qty),
+    valueFils: Number(row.line_total_fils),
+  }));
+}
+
 export async function insertPurchase(
   db: SupabaseClient,
   input: InsertPurchaseInput,
@@ -158,6 +207,9 @@ export async function insertPurchase(
       created_by: input.createdBy,
       ...(input.status ? { status: input.status } : {}),
       ...(input.receivedOn !== undefined ? { received_on: input.receivedOn } : {}),
+      ...(input.effectiveOn !== undefined
+        ? { effective_on: input.effectiveOn }
+        : {}),
     })
     .select("*")
     .single();
@@ -209,6 +261,8 @@ export interface UpdatePurchaseHeaderInput {
   paidOn: string | null;
   dueDate: string | null;
   totalFils: number;
+  /** Business receipt date. Undefined leaves it untouched. */
+  effectiveOn?: string | null;
 }
 
 /** Overwrite a purchase's header fields (supplier, date, payment, total). */
@@ -227,6 +281,9 @@ export async function updatePurchaseHeader(
       paid_on: patch.paidOn,
       due_date: patch.dueDate,
       total_fils: patch.totalFils,
+      ...(patch.effectiveOn !== undefined
+        ? { effective_on: patch.effectiveOn }
+        : {}),
     })
     .eq("id", id);
   if (error) throw error;
@@ -244,15 +301,26 @@ export async function voidPurchase(
   if (error) throw error;
 }
 
+/**
+ * Land an approved purchase. `receivedOn` is the system stamp (when it landed
+ * here); `effectiveOn` is the business date the owner says it actually arrived
+ * and is what every cost calculation filters on.
+ */
 export async function approvePurchaseRecord(
   db: SupabaseClient,
   id: string,
   totalFils: number,
   receivedOn: string,
+  effectiveOn?: string,
 ): Promise<void> {
   const { error } = await db
     .from("purchases")
-    .update({ status: "approved", total_fils: totalFils, received_on: receivedOn })
+    .update({
+      status: "approved",
+      total_fils: totalFils,
+      received_on: receivedOn,
+      effective_on: effectiveOn ?? receivedOn,
+    })
     .eq("id", id);
 
   if (error) throw error;
@@ -380,6 +448,7 @@ function toPurchase(row: any): Purchase {
     imagePath: row.image_path,
     status: row.status,
     receivedOn: row.received_on ?? null,
+    effectiveOn: row.effective_on ?? null,
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

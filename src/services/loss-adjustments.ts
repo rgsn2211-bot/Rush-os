@@ -14,11 +14,17 @@ const RECLASSIFIABLE_TO: UsageClass[] = ["used", "sold"];
 /**
  * The class a row would have if it had never been adjusted — derived from what
  * produced it, exactly as the migration backfill does.
+ *
+ * A count row's class comes from the QUANTITY, not the cost: qtyBase is
+ * (onHand − counted), so positive means stock was missing and negative means
+ * stock was found. That is the physical fact the count established, and it is
+ * invariant — re-costing rewrites `cogsFils` but never `qtyBase`, so deriving
+ * from the cost would let a revaluation silently change a row's apparent class.
  */
 export function defaultUsageClass(row: InventoryUsage): UsageClass {
   if (row.sourceType === "pos_import") return "sold";
   if (row.sourceType === "waste") return "wasted";
-  return row.cogsFils >= 0 ? "shrinkage" : "overage";
+  return row.qtyBase >= 0 ? "shrinkage" : "overage";
 }
 
 /**

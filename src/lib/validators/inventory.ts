@@ -87,6 +87,8 @@ export const purchaseCreateSchema = z.object({
   isPaid: z.boolean().default(false),
   paidMethod: z.enum(["cash", "bank"]).optional(),
   dueDate: z.string().date().optional(),
+  /** Business date the delivery arrived (see `purchaseApproveSchema`). */
+  effectiveOn: z.string().date().optional(),
   items: z.array(purchaseItemSchema).min(1, "Add at least one item"),
 });
 export type PurchaseCreateInput = z.infer<typeof purchaseCreateSchema>;
@@ -109,6 +111,19 @@ export type WorkerPurchaseCreateInput = z.infer<
   typeof workerPurchaseCreateSchema
 >;
 
+/**
+ * Owner-triggered re-cost of one item's history.
+ *
+ * `force` reaches past RECOST_MAX_LOOKBACK_DAYS. Only the owner's explicit
+ * action may set it — automatic triggers must never rewrite that much history
+ * as a side effect.
+ */
+export const recostRequestSchema = z.object({
+  fromDate: z.string().date(),
+  force: z.boolean().default(false),
+});
+export type RecostRequestInput = z.infer<typeof recostRequestSchema>;
+
 export const purchaseApproveItemSchema = z.object({
   purchaseItemId: z.string().uuid(),
   unitCostFils: filsRate,
@@ -118,6 +133,12 @@ export const purchaseApproveSchema = z.object({
   items: z
     .array(purchaseApproveItemSchema)
     .min(1, "Cost entries are required"),
+  /**
+   * The business date the delivery actually arrived. Approving late without
+   * this books the stock on the approval day, so every sale in between is
+   * costed as if the goods were not yet on the shelf.
+   */
+  effectiveOn: z.string().date().optional(),
 });
 export type PurchaseApproveInput = z.infer<typeof purchaseApproveSchema>;
 
@@ -154,5 +175,7 @@ export const purchaseReceiveItemSchema = z.object({
 
 export const purchaseReceiveSchema = z.object({
   items: z.array(purchaseReceiveItemSchema).min(1, "Add at least one item"),
+  /** Business date the delivery arrived (see `purchaseApproveSchema`). */
+  effectiveOn: z.string().date().optional(),
 });
 export type PurchaseReceiveInput = z.infer<typeof purchaseReceiveSchema>;

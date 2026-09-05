@@ -107,6 +107,12 @@ export interface Purchase {
   status: ReviewStatus;
   /** When stock landed (status became approved). Null until received. */
   receivedOn: string | null;
+  /**
+   * Business date the delivery actually arrived — the date its stock and cost
+   * belong to, independent of when it was approved. Null on older rows; use
+   * `receiptDateOf` rather than reading this directly.
+   */
+  effectiveOn: string | null;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;

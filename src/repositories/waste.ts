@@ -166,6 +166,26 @@ export async function updateWasteStatus(
   if (error) throw error;
 }
 
+/**
+ * Correct only the recorded value of an approved waste log.
+ *
+ * Deliberately not `updateWasteStatus`, which also stamps `reviewed_by` and
+ * `reviewed_at` — a re-cost is not a review and must not rewrite who approved
+ * what, or when.
+ */
+export async function updateWasteValue(
+  db: SupabaseClient,
+  id: string,
+  valueFils: number,
+): Promise<void> {
+  const { error } = await db
+    .from("waste_logs")
+    .update({ value_fils: valueFils })
+    .eq("id", id);
+
+  if (error) throw error;
+}
+
 export async function deleteWasteLog(
   db: SupabaseClient,
   id: string,

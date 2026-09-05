@@ -35,8 +35,11 @@ import {
   deleteCashMovementsBySource,
 } from "@/repositories/cash-movements";
 import { purchaseToBaseQty, receiveStock } from "@/lib/calculations/costing";
+import { receiptDateOf } from "@/lib/calculations/recost";
+import { recostAfterReceipt, earliestDate } from "@/services/inventory-recost";
+import { todayInBahrain } from "@/lib/dates";
 
-const today = () => new Date().toISOString().split("T")[0];
+const today = () => todayInBahrain();
 
 export async function getAllPurchases(
   db: SupabaseClient,
@@ -148,6 +151,8 @@ export async function recordPurchase(
     createdBy,
     status,
     receivedOn: status === "approved" ? purchasedOn : null,
+    effectiveOn:
+      status === "approved" ? (input.effectiveOn ?? purchasedOn) : null,
   });
 
   const items = await insertPurchaseItems(
@@ -346,7 +351,10 @@ export async function receivePurchaseByOwner(
     }
   }
 
-  await approvePurchaseRecord(db, purchaseId, totalFils, today());
+  // Received today unless the owner says the delivery actually arrived earlier.
+  const effectiveOn = input.effectiveOn ?? today();
+  await approvePurchaseRecord(db, purchaseId, totalFils, today(), effectiveOn);
+  await recostAfterReceipt(db, existing.items, effectiveOn);
 }
 
 /**
@@ -436,7 +444,15 @@ export async function approvePurchase(
     await landStock(db, pi.inventoryItemId, pi.baseQty, lineTotalFils);
   }
 
-  await approvePurchaseRecord(db, purchaseId, totalFils, today());
+  // The delivery date the owner confirmed, defaulting to the day the worker
+  // logged it — not today. Approving a week late must not book the stock a week
+  // late, or every sale in between stays costed as if the goods never arrived.
+  const effectiveOn = input.effectiveOn ?? existing.purchase.purchasedOn;
+  await approvePurchaseRecord(db, purchaseId, totalFils, today(), effectiveOn);
+
+  // Re-cost only after EVERY line has landed: a multi-line purchase must never
+  // replay against a half-landed state.
+  await recostAfterReceipt(db, existing.items, effectiveOn);
 
   // Worker cash purchase: register cash left the drawer when the worker
   // recorded it. Keep the drawer truthful — repost the payment at the approved
@@ -481,17 +497,31 @@ export async function cancelPurchase(
     for (const pi of purchaseData.items) {
       const item = await getInventoryItem(db, pi.inventoryItemId);
       if (!item) continue;
+      // Plain subtraction, deliberately unclamped. Stock is allowed to go
+      // negative (POS deducts past zero), so clamping at 0 would destroy value
+      // instead of reversing it — and un-landing a receipt must be the exact
+      // inverse of landing it, or the re-cost replay cannot reconstruct history.
       await adjustStock(
         db,
         item.id,
-        Math.max(0, item.stockBaseQty - pi.baseQty),
-        Math.max(0, item.stockValueFils - pi.lineTotalFils),
+        item.stockBaseQty - pi.baseQty,
+        item.stockValueFils - pi.lineTotalFils,
       );
     }
   }
 
   await deleteCashMovementsBySource(db, "purchase_payment", id);
   await voidPurchase(db, id);
+
+  // Removing a receipt changes the cost history just as much as adding one.
+  if (purchaseData.purchase.status === "approved") {
+    await recostAfterReceipt(
+      db,
+      purchaseData.items.map((i) => ({ inventoryItemId: i.inventoryItemId })),
+      receiptDateOf(purchaseData.purchase),
+      { triggerSource: "purchase_void", triggerId: id },
+    );
+  }
 }
 
 /**
@@ -521,11 +551,15 @@ export async function updatePurchase(
     for (const pi of existing.items) {
       const item = await getInventoryItem(db, pi.inventoryItemId);
       if (!item) continue;
+      // Plain subtraction, deliberately unclamped. Stock is allowed to go
+      // negative (POS deducts past zero), so clamping at 0 would destroy value
+      // instead of reversing it — and un-landing a receipt must be the exact
+      // inverse of landing it, or the re-cost replay cannot reconstruct history.
       await adjustStock(
         db,
         item.id,
-        Math.max(0, item.stockBaseQty - pi.baseQty),
-        Math.max(0, item.stockValueFils - pi.lineTotalFils),
+        item.stockBaseQty - pi.baseQty,
+        item.stockValueFils - pi.lineTotalFils,
       );
     }
   }
@@ -585,6 +619,12 @@ export async function updatePurchase(
     paidOn: paying ? (existing.purchase.paidOn ?? purchasedOn) : null,
     dueDate: !isPaid ? (input.dueDate ?? null) : null,
     totalFils,
+    ...(status === "approved"
+      ? {
+          effectiveOn:
+            input.effectiveOn ?? receiptDateOf(existing.purchase),
+        }
+      : {}),
   });
 
   // 5. Re-apply effects.
@@ -592,6 +632,19 @@ export async function updatePurchase(
     for (const d of itemDetails) {
       await landStock(db, d.item.id, d.baseQty, d.lineTotalFils);
     }
+    // Costs may have moved in either direction, and the receipt date itself may
+    // have moved backwards — replay from whichever is earlier, across the items
+    // on both the old and the new line-up.
+    const newDate = input.effectiveOn ?? receiptDateOf(existing.purchase);
+    await recostAfterReceipt(
+      db,
+      [
+        ...existing.items.map((i) => ({ inventoryItemId: i.inventoryItemId })),
+        ...itemDetails.map((d) => ({ inventoryItemId: d.item.id })),
+      ],
+      earliestDate(receiptDateOf(existing.purchase), newDate),
+      { triggerSource: "purchase_edit", triggerId: purchaseId, triggeredBy: editedBy },
+    );
   }
   if (paying && input.paidMethod) {
     await postPurchasePayment(
