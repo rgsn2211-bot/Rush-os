@@ -5,6 +5,8 @@ import { getProfitReport } from "@/services/profit";
 import { PageHeader } from "@/components/ui/page-header";
 import { PeriodPicker } from "@/components/ui/period-picker";
 import { ProfitReportView } from "@/features/profit/profit-report-view";
+import { CogsAdjustmentsPanel } from "@/features/profit/cogs-adjustments-panel";
+import { getCogsAdjustments } from "@/services/cogs-adjustments";
 
 export default async function ProfitPage({
   searchParams,
@@ -16,7 +18,10 @@ export default async function ProfitPage({
 
   const { from, to } = await searchParams;
   const period = resolvePeriod(from, to);
-  const report = await getProfitReport(db, period);
+  const [report, adjustments] = await Promise.all([
+    getProfitReport(db, period),
+    getCogsAdjustments(db, period),
+  ]);
 
   return (
     <div>
@@ -31,6 +36,10 @@ export default async function ProfitPage({
         />
       </div>
       <ProfitReportView report={report} />
+      <CogsAdjustmentsPanel
+        adjustments={adjustments}
+        defaultDate={period.toInclusive}
+      />
     </div>
   );
 }

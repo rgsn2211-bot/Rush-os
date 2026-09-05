@@ -124,6 +124,25 @@ export const recostRequestSchema = z.object({
 });
 export type RecostRequestInput = z.infer<typeof recostRequestSchema>;
 
+/**
+ * A manual correction to a period's cost of goods.
+ *
+ * `amountFils` is a money AMOUNT, so it stays an integer fil — and it is
+ * signed, because an adjustment can correct in either direction. Zero is
+ * rejected: an adjustment that changes nothing is a mistake, not an entry.
+ */
+export const cogsAdjustmentSchema = z.object({
+  effectiveOn: z.string().date().optional(),
+  amountFils: z
+    .number()
+    .int()
+    .refine((n) => n !== 0, "Enter an amount"),
+  inventoryItemId: z.string().uuid().optional(),
+  reason: z.string().trim().min(1, "Say what this is for"),
+  note: z.string().trim().optional(),
+});
+export type CogsAdjustmentInput = z.infer<typeof cogsAdjustmentSchema>;
+
 export const purchaseApproveItemSchema = z.object({
   purchaseItemId: z.string().uuid(),
   unitCostFils: filsRate,

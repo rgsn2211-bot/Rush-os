@@ -203,6 +203,15 @@ export function ProfitReportView({ report }: { report: ProfitReport }) {
                 </span>
               </div>
             ))}
+            {cogs.adjustmentsFils !== 0 && (
+              <div className="border-line-2 flex items-center justify-between border-b px-5 py-3 text-sm last:border-b-0">
+                <span className="text-ink-2">Manual adjustments</span>
+                <span className="font-mono">
+                  {cogs.adjustmentsFils > 0 ? "+" : "−"}
+                  {money(Math.abs(cogs.adjustmentsFils))} BHD
+                </span>
+              </div>
+            )}
             <div className="bg-bg border-line-2 flex items-center justify-between border-t px-5 py-3 text-sm font-bold">
               <span>Total COGS</span>
               <span className="font-mono">{money(cogs.totalFils)} BHD</span>

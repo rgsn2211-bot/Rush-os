@@ -53,8 +53,16 @@ export interface CogsItemLine {
 }
 
 export interface CogsReport {
-  /** Total POS-deduction COGS for the period. */
+  /** POS-deduction COGS plus manual adjustments — the figure profit uses. */
   totalFils: number;
+  /** POS-deduction COGS alone, straight from the usage ledger. */
+  ledgerFils: number;
+  /**
+   * Owner-entered corrections for cost the ledger could not see (a late
+   * invoice, a price correction). Signed, and shown as its own line — never
+   * blended into the ledger figures above it.
+   */
+  adjustmentsFils: number;
   byProduct: CogsProductLine[];
   byGroup: CogsGroupLine[];
   byItem: CogsItemLine[];

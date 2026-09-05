@@ -19,6 +19,8 @@ import { listExpensesBetween } from "@/repositories/expenses";
 import { listAutoSettlementsBetween } from "@/repositories/settlements";
 import { listCommissionEntriesBetween } from "@/repositories/settlement-payments";
 import { listPlMovementsBetween } from "@/repositories/cash-movements";
+import { listCogsAdjustmentsBetween } from "@/repositories/cogs-adjustments";
+import { sumAdjustments } from "@/services/cogs-adjustments";
 
 function daysBetween(fromInclusive: string, toExclusive: string): number {
   const from = new Date(`${fromInclusive}T00:00:00Z`).getTime();
@@ -55,6 +57,7 @@ export async function getProfitReport(
     autoSettlements,
     commissionEntries,
     plMovements,
+    adjustments,
   ] = await Promise.all([
     listApprovedClosingsBetween(db, fromInclusive, toExclusive),
     listDeliveryPlatforms(db),
@@ -67,6 +70,7 @@ export async function getProfitReport(
     listAutoSettlementsBetween(db, fromInclusive, toExclusive),
     listCommissionEntriesBetween(db, fromInclusive, toExclusive),
     listPlMovementsBetween(db, fromInclusive, toExclusive),
+    listCogsAdjustmentsBetween(db, fromInclusive, toExclusive),
   ]);
 
   // ---- Revenue (approved Daily Closings) ----------------------------------
@@ -194,8 +198,14 @@ export async function getProfitReport(
     byItemMap.set(u.inventoryItemId, itemLine);
   }
 
+  // Manual corrections for cost the ledger never saw. Kept as their own line
+  // so the derived figures above stay honest about what they are.
+  const adjustmentsFils = sumAdjustments(adjustments);
+
   const cogs = {
-    totalFils: cogsTotalFils,
+    totalFils: cogsTotalFils + adjustmentsFils,
+    ledgerFils: cogsTotalFils,
+    adjustmentsFils,
     byProduct: [...byProductMap.values()].sort((a, b) => b.cogsFils - a.cogsFils),
     byGroup: [...byGroupMap.values()].sort((a, b) => b.cogsFils - a.cogsFils),
     byItem: [...byItemMap.values()].sort((a, b) => b.cogsFils - a.cogsFils),
