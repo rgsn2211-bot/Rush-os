@@ -9,6 +9,11 @@ import {
   formatFilsRate,
 } from "@/lib/calculations/currency";
 import { purchaseToBaseQty } from "@/lib/calculations/costing";
+import { accountWouldOverdraw } from "@/lib/calculations/payment-accounts";
+import {
+  AccountBalanceLine,
+  OverdrawNotice,
+} from "@/features/money/account-balance";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -34,6 +39,10 @@ interface PurchaseActionsProps {
   /** Prepaid orders lock cost to what was paid — the receive form hides cost. */
   prepaid: boolean;
   lines: ReceiveLineInput[];
+  /** What marking this paid will take out of the chosen account. */
+  totalFils: number;
+  registerBalanceFils: number;
+  bankBalanceFils: number;
 }
 
 interface LineState {
@@ -48,12 +57,22 @@ export function PurchaseActions({
   isPaid,
   prepaid,
   lines,
+  totalFils,
+  registerBalanceFils,
+  bankBalanceFils,
 }: PurchaseActionsProps) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [receiving, setReceiving] = useState(false);
   const [choosingPay, setChoosingPay] = useState(false);
+  const [confirmCashOverdraw, setConfirmCashOverdraw] = useState(false);
+
+  const cashOverdraws = accountWouldOverdraw(
+    "register",
+    totalFils,
+    registerBalanceFils,
+  );
 
   const [rows, setRows] = useState<LineState[]>(
     lines.map((l) => ({
@@ -242,19 +261,61 @@ export function PurchaseActions({
               </Button>
             ) : (
               <div>
-                <div className="text-ink-3 mb-1.5 text-xs">Paid from</div>
-                <div className="flex gap-2">
-                  <Button full onClick={() => pay("cash")} disabled={busy}>
-                    Cash (Register)
-                  </Button>
-                  <Button full onClick={() => pay("bank")} disabled={busy}>
-                    Bank
-                  </Button>
+                <div className="text-ink-3 mb-1.5 text-xs">
+                  Paid from — {formatFils(totalFils)} BHD leaves the account you
+                  pick
                 </div>
+                <div className="flex gap-2">
+                  <div className="flex-1">
+                    <Button
+                      full
+                      onClick={() => {
+                        if (cashOverdraws && !confirmCashOverdraw) {
+                          setConfirmCashOverdraw(true);
+                          return;
+                        }
+                        pay("cash");
+                      }}
+                      disabled={busy}
+                    >
+                      {cashOverdraws && confirmCashOverdraw
+                        ? "Cash anyway"
+                        : "Cash (Register)"}
+                    </Button>
+                    <AccountBalanceLine
+                      account="register"
+                      currentFils={registerBalanceFils}
+                      deltaFils={-totalFils}
+                      className="mt-1 text-center"
+                    />
+                  </div>
+                  <div className="flex-1">
+                    <Button full onClick={() => pay("bank")} disabled={busy}>
+                      Bank
+                    </Button>
+                    <AccountBalanceLine
+                      account="bank"
+                      currentFils={bankBalanceFils}
+                      deltaFils={-totalFils}
+                      className="mt-1 text-center"
+                    />
+                  </div>
+                </div>
+
+                <OverdrawNotice
+                  amountOutFils={totalFils}
+                  registerBalanceFils={registerBalanceFils}
+                  remedy="If the supplier was paid by transfer, choose Bank."
+                  className="mt-2"
+                />
+
                 <button
                   type="button"
                   className="text-ink-3 mt-2 text-xs font-semibold"
-                  onClick={() => setChoosingPay(false)}
+                  onClick={() => {
+                    setChoosingPay(false);
+                    setConfirmCashOverdraw(false);
+                  }}
                 >
                   Cancel
                 </button>

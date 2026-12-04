@@ -2,10 +2,15 @@ import { describe, it, expect } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { makeFakeDb, type FakeDb } from "@/test-stubs/fake-supabase";
 import { markRecurringPaid } from "./money";
+import { todayInBahrain } from "@/lib/dates";
 
 const OWNER = "owner-1";
 const db = (f: FakeDb) => f as unknown as SupabaseClient;
-const today = () => new Date().toISOString().split("T")[0];
+// The shop's date, not the server's. This used to read
+// `new Date().toISOString()`, which asserted the very bug it was meant to
+// guard: from 21:00 UTC onwards Bahrain is already on the next day, so a
+// payment recorded in the evening was dated yesterday.
+const today = todayInBahrain;
 
 function rent(over: Record<string, unknown> = {}) {
   return {

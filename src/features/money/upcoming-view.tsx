@@ -3,11 +3,22 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { RecurringCost } from "@/types/money";
+import { PAYMENT_METHODS } from "@/types/money";
 import { formatFils } from "@/lib/calculations/currency";
+import {
+  methodToAccount,
+  methodOptionLabel,
+  accountWouldOverdraw,
+} from "@/lib/calculations/payment-accounts";
+import {
+  AccountBalanceLine,
+  OverdrawNotice,
+} from "@/features/money/account-balance";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Plus, Trash2 } from "lucide-react";
 
@@ -32,14 +43,24 @@ function advance(
 export function UpcomingView({
   costs,
   onNew,
+  registerBalanceFils,
+  bankBalanceFils,
 }: {
   costs: RecurringCost[];
   onNew: () => void;
+  registerBalanceFils: number;
+  bankBalanceFils: number;
 }) {
   const router = useRouter();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [selectingId, setSelectingId] = useState<string | null>(null);
   const [periods, setPeriods] = useState(1);
+  // How this payment was actually made. Seeded from the cost's stored default
+  // and shown, rather than applied invisibly — the default is a planning field,
+  // not a statement about where the money came from.
+  const [method, setMethod] = useState<string>("");
+  const [confirmOverdraw, setConfirmOverdraw] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const upcomingTotal = costs
     .filter((c) => within30Days(c.nextDueDate))
@@ -47,31 +68,52 @@ export function UpcomingView({
 
   async function pay(id: string, count: number) {
     setBusyId(id);
-    await fetch(`/api/money/recurring/${id}/pay`, {
+    setError(null);
+    const res = await fetch(`/api/money/recurring/${id}/pay`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ periods: count }),
+      body: JSON.stringify({ periods: count, method }),
     });
     setBusyId(null);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setError(
+        typeof data.error === "string" ? data.error : "Failed to mark paid.",
+      );
+      return;
+    }
     setSelectingId(null);
     setPeriods(1);
+    setConfirmOverdraw(false);
     router.refresh();
   }
 
+  /**
+   * Always open the panel, whatever the frequency. A one-time or on-invoice cost
+   * used to be paid on the first click, with nothing saying which account it came
+   * out of — the same silence that put a 99.500 BHD bank bill through the till.
+   */
   function onMarkPaid(c: RecurringCost) {
-    // Only Weekly/Monthly can cover several periods; others pay one.
-    if (c.frequency === "Weekly" || c.frequency === "Monthly") {
-      setPeriods(1);
-      setSelectingId(selectingId === c.id ? null : c.id);
-    } else {
-      pay(c.id, 1);
-    }
+    const closing = selectingId === c.id;
+    setPeriods(1);
+    setError(null);
+    setConfirmOverdraw(false);
+    setMethod(closing ? "" : c.defaultMethod);
+    setSelectingId(closing ? null : c.id);
   }
 
   async function remove(id: string) {
     setBusyId(id);
-    await fetch(`/api/money/recurring/${id}`, { method: "DELETE" });
+    setError(null);
+    const res = await fetch(`/api/money/recurring/${id}`, { method: "DELETE" });
     setBusyId(null);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setError(
+        typeof data.error === "string" ? data.error : "Failed to delete.",
+      );
+      return;
+    }
     router.refresh();
   }
 
@@ -95,17 +137,35 @@ export function UpcomingView({
         </Button>
       </div>
 
+      {error && (
+        <div className="bg-rush-red-bg text-rush-red mb-4 rounded-xl px-4 py-3 text-sm">
+          {error}
+        </div>
+      )}
+
       {costs.length === 0 ? (
         <EmptyState message="No recurring costs yet. Add rent, salaries or subscriptions to plan cash." />
       ) : (
         <Card className="p-0">
           {costs.map((c, i) => {
             const selecting = selectingId === c.id;
-            const safePeriods = Math.max(1, Math.floor(periods) || 1);
+            // Only Weekly/Monthly can be paid several periods ahead.
+            const multiPeriod =
+              c.frequency === "Weekly" || c.frequency === "Monthly";
+            const safePeriods = multiPeriod
+              ? Math.max(1, Math.floor(periods) || 1)
+              : 1;
             const coversThrough = advance(
               c.nextDueDate,
               c.frequency,
               safePeriods - 1,
+            );
+            const payTotalFils = c.amountFils * safePeriods;
+            const payAccount = methodToAccount(method || c.defaultMethod);
+            const payOverdraws = accountWouldOverdraw(
+              payAccount,
+              payTotalFils,
+              registerBalanceFils,
             );
             return (
               <div
@@ -146,39 +206,93 @@ export function UpcomingView({
                 {selecting && (
                   <div className="bg-bg border-line-2 border-t px-5 py-4">
                     <div className="flex flex-wrap items-end gap-4">
+                      {multiPeriod && (
+                        <div>
+                          <label className="text-ink-3 mb-1 block text-xs font-semibold">
+                            Periods to pay in advance
+                          </label>
+                          <Input
+                            type="number"
+                            min="1"
+                            max="60"
+                            value={periods}
+                            onChange={(e) => {
+                              setPeriods(Number(e.target.value) || 1);
+                              setConfirmOverdraw(false);
+                            }}
+                            className="w-24 font-mono"
+                          />
+                        </div>
+                      )}
                       <div>
-                        <label className="text-ink-3 mb-1 block text-xs font-semibold">
-                          Periods to pay in advance
+                        <label
+                          className="text-ink-3 mb-1 block text-xs font-semibold"
+                          htmlFor={`method-${c.id}`}
+                        >
+                          Paid with
                         </label>
-                        <Input
-                          type="number"
-                          min="1"
-                          max="60"
-                          value={periods}
-                          onChange={(e) =>
-                            setPeriods(Number(e.target.value) || 1)
-                          }
-                          className="w-24 font-mono"
-                        />
+                        <Select
+                          id={`method-${c.id}`}
+                          value={method}
+                          onChange={(e) => {
+                            setMethod(e.target.value);
+                            setConfirmOverdraw(false);
+                          }}
+                          className="w-56"
+                        >
+                          {PAYMENT_METHODS.map((m) => (
+                            <option key={m} value={m}>
+                              {methodOptionLabel(m)}
+                            </option>
+                          ))}
+                        </Select>
                       </div>
                       <div className="text-[13px] leading-relaxed">
-                        <div className="text-ink-2">
-                          Covers {safePeriods}{" "}
-                          {c.frequency === "Weekly" ? "week" : "month"}
-                          {safePeriods !== 1 ? "s" : ""} through{" "}
-                          <span className="font-semibold">{coversThrough}</span>
-                        </div>
+                        {multiPeriod && (
+                          <div className="text-ink-2">
+                            Covers {safePeriods}{" "}
+                            {c.frequency === "Weekly" ? "week" : "month"}
+                            {safePeriods !== 1 ? "s" : ""} through{" "}
+                            <span className="font-semibold">
+                              {coversThrough}
+                            </span>
+                          </div>
+                        )}
                         <div className="text-ink font-mono font-bold">
-                          {formatFils(c.amountFils * safePeriods)} BHD total
+                          {formatFils(payTotalFils)} BHD total
                         </div>
+                        <AccountBalanceLine
+                          account={payAccount}
+                          currentFils={
+                            payAccount === "register"
+                              ? registerBalanceFils
+                              : bankBalanceFils
+                          }
+                          deltaFils={-payTotalFils}
+                          className="mt-0.5"
+                        />
                       </div>
                       <div className="ml-auto flex gap-2">
                         <Button
                           size="sm"
-                          onClick={() => pay(c.id, safePeriods)}
+                          onClick={() => {
+                            if (payOverdraws && !confirmOverdraw) {
+                              setConfirmOverdraw(true);
+                              return;
+                            }
+                            pay(c.id, safePeriods);
+                          }}
                           disabled={busyId === c.id}
                         >
-                          Pay {safePeriods > 1 ? `${safePeriods} periods` : "now"}
+                          {busyId === c.id
+                            ? "Paying..."
+                            : payOverdraws && confirmOverdraw
+                              ? "Pay anyway"
+                              : `Pay ${
+                                  safePeriods > 1
+                                    ? `${safePeriods} periods`
+                                    : "now"
+                                }`}
                         </Button>
                         <Button
                           size="sm"
@@ -190,9 +304,20 @@ export function UpcomingView({
                         </Button>
                       </div>
                     </div>
+
+                    <OverdrawNotice
+                      amountOutFils={
+                        payAccount === "register" ? payTotalFils : 0
+                      }
+                      registerBalanceFils={registerBalanceFils}
+                      remedy="If this was paid from the bank, change 'Paid with' above."
+                      className="mt-2"
+                    />
+
                     <p className="text-ink-3 mt-2 text-xs">
-                      The full amount leaves your account today; each period is
-                      booked on its own due date.
+                      The full amount leaves{" "}
+                      {payAccount === "register" ? "the register" : "the bank"}{" "}
+                      today; each period is booked on its own due date.
                     </p>
                   </div>
                 )}

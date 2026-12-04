@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { RecurringFrequency } from "@/types/money";
 import { RECURRING_TYPES, RECURRING_FREQUENCIES } from "@/types/money";
 import { PAYMENT_METHODS } from "@/types/money";
+import { methodOptionLabel } from "@/lib/calculations/payment-accounts";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -139,7 +140,7 @@ export function RecurringForm({ onDone }: { onDone: () => void }) {
               />
             </div>
             <div>
-              <Label htmlFor="method">Default payment method</Label>
+              <Label htmlFor="method">Usually paid with</Label>
               <Select
                 id="method"
                 value={defaultMethod}
@@ -147,10 +148,14 @@ export function RecurringForm({ onDone }: { onDone: () => void }) {
               >
                 {PAYMENT_METHODS.map((m) => (
                   <option key={m} value={m}>
-                    {m}
+                    {methodOptionLabel(m)}
                   </option>
                 ))}
               </Select>
+              <p className="text-ink-3 mt-1.5 text-xs">
+                Just the starting point when you mark it paid — you confirm the
+                account each time, so this never moves money on its own.
+              </p>
             </div>
           </div>
         </CardContent>

@@ -42,6 +42,21 @@ export async function insertCashMovement(
   return toCashMovement(data);
 }
 
+/** One movement by id, or null when it does not exist. */
+export async function getCashMovement(
+  db: SupabaseClient,
+  id: string,
+): Promise<CashMovement | null> {
+  const { data, error } = await db
+    .from("cash_movements")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data ? toCashMovement(data) : null;
+}
+
 export async function listCashMovements(
   db: SupabaseClient,
 ): Promise<CashMovement[]> {

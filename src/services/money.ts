@@ -28,6 +28,7 @@ import type {
 } from "@/types/money";
 import type { BalanceAdjustmentInput } from "@/lib/validators/money";
 import { bhdToFils } from "@/lib/calculations/currency";
+import { todayInBahrain } from "@/lib/dates";
 import {
   insertExpense,
   listExpenses,
@@ -37,10 +38,12 @@ import {
 import {
   insertCashMovement,
   listCashMovements,
+  getCashMovement,
   deleteCashMovement,
   getCashPosition,
   getRegisterBalance,
   getBankBalance,
+  findCashMovementsBySource,
   deleteCashMovementsBySource,
 } from "@/repositories/cash-movements";
 import {
@@ -75,12 +78,17 @@ import {
   getBalanceAdjustment,
   deleteBalanceAdjustment,
 } from "@/repositories/balance-adjustments";
+import { methodToAccount } from "@/lib/calculations/payment-accounts";
 
 // ---------- Expenses --------------------------------------------------------
 
-function expenseMethodToAccount(method: string): "register" | "bank" {
-  return method === "Cash" ? "register" : "bank";
-}
+/**
+ * Method -> account routing. Re-exported under its old name so the call sites
+ * below read unchanged; the rule itself now lives in
+ * `src/lib/calculations/payment-accounts.ts` so the forms resolve the account
+ * exactly as the server does.
+ */
+const expenseMethodToAccount = methodToAccount;
 
 export async function recordExpense(
   db: SupabaseClient,
@@ -168,28 +176,70 @@ export async function transferToBank(
   createdBy: string,
 ): Promise<void> {
   const amountFils = bhdToFils(input.amountBhd);
-  await insertCashMovement(db, {
-    direction: "out",
-    reason: "Deposit to bank",
-    amountFils,
-    method: "Cash",
-    occurredOn: input.occurredOn,
-    affectsPl: false,
-    account: "register",
-    note: input.note,
-    createdBy,
-  });
-  await insertCashMovement(db, {
-    direction: "in",
-    reason: "Deposit from register",
-    amountFils,
-    method: "Bank transfer",
-    occurredOn: input.occurredOn,
-    affectsPl: false,
-    account: "bank",
-    note: input.note,
-    createdBy,
-  });
+
+  // Both legs share one transfer id, so the pair is linked: the Cash Log can
+  // refuse to delete either on its own, a stray leg is findable rather than
+  // invisible, and the whole transfer can be reversed as one thing. Previously
+  // the legs were untagged, so deleting one left the register and the bank
+  // permanently disagreeing with no record that they should match.
+  const transferId = crypto.randomUUID();
+
+  const leg = (
+    direction: "in" | "out",
+    account: "register" | "bank",
+    reason: string,
+    method: string,
+  ) =>
+    insertCashMovement(db, {
+      direction,
+      reason,
+      amountFils,
+      method,
+      occurredOn: input.occurredOn,
+      affectsPl: false,
+      account,
+      sourceType: TRANSFER_SOURCE_TYPE,
+      sourceId: transferId,
+      note: input.note,
+      createdBy,
+    });
+
+  const out = await leg("out", "register", "Deposit to bank", "Cash");
+
+  try {
+    await leg("in", "bank", "Deposit from register", "Bank transfer");
+  } catch (err) {
+    // Compensating action: a half-applied transfer would silently destroy money
+    // (out of the register, never into the bank), which is worse than no
+    // transfer at all. This is NOT a database transaction — a crash between the
+    // two statements still leaves a single leg — but that leg now carries the
+    // transfer id, so it can be found and repaired. Replacing this with a
+    // single atomic Postgres function is tracked as B0 and needs a migration
+    // exercised in an isolated environment first.
+    await deleteCashMovement(db, out.id).catch(() => {});
+    throw err;
+  }
+}
+
+/** Marks both legs of a register-to-bank transfer as one operation. */
+export const TRANSFER_SOURCE_TYPE = "cash_transfer";
+
+/**
+ * Reverse a whole register-to-bank transfer, both legs together. The Cash Log
+ * refuses to delete a single leg, so this is the only way to undo one.
+ */
+export async function removeCashTransfer(
+  db: SupabaseClient,
+  transferId: string,
+): Promise<void> {
+  const legs = await findCashMovementsBySource(
+    db,
+    TRANSFER_SOURCE_TYPE,
+    transferId,
+  );
+  if (legs.length === 0) throw new Error("Transfer not found");
+
+  await deleteCashMovementsBySource(db, TRANSFER_SOURCE_TYPE, transferId);
 }
 
 export async function getAllCashMovements(
@@ -275,11 +325,54 @@ export async function getAccountBalance(
     : getBankBalance(db);
 }
 
+/**
+ * Delete a movement from the Cash Log.
+ *
+ * Only a MANUAL movement may be deleted here. A movement that carries a
+ * `source_type` belongs to a source record — an expense, a purchase payment, a
+ * closing's cash-in, a transfer leg — and that record is the only thing that
+ * may reverse it. Deleting one directly leaves the source saying money moved
+ * while the ledger says it never did, and nothing in either place records that
+ * they disagree.
+ *
+ * This is how 20.000 BHD went missing from the register: an approved worker
+ * withdrawal's movement was removed from the Cash Log, so the withdrawal still
+ * exists and the till still shows the cash. `deleteCashMovementsBySource`
+ * filters on both source_type and source_id, so the void of a duplicate
+ * submission could not have caused it — only an unguarded delete could.
+ */
 export async function removeCashMovement(
   db: SupabaseClient,
   id: string,
 ): Promise<void> {
+  const movement = await getCashMovement(db, id);
+  if (!movement) throw new Error("Cash movement not found");
+
+  if (movement.sourceType) {
+    throw new Error(
+      `This movement was posted by a ${describeSource(movement.sourceType)} and ` +
+        "cannot be deleted from the Cash Log. Reverse it on that record instead, " +
+        "so both sides stay in step.",
+    );
+  }
+
   return deleteCashMovement(db, id);
+}
+
+/** Source types in owner-facing words, for the refusal message above. */
+function describeSource(sourceType: string): string {
+  const names: Record<string, string> = {
+    expense: "recorded expense",
+    purchase_payment: "purchase payment",
+    register_cash_out: "register cash-out",
+    daily_closing: "daily closing",
+    settlement: "settlement",
+    settlement_payout: "settlement payout",
+    settlement_reconcile: "settlement reconciliation",
+    balance_adjustment: "balance check",
+    cash_transfer: "register-to-bank transfer",
+  };
+  return names[sourceType] ?? sourceType.replace(/_/g, " ");
 }
 
 // ---------- Purchases (payables) --------------------------------------------
@@ -403,6 +496,12 @@ export async function markRecurringPaid(
   id: string,
   periods: number,
   createdBy: string,
+  /**
+   * How it was paid this time. The cost's `defaultMethod` is a planning field —
+   * what the owner usually pays it with — and used to route the money silently.
+   * This lets the payment say what actually happened without editing the plan.
+   */
+  methodOverride?: string,
 ): Promise<void> {
   const cost = await getRecurringCost(db, id);
   if (!cost) throw new Error("Recurring cost not found");
@@ -410,8 +509,11 @@ export async function markRecurringPaid(
   const recurs = cost.frequency === "Weekly" || cost.frequency === "Monthly";
   const count = recurs ? Math.max(1, Math.floor(periods)) : 1;
 
-  const account = expenseMethodToAccount(cost.defaultMethod);
-  const paidToday = new Date().toISOString().split("T")[0];
+  const method = methodOverride ?? cost.defaultMethod;
+  const account = expenseMethodToAccount(method);
+  // The shop's own date, not the server's UTC date: before 03:00 Bahrain time
+  // UTC is still on yesterday, which dated the cash-out a day early.
+  const paidToday = todayInBahrain();
 
   for (let k = 0; k < count; k++) {
     // Period k is booked at its own due date; the cash still leaves today.
@@ -420,7 +522,7 @@ export async function markRecurringPaid(
 
     const expense = await insertExpense(db, {
       spentOn: periodDate,
-      method: cost.defaultMethod,
+      method,
       account,
       note:
         count > 1
@@ -440,9 +542,9 @@ export async function markRecurringPaid(
     if (cost.amountFils > 0) {
       await insertCashMovement(db, {
         direction: "out",
-        reason: `Expense — ${cost.defaultMethod}`,
+        reason: `Expense — ${method}`,
         amountFils: cost.amountFils,
-        method: cost.defaultMethod,
+        method,
         occurredOn: paidToday,
         affectsPl: true,
         account,
@@ -789,6 +891,24 @@ function monthBounds(now = new Date()): { from: string; to: string } {
     from: from.toISOString().split("T")[0],
     to: to.toISOString().split("T")[0],
   };
+}
+
+/**
+ * Just the two account balances.
+ *
+ * Forms that move money out of an account have to show what it holds now and
+ * what it will hold afterwards, and they live on pages that do not need the rest
+ * of `getMoneySummary`. Pages call this instead of reaching into
+ * `src/repositories/` themselves, which the layering rule forbids.
+ */
+export async function getAccountBalances(
+  db: SupabaseClient,
+): Promise<{ registerBalanceFils: number; bankBalanceFils: number }> {
+  const [registerBalanceFils, bankBalanceFils] = await Promise.all([
+    getRegisterBalance(db),
+    getBankBalance(db),
+  ]);
+  return { registerBalanceFils, bankBalanceFils };
 }
 
 export async function getMoneySummary(

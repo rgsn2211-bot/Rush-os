@@ -78,9 +78,22 @@ export function MoneyDashboard({
   const [tab, setTab] = useState<Tab>("overview");
   const [form, setForm] = useState<FormKind>(null);
 
-  if (form === "expense") return <ExpenseForm onDone={() => setForm(null)} />;
+  if (form === "expense")
+    return (
+      <ExpenseForm
+        onDone={() => setForm(null)}
+        registerBalanceFils={summary.registerBalanceFils}
+        bankBalanceFils={summary.bankBalanceFils}
+      />
+    );
   if (form === "movement")
-    return <CashMovementForm onDone={() => setForm(null)} />;
+    return (
+      <CashMovementForm
+        onDone={() => setForm(null)}
+        registerBalanceFils={summary.registerBalanceFils}
+        bankBalanceFils={summary.bankBalanceFils}
+      />
+    );
   if (form === "transfer")
     return <TransferForm onDone={() => setForm(null)} />;
   if (form === "settlement")
@@ -146,6 +159,8 @@ export function MoneyDashboard({
         <UpcomingView
           costs={recurringCosts}
           onNew={() => setForm("recurring")}
+          registerBalanceFils={summary.registerBalanceFils}
+          bankBalanceFils={summary.bankBalanceFils}
         />
       )}
     </div>
@@ -534,11 +549,28 @@ function CashLog({
   onRefresh: () => void;
 }) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  // The delete used to ignore the response entirely, so a refusal looked
+  // identical to a success: the row stayed, and nothing said why. The service
+  // now refuses movements posted by another record, and that reason has to
+  // reach the owner.
   async function remove(id: string) {
     setDeletingId(id);
-    await fetch(`/api/money/cash-movements/${id}`, { method: "DELETE" });
+    setDeleteError(null);
+    const res = await fetch(`/api/money/cash-movements/${id}`, {
+      method: "DELETE",
+    });
     setDeletingId(null);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setDeleteError(
+        typeof data.error === "string"
+          ? data.error
+          : "Could not delete this movement.",
+      );
+      return;
+    }
     onRefresh();
   }
 
@@ -581,6 +613,12 @@ function CashLog({
           </Button>
         </div>
       </div>
+
+      {deleteError && (
+        <div className="bg-rush-red-bg text-rush-red mb-4 rounded-xl px-4 py-3 text-sm">
+          {deleteError}
+        </div>
+      )}
 
       {movements.length === 0 ? (
         <EmptyState message="No cash movements recorded yet." />
@@ -625,14 +663,28 @@ function CashLog({
                 {m.direction === "in" ? "+" : "−"}
                 {formatFils(m.amountFils)}
               </div>
-              <button
-                onClick={() => remove(m.id)}
-                disabled={deletingId === m.id}
-                className="text-ink-3 hover:text-rush-red"
-                aria-label="Delete movement"
-              >
-                <Trash2 size={16} />
-              </button>
+              {m.sourceType ? (
+                // Posted by another record (an expense, a purchase payment, a
+                // settlement…). Deleting it here would leave that record
+                // claiming money moved when it did not, so the fix belongs on
+                // the record itself. The service refuses it either way; this
+                // just stops the owner reaching for a button that cannot work.
+                <span
+                  className="text-ink-3 shrink-0 text-[11px]"
+                  title={`Posted by a ${m.sourceType.replace(/_/g, " ")}. Reverse it on that record, not here.`}
+                >
+                  Linked
+                </span>
+              ) : (
+                <button
+                  onClick={() => remove(m.id)}
+                  disabled={deletingId === m.id}
+                  className="text-ink-3 hover:text-rush-red"
+                  aria-label="Delete movement"
+                >
+                  <Trash2 size={16} />
+                </button>
+              )}
             </div>
           ))}
         </Card>

@@ -12,7 +12,7 @@
  * Report wrong, so the stub must not paper over it.
  */
 
-type Row = Record<string, any>;
+export type Row = Record<string, any>;
 type Filter = { kind: string; col: string; val: any };
 
 class Builder implements PromiseLike<{ data: any; error: any }> {

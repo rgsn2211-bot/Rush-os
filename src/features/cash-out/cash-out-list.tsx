@@ -12,11 +12,13 @@ import { Check, X, Banknote } from "lucide-react";
 
 interface Props {
   cashOuts: RegisterCashOutWithSubmitter[];
+  /** Owner-only. Workers never see account balances. */
+  registerBalanceFils: number;
 }
 
 type Filter = "all" | "pending" | "reviewed";
 
-export function CashOutList({ cashOuts }: Props) {
+export function CashOutList({ cashOuts, registerBalanceFils }: Props) {
   const router = useRouter();
   const [filter, setFilter] = useState<Filter>("all");
   const [loadingId, setLoadingId] = useState<string | null>(null);
@@ -95,12 +97,31 @@ export function CashOutList({ cashOuts }: Props) {
         ))}
       </div>
 
-      {totalApprovedFils > 0 && (
-        <div className="text-ink-3 mb-4 text-sm">
-          Total approved cash out:{" "}
-          <strong className="text-ink">
-            {formatFils(totalApprovedFils)} BHD
-          </strong>
+      <div className="text-ink-3 mb-4 text-sm">
+        Register now:{" "}
+        <strong
+          className={
+            registerBalanceFils < 0 ? "text-rush-red" : "text-ink"
+          }
+        >
+          {formatFils(registerBalanceFils)} BHD
+        </strong>
+        {totalApprovedFils > 0 && (
+          <>
+            {" · "}Total approved cash out:{" "}
+            <strong className="text-ink">
+              {formatFils(totalApprovedFils)} BHD
+            </strong>
+          </>
+        )}
+      </div>
+
+      {registerBalanceFils < 0 && (
+        <div className="bg-rush-red-bg text-rush-red mb-4 rounded-xl px-4 py-3 text-sm">
+          The register is showing less than no cash. A cash-out is recorded
+          against the till the moment a worker submits it, so one of these may be
+          more than the register really held — or a payment recorded as cash
+          actually came from the bank. Rejecting a cash-out puts its money back.
         </div>
       )}
 

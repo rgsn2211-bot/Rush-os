@@ -16,8 +16,8 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | # | Phase | State |
 |---|---|---|
 | 1 | Pagination (historical COGS) | **Complete** |
-| 2 | Payment-method safety (B2-2, B2-3) | Not started — **next** |
-| 3 | Expense correctness (B2-1, B2-4, B2-5) | Not started |
+| 2 | Payment-method safety (B2-2, B2-3) | **Complete** |
+| 3 | Expense correctness (B2-1, B2-4, B2-5) | Not started — **next** |
 | 4 | Cash counting (B2-6) | Not started |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | Not started |
@@ -155,20 +155,195 @@ Migrations: **none.** Phase 1 is pure application code.
 
 ---
 
+## Phase 2 — Payment-method safety · COMPLETE
+
+### Problem
+
+Two defects, one cause: nothing on screen said where money was about to come
+from, and nothing stopped a movement being orphaned from the record that
+created it.
+
+1. **A wrong default silently routed a payment.** `expense-form.tsx` opened on
+   `"Cash"`. 39 of the 40 expenses ever recorded were bank transfers, so the
+   default was wrong almost every time. On 2026-09-26 a 99.500 BHD electricity
+   bill was saved with it untouched and came out of a till holding 55.856 BHD.
+   The register was positive every day before and negative every day after.
+   **The routing rule was correct** — `method` and `account` agree on all 40
+   expenses, and an unknown method falls back to the bank, not the till. The
+   default was the defect, and the silence around it.
+2. **`removeCashMovement` deleted any movement by id**, with no `source_type`
+   guard. A movement posted by an expense, purchase payment, settlement or
+   cash-out could be deleted from the Cash Log while its parent record went on
+   claiming the money had moved. This is the shape of the missing 20.000 BHD
+   cash-out debit.
+3. **A register→bank transfer wrote two untagged legs.** Deleting one left the
+   register and the bank permanently disagreeing, with nothing recording that
+   they should match.
+
+### Changes
+
+**New — the shared vocabulary**
+
+- `src/lib/calculations/payment-accounts.ts` — the single source of truth for
+  method→account routing, used by both the server (posting the movement) and the
+  forms (saying which account is about to be debited). Two copies that drifted
+  would show one account and debit another, which is exactly the failure being
+  fixed. `methodToAccount`, `accountLabel`, `methodOptionLabel`,
+  `projectedBalanceFils`, `accountWouldOverdraw` (the account-keyed primitive)
+  and `wouldOverdrawRegister` (method-keyed, delegating to it).
+- `src/features/money/account-balance.tsx` — `AccountBalanceLine`
+  ("Register (cash): 55.856 → −43.644 BHD", signed delta so it serves money-in
+  too) and `OverdrawNotice`. Extracted because five surfaces move money out of
+  these two accounts and they must all say it identically.
+
+**Services and API**
+
+- `src/services/money.ts`
+  - points at `payment-accounts.ts` instead of keeping its own copy of the rule;
+  - `removeCashMovement` reads the movement first and **refuses** any that
+    carries a `source_type`, naming the owning record (`describeSource`). An
+    unrecognised source type is refused too — failing open would reopen the hole
+    for every source added later;
+  - `transferToBank` gives both legs one shared `crypto.randomUUID()` tagged
+    `TRANSFER_SOURCE_TYPE = "cash_transfer"`, and compensates the first leg if
+    the second fails;
+  - new `removeCashTransfer(db, transferId)` — the only way to undo a deposit,
+    since the Cash Log now refuses either leg alone;
+  - new `getAccountBalances(db)` so server pages can read both balances without
+    a page reaching into `src/repositories/` (layering rule);
+  - `markRecurringPaid` takes an optional `method` for *this* payment, and now
+    dates the cash-out with `todayInBahrain()` instead of the UTC date.
+- `src/repositories/cash-movements.ts` — new `getCashMovement` (`maybeSingle`).
+- `src/lib/validators/money.ts` — `recurringPaySchema` gains optional `method`.
+- `src/app/api/money/recurring/[id]/pay/route.ts` — passes it through.
+
+**Forms — every path that moves money out of an account**
+
+| Surface | What changed |
+|---|---|
+| `features/money/expense-form.tsx` | No default method (`NO_METHOD`); save blocked until one is chosen; `todayInBahrain()` instead of the UTC date; overdraw panel + "Save anyway" |
+| `features/money/payment-method-field.tsx` | New field: placeholder option, account named in every option, projected balance, overdraw notice |
+| `features/money/money-dashboard.tsx` | Passes both balances to the expense and cash-movement forms and to `UpcomingView`; Cash Log delete now **reads the response** and shows the refusal; source-linked rows show "Linked" with the reason instead of a delete button that cannot work |
+| `features/money/upcoming-view.tsx` | The pay panel now opens for **every** frequency (one-time costs used to pay on the first click with nothing naming the account); method picker seeded from the cost's stored default; projected balance; overdraw confirmation; pay/delete failures surfaced |
+| `features/money/recurring-form.tsx` | "Usually paid with", accounts named in the options, and a line saying the default never moves money on its own |
+| `features/money/cash-movement-form.tsx` | Direction-aware projected balance for the chosen account; overdraw confirmation on a register "out"; `todayInBahrain()` instead of the UTC date |
+| `features/purchases/purchase-actions.tsx` | Projected balance under each of the two "Paid from" buttons; cash overdraw needs confirmation |
+| `features/cash-out/cash-out-list.tsx` | Owner-only register position while reviewing, and an explanation when the till is negative |
+
+Pages wiring the balances in: `(owner)/owner/purchases/[id]/page.tsx`,
+`(owner)/owner/cash-out/page.tsx`.
+
+### Technical decisions
+
+1. **The overdraw check warns, it does not block.** A till cannot really hold
+   less than nothing, so a negative register nearly always means the method is
+   wrong — but not always: the owner may know of cash the ledger has not
+   recorded. Every overdraw is one explicit confirmation naming both figures,
+   never a refusal. Blocking would stop the shop working.
+2. **Only the register is flagged.** A bank account genuinely can be overdrawn;
+   that is a real position, not a data-entry error.
+3. **No balances on the worker cash-out form.** Workers must never see financial
+   data (CLAUDE.md role rule), and that form has no method to choose — it is
+   always register cash. The figures went on the **owner** review page instead.
+4. **No overdraw gate on cash-out approval.** `logCashOut` debits the register
+   when the *worker submits*, not on approval; approving changes no money and
+   rejecting refunds it. A projected-balance warning on Approve would have been
+   fiction. Recorded as a real gap below instead of papered over with UI.
+5. **The recurring cost's `defaultMethod` stays a planning field.** It seeds the
+   payment and is shown, rather than routing money invisibly. The payment and
+   the plan are separate facts; paying one month in cash must not rewrite the
+   plan, and the plan must not silently route the cash.
+6. **An existing test was asserting the bug.** `money.test.ts`'s `today()`
+   helper was `new Date().toISOString()`. It now uses `todayInBahrain`. It began
+   failing the moment the service was fixed, because the run happened after
+   21:00 UTC when Bahrain is already on the next day — the bug reproducing
+   itself live.
+
+### B0 (atomicity) — partly delivered, partly blocked
+
+The transfer pair is two inserts. Real atomicity needs a Postgres function,
+which needs a migration, which requirement 9 says must be exercised in an
+isolated environment first — and **there is no Docker daemon in this container,
+so `supabase start` cannot run**. Shipping untested SQL would break requirement 9
+to satisfy requirement 1.
+
+What was done instead, and it is weaker: both legs carry one shared transfer id,
+so a half transfer is **findable and reversible** rather than invisible, and the
+first leg is compensated if the second fails (proved by test). A crash between
+the two statements still leaves one leg — but a tagged one.
+
+**Blocked pending an isolated environment:** the `SECURITY INVOKER` Postgres
+functions for every row of the B0 table. Carried forward to each phase that
+needs one.
+
+### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings)
+  · **229 tests pass** in 32 files (199 before, +30 new).
+- New tests: `src/lib/calculations/payment-accounts.test.ts` (12) and
+  `src/services/cash-integrity.test.ts` (18).
+- **Both new guards were proved able to fail, not just to pass.** Reverting
+  `removeCashMovement` to a bare delete fails 11 of the 18; removing the
+  compensating delete fails the half-transfer test. Restored, all 18 pass.
+- Covered explicitly: a register debit over the till needing confirmation; an
+  unrecognised method routing to the bank and never the register; **two
+  transfers of identical value and date staying distinct** (the 24.565 BHD
+  payout lesson — identical values are legitimate); a deposit leaving total
+  money unchanged.
+
+### Outstanding gaps in this phase
+
+- **No end-to-end run against a browser or production.** Needs app credentials
+  this session does not hold and must not request. The forms are covered by the
+  calculation and service tests; the rendering is not.
+- **`logCashOut` debits the register with no check at all.** A worker can take
+  the till negative at submission. The right fix is owner-side visibility (done)
+  plus a per-row *as-of* balance on the review page, which needs the
+  `getBalanceAsOf` helper that B2-6/B5-2 introduces. Deferred there deliberately,
+  not forgotten.
+- **`expenseCreateSchema.method` is still `z.string().min(1)`**, not an enum, and
+  the new `recurringPaySchema.method` matches it for consistency. An unknown
+  string routes to the bank, never the till, so this is safe — but tightening
+  both to `PAYMENT_METHODS` is worth doing with B2-1.
+- The page subtitle on `/owner/cash-out` is accurate; **CLAUDE.md's feature list
+  describes cash-outs as deducting "on owner approval", which is wrong** — the
+  movement is written at submission. Worth correcting in the docs.
+
+---
+
 ## Next step
 
-Begin **Phase 2 — payment-method safety**:
+Begin **Phase 3 — expense correctness** (B2-1, B2-4, B2-5), with B0 atomicity
+built into each operation per the roadmap's B0 table.
 
-- **B2-2** — remove the `"Cash"` default in `src/features/money/expense-form.tsx:30`;
-  name the target account in each option; show current → projected balance for
-  that account; require explicit confirmation when a debit would overdraw the
-  register. Apply the same to the purchase-payment, recurring-payment and
-  cash-out forms. Leave `expenseMethodToAccount` (`src/services/money.ts:81-83`)
-  alone — the routing is correct; the default was the defect.
-- **B2-3** — make `removeCashMovement` (`src/services/money.ts:277-282`) refuse
-  to delete a movement carrying a `source_type`; tag both legs of a
-  register→bank transfer so one cannot be orphaned.
-- **B0** — wrap the transfer pair so its two legs cannot half-apply.
+- **B2-1 — expense editing.** No edit path exists today: only `removeExpense`
+  (`src/services/money.ts`) and `DELETE /api/money/expenses/[id]`, and **0 of 40
+  expenses have ever been modified**. Add `updateExpense` + a `PATCH` route so
+  amount, date, lines, note and **payment method** can change while the expense
+  keeps its id. Changing the method from Cash to Bank transfer must reverse the
+  linked movement and re-post it to the correct account — the September case,
+  fixable rather than only preventable. Reversal + replacement entries, never an
+  in-place movement rewrite, since `removeCashMovement` now refuses
+  source-linked movements by design.
+- **B2-4 — duplicate protection by reference, not by value.** An optional
+  `reference` / `external_id` on `settlement_payments` plus a client-generated
+  idempotency key on the submit paths, unique-indexed server-side. **Amount +
+  date + channel matching must not be used**: the owner verified both 24.565 BHD
+  card payouts of 2026-11-24 as genuine, so value matching would reject real
+  money. `transferToBank`'s per-transfer id already follows this rule and has a
+  test.
+- **B2-5 — three dates.** `recognised_on` (P&L period), `due_on` (ageing),
+  `paid_on` (when money actually moved) on expenses. The P&L keys on
+  `recognised_on`, the cash movement on `paid_on`. **Do not backdate a cash
+  payment into the expense period** — paying arrears on 2026-11-09 means the cash
+  left on 2026-11-09. `markRecurringPaid` already dates its cash-out with
+  `todayInBahrain()`; the remaining UTC-date form defaults still need the same
+  treatment.
+
+B2-4 and B2-5 both need **migrations**, so they are blocked on an isolated
+environment (no Docker daemon here). B2-1 is pure application code and can be
+completed now; do it first, and leave the schema work staged with its migration
+written but unapplied.
 
 Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
 before touching routes or components — this Next.js version differs from

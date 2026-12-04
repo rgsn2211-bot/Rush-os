@@ -2,7 +2,13 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { formatBhd } from "@/lib/calculations/currency";
+import { formatBhd, bhdToFils } from "@/lib/calculations/currency";
+import { todayInBahrain } from "@/lib/dates";
+import { accountWouldOverdraw } from "@/lib/calculations/payment-accounts";
+import {
+  AccountBalanceLine,
+  OverdrawNotice,
+} from "@/features/money/account-balance";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,9 +30,19 @@ const OUT_REASONS = [
 ];
 const METHODS = ["Cash", "Bank transfer", "Card"];
 
-export function CashMovementForm({ onDone }: { onDone: () => void }) {
+export function CashMovementForm({
+  onDone,
+  registerBalanceFils,
+  bankBalanceFils,
+}: {
+  onDone: () => void;
+  registerBalanceFils: number;
+  bankBalanceFils: number;
+}) {
   const router = useRouter();
-  const today = new Date().toISOString().split("T")[0];
+  // The shop's own date, not the server's UTC date — before 03:00 Bahrain time
+  // UTC is still on yesterday.
+  const today = todayInBahrain();
   const [direction, setDirection] = useState<"in" | "out">("in");
   const [reason, setReason] = useState(IN_REASONS[0]);
   const [amount, setAmount] = useState("");
@@ -36,8 +52,17 @@ export function CashMovementForm({ onDone }: { onDone: () => void }) {
   const [affectsPl, setAffectsPl] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmOverdraw, setConfirmOverdraw] = useState(false);
 
   const reasons = direction === "in" ? IN_REASONS : OUT_REASONS;
+  const amountFils = bhdToFils(Number(amount) || 0);
+  // Signed against the account: "out" takes money away, "in" adds it.
+  const deltaFils = direction === "in" ? amountFils : -amountFils;
+  const currentFils =
+    account === "register" ? registerBalanceFils : bankBalanceFils;
+  const overdrawn =
+    direction === "out" &&
+    accountWouldOverdraw(account, amountFils, registerBalanceFils);
 
   function switchDirection(d: "in" | "out") {
     setDirection(d);
@@ -48,6 +73,12 @@ export function CashMovementForm({ onDone }: { onDone: () => void }) {
     setError(null);
     if (!(Number(amount) > 0)) {
       setError("Enter an amount greater than 0.");
+      return;
+    }
+    // A till cannot hold less than nothing. Ask once; the owner may still know
+    // something the ledger does not.
+    if (overdrawn && !confirmOverdraw) {
+      setConfirmOverdraw(true);
       return;
     }
     setLoading(true);
@@ -95,7 +126,10 @@ export function CashMovementForm({ onDone }: { onDone: () => void }) {
             {(["in", "out"] as const).map((d) => (
               <button
                 key={d}
-                onClick={() => switchDirection(d)}
+                onClick={() => {
+                  switchDirection(d);
+                  setConfirmOverdraw(false);
+                }}
                 className={`flex-1 rounded-xl border px-3 py-3 text-sm font-semibold transition-colors ${
                   direction === d
                     ? "border-navy bg-navy text-white"
@@ -130,7 +164,10 @@ export function CashMovementForm({ onDone }: { onDone: () => void }) {
                 min="0"
                 step="0.001"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => {
+                  setAmount(e.target.value);
+                  setConfirmOverdraw(false);
+                }}
                 placeholder="0.000"
                 className="font-mono"
               />
@@ -140,9 +177,10 @@ export function CashMovementForm({ onDone }: { onDone: () => void }) {
               <Select
                 id="cm-account"
                 value={account}
-                onChange={(e) =>
-                  setAccount(e.target.value as "register" | "bank")
-                }
+                onChange={(e) => {
+                  setAccount(e.target.value as "register" | "bank");
+                  setConfirmOverdraw(false);
+                }}
               >
                 <option value="register">Register (cash)</option>
                 <option value="bank">Bank account</option>
@@ -201,6 +239,20 @@ export function CashMovementForm({ onDone }: { onDone: () => void }) {
               {formatBhd(Number(amount) || 0)} BHD
             </span>
           </p>
+
+          <AccountBalanceLine
+            account={account}
+            currentFils={currentFils}
+            deltaFils={deltaFils}
+            className="mt-1"
+          />
+
+          <OverdrawNotice
+            amountOutFils={direction === "out" ? amountFils : 0}
+            registerBalanceFils={registerBalanceFils}
+            remedy="If the money moved through the bank, switch the account above."
+            className="mt-2"
+          />
         </CardContent>
       </Card>
 
@@ -213,7 +265,11 @@ export function CashMovementForm({ onDone }: { onDone: () => void }) {
       <div className="mt-5 flex gap-3">
         <Button size="lg" onClick={handleSave} disabled={loading}>
           <Check size={18} className="mr-1.5" />
-          {loading ? "Saving..." : "Record Movement"}
+          {loading
+            ? "Saving..."
+            : overdrawn && confirmOverdraw
+              ? "Record anyway"
+              : "Record Movement"}
         </Button>
         <Button variant="ghost" size="lg" onClick={onDone} disabled={loading}>
           Cancel

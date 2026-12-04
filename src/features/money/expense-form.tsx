@@ -2,8 +2,14 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { PAYMENT_METHODS, EXPENSE_CATEGORIES } from "@/types/money";
-import { formatBhd } from "@/lib/calculations/currency";
+import { EXPENSE_CATEGORIES } from "@/types/money";
+import { formatBhd, bhdToFils, formatFils } from "@/lib/calculations/currency";
+import { todayInBahrain } from "@/lib/dates";
+import { wouldOverdrawRegister } from "@/lib/calculations/payment-accounts";
+import {
+  PaymentMethodField,
+  NO_METHOD,
+} from "@/features/money/payment-method-field";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,17 +29,37 @@ function blankLine(): Line {
   return { id: nextId++, category: EXPENSE_CATEGORIES[0], amount: "", description: "" };
 }
 
-export function ExpenseForm({ onDone }: { onDone: () => void }) {
+export function ExpenseForm({
+  onDone,
+  registerBalanceFils,
+  bankBalanceFils,
+}: {
+  onDone: () => void;
+  registerBalanceFils: number;
+  bankBalanceFils: number;
+}) {
   const router = useRouter();
-  const today = new Date().toISOString().split("T")[0];
-  const [spentOn, setSpentOn] = useState(today);
-  const [method, setMethod] = useState<string>("Cash");
+  // The shop's own date, not the server's UTC date. Before 03:00 Bahrain time
+  // UTC is still on yesterday, so `new Date().toISOString()` dated an expense a
+  // day early.
+  const [spentOn, setSpentOn] = useState(todayInBahrain);
+  // No default: the owner must choose. It used to open on "Cash", which was
+  // wrong for 39 of the 40 expenses ever recorded and put a 99.500 BHD bank
+  // payment through the till on 2026-09-26.
+  const [method, setMethod] = useState<string>(NO_METHOD);
   const [note, setNote] = useState("");
   const [lines, setLines] = useState<Line[]>([blankLine(), blankLine()]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmOverdraw, setConfirmOverdraw] = useState(false);
 
   const total = lines.reduce((s, l) => s + (Number(l.amount) || 0), 0);
+  const totalFils = bhdToFils(total);
+  const overdrawn = wouldOverdrawRegister(
+    method,
+    totalFils,
+    registerBalanceFils,
+  );
 
   function updateLine(id: number, patch: Partial<Line>) {
     setLines((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
@@ -51,6 +77,19 @@ export function ExpenseForm({ onDone }: { onDone: () => void }) {
 
     if (validLines.length === 0) {
       setError("Add at least one expense line with an amount.");
+      return;
+    }
+
+    if (method === NO_METHOD) {
+      setError("Choose how this was paid, so it comes out of the right account.");
+      return;
+    }
+
+    // An overdrawn till almost always means the method is wrong, not that the
+    // shop really paid that much cash. Ask once rather than silently allowing
+    // it — but allow it, because the owner knows things the ledger does not.
+    if (overdrawn && !confirmOverdraw) {
+      setConfirmOverdraw(true);
       return;
     }
 
@@ -103,20 +142,16 @@ export function ExpenseForm({ onDone }: { onDone: () => void }) {
                 onChange={(e) => setSpentOn(e.target.value)}
               />
             </div>
-            <div>
-              <Label htmlFor="method">Payment method</Label>
-              <Select
-                id="method"
-                value={method}
-                onChange={(e) => setMethod(e.target.value)}
-              >
-                {PAYMENT_METHODS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </Select>
-            </div>
+            <PaymentMethodField
+              method={method}
+              onChange={(m) => {
+                setMethod(m);
+                setConfirmOverdraw(false);
+              }}
+              amountFils={totalFils}
+              registerBalanceFils={registerBalanceFils}
+              bankBalanceFils={bankBalanceFils}
+            />
             <div>
               <Label htmlFor="note">Notes</Label>
               <Input
@@ -212,10 +247,37 @@ export function ExpenseForm({ onDone }: { onDone: () => void }) {
         </div>
       )}
 
+      {confirmOverdraw && overdrawn && (
+        <div className="border-rush-red/30 bg-rush-red-bg mt-4 rounded-xl border px-4 py-3 text-sm">
+          <p className="text-rush-red font-semibold">
+            This will take the register below zero.
+          </p>
+          <p className="text-ink-2 mt-1">
+            The register holds{" "}
+            <span className="tabular-nums">
+              {formatFils(registerBalanceFils)}
+            </span>{" "}
+            BHD. Paying <span className="tabular-nums">{formatBhd(total)}</span>{" "}
+            BHD in cash leaves it at{" "}
+            <span className="tabular-nums font-semibold">
+              {formatFils(registerBalanceFils - totalFils)}
+            </span>{" "}
+            BHD. A till cannot really hold less than nothing, so this usually
+            means the payment came from the bank. Save it anyway only if the cash
+            genuinely left the register and something else is missing from the
+            log.
+          </p>
+        </div>
+      )}
+
       <div className="mt-5 flex gap-3">
         <Button size="lg" onClick={handleSave} disabled={loading}>
           <Check size={18} className="mr-1.5" />
-          {loading ? "Saving..." : "Save Expense"}
+          {loading
+            ? "Saving..."
+            : confirmOverdraw && overdrawn
+              ? "Save anyway"
+              : "Save Expense"}
         </Button>
         <Button variant="ghost" size="lg" onClick={onDone} disabled={loading}>
           Cancel

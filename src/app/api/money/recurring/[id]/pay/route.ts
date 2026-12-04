@@ -20,7 +20,13 @@ export async function POST(
   }
 
   try {
-    await markRecurringPaid(db, id, parsed.data.periods, authUser.id);
+    await markRecurringPaid(
+      db,
+      id,
+      parsed.data.periods,
+      authUser.id,
+      parsed.data.method,
+    );
     return Response.json({ success: true });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to mark paid";

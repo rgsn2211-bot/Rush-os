@@ -38,6 +38,13 @@ export type RecurringCostCreateInput = z.infer<
  */
 export const recurringPaySchema = z.object({
   periods: z.number().int().min(1).max(60).default(1),
+  /**
+   * How it was paid this time. Omitted, the cost's own `defaultMethod` is used.
+   * The payment and the plan are separate facts: paying one month's rent in cash
+   * should not silently rewrite the plan, and the plan should not silently route
+   * the cash.
+   */
+  method: z.string().min(1).optional(),
 });
 export type RecurringPayInput = z.infer<typeof recurringPaySchema>;
 

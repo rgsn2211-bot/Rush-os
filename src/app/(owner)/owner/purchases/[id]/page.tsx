@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getPurchaseWithItems } from "@/services/purchases";
 import { getSupplierById } from "@/services/suppliers";
 import { getAllItems } from "@/services/inventory";
+import { getAccountBalances } from "@/services/money";
 import { formatFils } from "@/lib/calculations/currency";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardContent } from "@/components/ui/card";
@@ -37,9 +38,12 @@ export default async function PurchaseDetailPage({
   if (!data) notFound();
 
   const { purchase, items } = data;
-  const [supplier, inventoryItems] = await Promise.all([
+  const [supplier, inventoryItems, balances] = await Promise.all([
     purchase.supplierId ? getSupplierById(db, purchase.supplierId) : null,
     getAllItems(db),
+    // Marking a purchase paid debits a real account, so the actions panel shows
+    // what that account holds and what it will hold afterwards.
+    getAccountBalances(db),
   ]);
   const itemNames = new Map(inventoryItems.map((i) => [i.id, i]));
   const stage = STAGE[purchase.status] ?? {
@@ -165,6 +169,9 @@ export default async function PurchaseDetailPage({
             isPaid={purchase.isPaid}
             prepaid={purchase.paidOn !== null}
             lines={receiveLines}
+            totalFils={purchase.totalFils}
+            registerBalanceFils={balances.registerBalanceFils}
+            bankBalanceFils={balances.bankBalanceFils}
           />
 
           <Card>
