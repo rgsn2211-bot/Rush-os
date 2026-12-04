@@ -4,7 +4,6 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { requireWorker } from "@/lib/auth";
 import {
   getNonVoidedClosingDates,
-  getRegisterCashBalance,
 } from "@/services/daily-closing";
 import { getPlatformsForWorker } from "@/services/delivery";
 import { todayInBahrain } from "@/lib/dates";
@@ -18,10 +17,13 @@ export default async function WorkerClosingPage() {
   const admin = createAdminClient();
   // Dates that already have a closing (any user), so the picker can disable them.
   // Only dates are read with the admin client — no financial figures.
-  const [closedDates, platforms, registerCashFils] = await Promise.all([
+  //
+  // The register balance is deliberately NOT loaded here any more. The wizard
+  // used to show it beside the drawer count, which let the count be matched to
+  // the expected figure; the reconciliation belongs to the owner's review.
+  const [closedDates, platforms] = await Promise.all([
     getNonVoidedClosingDates(admin),
     getPlatformsForWorker(db),
-    getRegisterCashBalance(admin),
   ]);
 
   return (
@@ -42,7 +44,6 @@ export default async function WorkerClosingPage() {
         today={today}
         closedDates={closedDates}
         platforms={platforms}
-        registerCashFils={registerCashFils}
       />
     </div>
   );

@@ -27,7 +27,14 @@ export const closingFiguresSchema = z.object({
   benefitpaySalesBhd: moneyBhd.default(0),
   benefitpayOrders: orderCount,
   deliveryLines: z.array(deliveryLineSchema).default([]),
-  cashCountedBhd: moneyBhd.default(0),
+  /**
+   * The drawer count, in BHD, or null when the till was not counted.
+   *
+   * Optional and NOT defaulted to 0: a default here would put back exactly the
+   * confusion the schema just removed, where "not counted" and "counted empty"
+   * were one value. A genuine 0 is accepted and kept.
+   */
+  cashCountedBhd: moneyBhd.nullable().optional(),
   notes: z.string().trim().optional(),
 });
 

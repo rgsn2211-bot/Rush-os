@@ -9,6 +9,11 @@ import type {
   DailyClosingUpdateInput,
 } from "@/lib/validators/closing";
 import { bhdToFils } from "@/lib/calculations/currency";
+import {
+  computeExpectedDrawer,
+  cashVarianceFils,
+  type ExpectedDrawer,
+} from "@/lib/calculations/drawer";
 import { todayInBahrain } from "@/lib/dates";
 import {
   insertDailyClosing,
@@ -29,6 +34,7 @@ import {
   insertCashMovement,
   getRegisterBalance,
   getRegisterBalanceBefore,
+  listAccountMovementsForDate,
   deleteCashMovementsBySource,
 } from "@/repositories/cash-movements";
 import {
@@ -50,10 +56,12 @@ export async function getRegisterCashBalance(
 }
 
 /**
- * Cash that left the register on a given date (in fils): worker/owner register
- * cash-outs (purchases + withdrawals) plus cash-paid inventory purchases. Read
- * from their own source tables so it's stable regardless of owner-approval
- * order — the cash physically left the drawer when the worker recorded it.
+ * Cash that left the register on a given date (in fils).
+ *
+ * Kept for the review screen, which lists these rows beside the drawer figures.
+ * The reconciliation itself no longer adds this up on its own — see
+ * `getExpectedDrawer`: reading only these two source tables missed every cash
+ * expense, deposit to bank, manual cash-log entry and balance adjustment.
  */
 export async function getCashOutForDate(
   db: SupabaseClient,
@@ -69,23 +77,70 @@ export async function getCashOutForDate(
 }
 
 /**
- * Expected cash in the drawer at end of day:
- *   opening register cash (carried over from before today)
- *   + today's cash sales
- *   − cash that left the register today (purchases + withdrawals).
+ * Expected cash in the drawer at end of day, with its workings.
+ *
+ * Built from the register's own ledger for that date, so every kind of movement
+ * counts by construction, plus the cash known to have left the drawer that the
+ * ledger has not recorded yet. `ignoreClosingId` excludes a closing's own
+ * posted cash sales, which are already in `cashSalesFils` — so this gives the
+ * same answer before approval, at approval and after an edit.
+ *
  * `db` must be able to read cash_movements / purchases (owner client, or the
  * service-role client when called from a worker-triggered route).
  */
+export async function getExpectedDrawer(
+  db: SupabaseClient,
+  reportDate: string,
+  cashSalesFils: number,
+  ignoreClosingId?: string | null,
+): Promise<ExpectedDrawer> {
+  const [openingFils, dayMovements, cashOuts, cashPurchases] =
+    await Promise.all([
+      getRegisterBalanceBefore(db, reportDate),
+      listAccountMovementsForDate(db, "register", reportDate),
+      listRegisterCashOutsForDate(db, reportDate),
+      listCashPurchasesForDate(db, reportDate),
+    ]);
+
+  return computeExpectedDrawer({
+    openingFils,
+    cashSalesFils,
+    dayRows: dayMovements.map((m) => ({
+      direction: m.direction,
+      amountFils: m.amountFils,
+      sourceType: m.sourceType,
+      sourceId: m.sourceId,
+    })),
+    outflowSources: [
+      ...cashOuts.map((c) => ({
+        id: c.id,
+        sourceType: "register_cash_out",
+        amountFils: c.amountFils,
+      })),
+      ...cashPurchases.map((p) => ({
+        id: p.id,
+        sourceType: "purchase",
+        amountFils: p.totalFils,
+      })),
+    ],
+    ignoreSourceId: ignoreClosingId,
+  });
+}
+
+/** Just the expected figure, for callers that store it. */
 export async function computeExpectedCashFils(
   db: SupabaseClient,
   reportDate: string,
   cashSalesFils: number,
+  ignoreClosingId?: string | null,
 ): Promise<number> {
-  const [openingFils, cashOutFils] = await Promise.all([
-    getRegisterBalanceBefore(db, reportDate),
-    getCashOutForDate(db, reportDate),
-  ]);
-  return openingFils + cashSalesFils - cashOutFils;
+  const drawer = await getExpectedDrawer(
+    db,
+    reportDate,
+    cashSalesFils,
+    ignoreClosingId,
+  );
+  return drawer.expectedFils;
 }
 
 export interface ClosingFigures {
@@ -96,7 +151,8 @@ export interface ClosingFigures {
   deliverySalesFils: number;
   grossSalesFils: number;
   totalOrders: number;
-  cashCountedFils: number;
+  /** null when the till was not counted — not the same as 0. */
+  cashCountedFils: number | null;
   /** Per-platform lines converted to fils (before the >0 filter). */
   deliveryLines: { platformId: string; salesFils: number; orders: number }[];
 }
@@ -137,7 +193,10 @@ export function computeClosingFigures(
       input.cardOrders +
       input.benefitpayOrders +
       deliveryOrders,
-    cashCountedFils: bhdToFils(input.cashCountedBhd),
+    cashCountedFils:
+      input.cashCountedBhd === null || input.cashCountedBhd === undefined
+        ? null
+        : bhdToFils(input.cashCountedBhd),
     deliveryLines,
   };
 }
@@ -180,7 +239,7 @@ export async function submitDailyClosing(
     grossSalesFils: f.grossSalesFils,
     cashCountedFils: f.cashCountedFils,
     cashExpectedFils,
-    cashVarianceFils: f.cashCountedFils - cashExpectedFils,
+    cashVarianceFils: cashVarianceFils(f.cashCountedFils, cashExpectedFils),
     notes: input.notes,
     createdBy,
   });
@@ -215,10 +274,13 @@ export async function updateClosing(
   }
 
   const f = computeClosingFigures(input);
+  // Ignores this closing's own movements: an approved day already posted its
+  // cash sales, and they are counted once through f.cashSalesFils.
   const cashExpectedFils = await computeExpectedCashFils(
     db,
     closing.reportDate,
     f.cashSalesFils,
+    id,
   );
 
   const wasApproved = closing.status === "approved";
@@ -247,7 +309,7 @@ export async function updateClosing(
     grossSalesFils: f.grossSalesFils,
     cashCountedFils: f.cashCountedFils,
     cashExpectedFils,
-    cashVarianceFils: f.cashCountedFils - cashExpectedFils,
+    cashVarianceFils: cashVarianceFils(f.cashCountedFils, cashExpectedFils),
     notes: input.notes,
   });
 
@@ -339,12 +401,13 @@ export async function reviewClosing(
     db,
     closing.reportDate,
     closing.cashSalesFils,
+    id,
   );
   await updateDailyClosingReconciliation(
     db,
     id,
     expectedFils,
-    closing.cashCountedFils - expectedFils,
+    cashVarianceFils(closing.cashCountedFils, expectedFils),
   );
 
   await updateDailyClosingStatus(db, id, "approved", reviewedBy);
@@ -365,7 +428,7 @@ export async function getClosingReviewDetails(
 
   const date = closing.reportDate;
   const [
-    openingRegisterFils,
+    drawer,
     cashOutTodayFils,
     deliveryLines,
     waste,
@@ -373,7 +436,9 @@ export async function getClosingReviewDetails(
     cashOuts,
     cashPurchases,
   ] = await Promise.all([
-    getRegisterBalanceBefore(db, date),
+    // The same function the reconciliation itself uses, so the owner is shown
+    // the figure that was stored, not a second calculation of it.
+    getExpectedDrawer(db, date, closing.cashSalesFils, closingId),
     getCashOutForDate(db, date),
     getDeliveryClosingLines(db, closingId),
     listWasteLogsForDate(db, date),
@@ -382,18 +447,21 @@ export async function getClosingReviewDetails(
     listCashPurchasesForDate(db, date),
   ]);
 
-  const cashExpectedFils =
-    openingRegisterFils + closing.cashSalesFils - cashOutTodayFils;
-
   return {
     closingId,
     reportDate: date,
-    openingRegisterFils,
+    openingRegisterFils: drawer.openingFils,
     cashSalesFils: closing.cashSalesFils,
     cashOutTodayFils,
-    cashExpectedFils,
+    otherInFils: drawer.otherInFils,
+    ledgerOutFils: drawer.ledgerOutFils,
+    unpostedOutFils: drawer.unpostedOutFils,
+    cashExpectedFils: drawer.expectedFils,
     cashCountedFils: closing.cashCountedFils,
-    cashVarianceFils: closing.cashCountedFils - cashExpectedFils,
+    cashVarianceFils: cashVarianceFils(
+      closing.cashCountedFils,
+      drawer.expectedFils,
+    ),
     deliveryLines,
     waste,
     complimentary,

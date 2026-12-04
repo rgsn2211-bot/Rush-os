@@ -18,7 +18,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 1 | Pagination (historical COGS) | **Complete** |
 | 2 | Payment-method safety (B2-2, B2-3) | **Complete** |
 | 3 | Expense correctness (B2-1, B2-4, B2-5) | **Complete** |
-| 4 | Cash counting (B2-6) | **Next** |
+| 4 | Cash counting (B2-6) | **In progress** |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | Not started |
 | 7 | Cost restatement (B3-2) | Not started |
@@ -747,6 +747,93 @@ operation need a run against a real Supabase stack — `supabase start` where
 Docker exists, or a staging project. This is a requirement, not a nicety: an
 atomicity proof against a bare server does not prove the same function behaves
 through PostgREST under Supabase's roles.
+
+---
+
+## Phase 4 — Cash counting (B2-6) · IN PROGRESS
+
+### Done: the expected figure, and a count that may be absent
+
+**Problem 1 — the expected drawer figure was blind to most of the ledger.**
+`computeExpectedCashFils` read two source tables (register cash-outs and cash
+purchases) and nothing else, so five kinds of outflow left the till without
+moving the expectation: a cash expense, a deposit to the bank, a manual cash-log
+entry, a balance adjustment, and any money-in that was not a sale. On 2026-09-26
+the 99.500 BHD electricity bill came out of the register and the expected figure
+did not budge — so the whole shortfall presented as the worker's count being
+wrong.
+
+**Now** `src/lib/calculations/drawer.ts` works from the register's own ledger for
+the day, so every movement counts by construction, including kinds added later.
+Two details that matter:
+
+- **Cash gone but not yet posted is added back out.** A cash purchase awaiting
+  approval has left the drawer and is not in the ledger; so had the 2026-09-12
+  cash-out whose movement was never written. Those are matched **by source id,
+  never by amount**, so two genuine cash purchases of the same value on one day
+  are not mistaken for one posted and one pending.
+- **A closing's own posted cash sales are excluded** (`ignoreClosingId`), so the
+  figure is identical before approval, at approval and after an edit. Without
+  it, every approved day would read as double its sales.
+
+`getExpectedDrawer` returns the workings — opening, sales, other in, ledger out,
+unposted out — and the owner's review page now shows them as separate lines
+instead of one opaque "cash out today".
+
+**Problem 2 — "not counted" and "counted, empty" were the same value.**
+`cash_counted_fils` was NOT NULL DEFAULT 0. 33 of 125 days recorded 0; on 31 of
+them there were no cash sales at all, and those 31 produced **+1,246.133 BHD** of
+"variance" that was never a shortage or an overage — it was the absence of a
+measurement being subtracted from an expectation.
+
+**Now** (`supabase/migrations/20260801_optional_cash_count.sql`):
+
+- `cash_counted_fils` and `cash_variance_fils` are both nullable, with a CHECK
+  tying them together: a variance cannot exist without a count, and a count
+  cannot exist without a variance.
+- **No existing row was reinterpreted.** The 33 zero-count days keep their zeros
+  until the owner decides day by day which were counted — that is A2, and it
+  needs the owner, not a migration. A SQL case asserts the migration nulled
+  nothing.
+- The wizard asks **"Did you count the drawer?"** with two explicit buttons and
+  no default, and submit is blocked until it is answered. An untouched
+  denomination list adds to 0, which is how the form's silence became a recorded
+  measurement.
+- `cashCountedBhd` is `nullable().optional()` with **no `.default(0)`** — a
+  default there would put the confusion straight back.
+- Profit's `cashVarianceFils` now sums only the days that were counted, and
+  reports `countedClosingsCount` beside `closingsCount`. It stays display-only:
+  whether a shortage is a loss is the owner's call through a reconciliation, not
+  an arithmetic side effect.
+
+**Also removed: the expected figure from the worker's screen.** The count step
+showed "Register (system)" right beside the drawer count, so the count could be
+made to match the answer — and B2-6 says the variance is for owner review only.
+The card and the `registerCashFils` prop are gone, and the closing page no longer
+loads the balance. The worker home screen still shows the till balance; that is a
+separate decision and is left as it is.
+
+**Verification**
+
+- 274 unit tests (36 files), typecheck clean, 0 lint errors, 29 SQL cases.
+- New: `src/lib/calculations/drawer.test.ts` (16), `src/services/closing-cash-count.test.ts`
+  (8), `supabase/tests/optional_cash_count.sql` (6).
+- **Proved able to fail:** restoring the old formula (source tables only, no
+  ledger) fails **12** of the new tests, including one per invisible outflow kind.
+- A test asserts the expected figure can be **negative** — the register genuinely
+  was for ten weeks, and clamping would hide it.
+
+### Remaining in Phase 4
+
+1. **B0 for EOD approval.** `postApprovalEffects` does up to 6+ separate inserts
+   (one register cash-in, card, BenefitPay, one per delivery platform). A failure
+   part-way leaves a day approved with its cash posted and some settlements
+   missing — money recorded as received that nothing is owed against. Needs a
+   Postgres function, as `transfer_register_to_bank` has.
+2. **Register reconciliation as its own optional feature**, with a **date-scoped**
+   expected balance. `getBalanceAsOf` is written; `balance_adjustments` currently
+   measures a backdated check against today's all-time balance, so every
+   movement since reads as a discrepancy.
 
 ---
 

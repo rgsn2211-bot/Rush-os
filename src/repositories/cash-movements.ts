@@ -168,6 +168,60 @@ export async function getRegisterBalanceBefore(
 }
 
 /**
+ * Net balance of an account through `date` INCLUSIVE, in fils.
+ *
+ * What the books said that account held at the end of that day. A balance check
+ * dated last week has to be measured against last week's figure, not today's —
+ * measuring a backdated count against the all-time balance turns every movement
+ * since into a fake discrepancy.
+ */
+export async function getBalanceAsOf(
+  db: SupabaseClient,
+  account: "register" | "bank",
+  date: string,
+): Promise<number> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("cash_movements")
+        .select("direction, amount_fils, id")
+        .eq("account", account)
+        .lte("occurred_on", date),
+    ),
+  );
+  return data.reduce(
+    (sum, r) =>
+      sum +
+      (r.direction === "in" ? Number(r.amount_fils) : -Number(r.amount_fils)),
+    0,
+  );
+}
+
+/**
+ * One account's movements dated on `date`.
+ *
+ * Read in full rather than summed, because the drawer reconciliation needs to
+ * know which source rows the ledger already carries — see
+ * `computeExpectedDrawer`.
+ */
+export async function listAccountMovementsForDate(
+  db: SupabaseClient,
+  account: "register" | "bank",
+  date: string,
+): Promise<CashMovement[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("cash_movements")
+        .select("*")
+        .eq("account", account)
+        .eq("occurred_on", date),
+    ),
+  );
+  return data.map(toCashMovement);
+}
+
+/**
  * Sum money-in − money-out, optionally restricted to one account.
  *
  * Paged: the register and bank balances are the figures the owner reconciles

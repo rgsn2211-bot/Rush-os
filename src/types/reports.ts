@@ -23,7 +23,14 @@ export interface RevenueReport {
   totalOrders: number;
   methods: RevenueMethodLine[];
   deliveryPlatforms: RevenuePlatformLine[];
+  /**
+   * Σ (counted − expected) over the days that were actually counted. Shown to
+   * the owner, never part of the profit rollup: whether a shortage is a loss is
+   * a decision made through a reconciliation.
+   */
   cashVarianceFils: number;
+  /** How many of those closings had the drawer counted at all. */
+  countedClosingsCount: number;
   /** Approved closings found in the period vs calendar days in the period. */
   closingsCount: number;
   daysInPeriod: number;

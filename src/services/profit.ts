@@ -127,7 +127,19 @@ export async function getProfitReport(
     totalOrders: sum(closings.map((c) => c.totalOrders)),
     methods,
     deliveryPlatforms,
-    cashVarianceFils: sum(closings.map((c) => c.cashVarianceFils)),
+    // Only days that were actually counted. A day with no count has a null
+    // variance and contributes nothing — previously those days stored 0 and a
+    // zero that meant "not measured" was being added up as though it were.
+    // Displayed only: cash variance is not in the profit rollup. Posting it
+    // would require deciding a shortage is a loss, which is the owner's call
+    // through a reconciliation, not an arithmetic side effect.
+    cashVarianceFils: sum(
+      closings
+        .map((c) => c.cashVarianceFils)
+        .filter((v): v is number => v !== null),
+    ),
+    countedClosingsCount: closings.filter((c) => c.cashVarianceFils !== null)
+      .length,
     closingsCount: closings.length,
     daysInPeriod: daysBetween(fromInclusive, toExclusive),
   };

@@ -18,9 +18,9 @@ export interface InsertDailyClosingInput {
   benefitpayOrders: number;
   deliverySalesFils: number;
   grossSalesFils: number;
-  cashCountedFils: number;
+  cashCountedFils: number | null;
   cashExpectedFils: number;
-  cashVarianceFils: number;
+  cashVarianceFils: number | null;
   notes?: string;
   createdBy: string;
 }
@@ -243,9 +243,9 @@ export interface UpdateDailyClosingInput {
   benefitpayOrders: number;
   deliverySalesFils: number;
   grossSalesFils: number;
-  cashCountedFils: number;
+  cashCountedFils: number | null;
   cashExpectedFils: number;
-  cashVarianceFils: number;
+  cashVarianceFils: number | null;
   notes?: string;
 }
 
@@ -314,7 +314,8 @@ export async function updateDailyClosingReconciliation(
   db: SupabaseClient,
   id: string,
   cashExpectedFils: number,
-  cashVarianceFils: number,
+  /** null when the till was not counted: no count, no variance. */
+  cashVarianceFils: number | null,
 ): Promise<void> {
   const { error } = await db
     .from("daily_closings")
@@ -376,9 +377,13 @@ function toDailyClosing(row: any): DailyClosing {
     benefitpayOrders: Number(row.benefitpay_orders ?? 0),
     deliverySalesFils: Number(row.delivery_sales_fils),
     grossSalesFils: Number(row.gross_sales_fils),
-    cashCountedFils: Number(row.cash_counted_fils),
+    // Number(null) is 0, which would put back the very confusion the schema
+    // removed: a till that was never counted reading as counted-and-empty.
+    cashCountedFils:
+      row.cash_counted_fils === null ? null : Number(row.cash_counted_fils),
     cashExpectedFils: Number(row.cash_expected_fils),
-    cashVarianceFils: Number(row.cash_variance_fils),
+    cashVarianceFils:
+      row.cash_variance_fils === null ? null : Number(row.cash_variance_fils),
     notes: row.notes,
     status: row.status,
     createdBy: row.created_by,

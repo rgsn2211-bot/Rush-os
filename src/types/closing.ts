@@ -29,10 +29,11 @@ export interface DailyClosing {
   deliverySalesFils: number;
   /** cash + card + benefitpay + delivery. */
   grossSalesFils: number;
-  cashCountedFils: number;
+  /** Physical cash counted; null when the till was not counted. */
+  cashCountedFils: number | null;
   cashExpectedFils: number;
-  /** counted - expected; may be negative. */
-  cashVarianceFils: number;
+  /** counted − expected; may be negative, null when nothing was counted. */
+  cashVarianceFils: number | null;
   notes: string | null;
   status: ReviewStatus;
   createdBy: string | null;
@@ -60,11 +61,18 @@ export interface ClosingReviewDetails {
   cashSalesFils: number;
   /** Cash that left the register this day (cash purchases + withdrawals). */
   cashOutTodayFils: number;
-  /** openingRegister + cashSales − cashOutToday. */
+  /** Other register money-in that day, from the ledger. */
+  otherInFils: number;
+  /** Register money-out that day, from the ledger. */
+  ledgerOutFils: number;
+  /** Cash gone from the drawer that the ledger has not recorded yet. */
+  unpostedOutFils: number;
+  /** opening + cashSales + otherIn − ledgerOut − unpostedOut. */
   cashExpectedFils: number;
-  cashCountedFils: number;
-  /** counted − expected; may be negative. */
-  cashVarianceFils: number;
+  /** Physical cash counted; null when the till was not counted. */
+  cashCountedFils: number | null;
+  /** counted − expected; null when nothing was counted. */
+  cashVarianceFils: number | null;
   deliveryLines: DeliveryClosingLine[];
   waste: WasteLogWithDetails[];
   complimentary: ComplimentaryLogWithSubmitter[];

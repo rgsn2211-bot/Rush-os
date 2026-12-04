@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { DeliveryPlatformLite } from "@/types/delivery";
-import { formatBhd, formatFils } from "@/lib/calculations/currency";
+import { formatBhd } from "@/lib/calculations/currency";
 import { messageFromResponse } from "@/lib/errors";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -44,7 +44,6 @@ interface ClosingWizardProps {
   closedDates: string[];
   platforms: DeliveryPlatformLite[];
   /** Current system register cash (fils) — shown for reference during the count. */
-  registerCashFils: number;
 }
 
 function num(s: string): number {
@@ -69,7 +68,6 @@ export function ClosingWizard({
   today,
   closedDates,
   platforms,
-  registerCashFils,
 }: ClosingWizardProps) {
   const router = useRouter();
   const [step, setStep] = useState(0);
@@ -93,6 +91,14 @@ export function ClosingWizard({
   >({});
   const [notes, setNotes] = useState("");
   const [counts, setCounts] = useState<Record<string, string>>({});
+  /**
+   * Whether the drawer was counted. Starts unanswered on purpose: an untouched
+   * denomination list adds up to 0, and a 0 that means "nobody counted" used to
+   * be stored as a real count of an empty till. 33 of 125 days recorded 0 that
+   * way. Counting an empty drawer is a legitimate answer — it just has to be
+   * the worker's answer, not the form's silence.
+   */
+  const [counted, setCounted] = useState<boolean | null>(null);
 
   // POS upload state
   const [uploading, setUploading] = useState(false);
@@ -131,6 +137,7 @@ export function ClosingWizard({
     (s, d) => s + d * (parseInt(counts[String(d)] || "0", 10) || 0),
     0,
   );
+  const countAnswered = counted !== null;
 
   if (done) {
     return (
@@ -214,7 +221,8 @@ export function ClosingWizard({
         benefitpaySalesBhd: num(benefitpaySales),
         benefitpayOrders: int(benefitpayOrders),
         deliveryLines,
-        cashCountedBhd: countedTotal,
+        // null, not 0: the owner sees "not counted" and no variance is stored.
+        cashCountedBhd: counted ? countedTotal : null,
         notes: notes.trim() || undefined,
       }),
     });
@@ -445,6 +453,44 @@ export function ClosingWizard({
         <>
           <Card>
             <CardContent>
+              <Label className="mb-2 block">Did you count the drawer?</Label>
+              <div className="mb-4 grid grid-cols-2 gap-3">
+                <Button
+                  variant={counted === true ? "primary" : "secondary"}
+                  size="lg"
+                  full
+                  onClick={() => setCounted(true)}
+                >
+                  Yes, counted
+                </Button>
+                <Button
+                  variant={counted === false ? "primary" : "secondary"}
+                  size="lg"
+                  full
+                  onClick={() => setCounted(false)}
+                >
+                  Not counted
+                </Button>
+              </div>
+              {counted === false && (
+                <p className="text-ink-3 text-[13px] leading-relaxed">
+                  The day still closes. No drawer figure is recorded, so no
+                  shortage or overage is reported for it — which is the honest
+                  answer when nothing was counted.
+                </p>
+              )}
+              {counted === null && (
+                <p className="text-ink-3 text-[13px] leading-relaxed">
+                  Answer this to submit. An empty drawer counted as 0.000 and a
+                  drawer nobody counted are different things.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+
+          {counted === true && (
+          <Card className="mt-4">
+            <CardContent>
               <Label className="mb-2 block">Count the cash drawer</Label>
               {DENOMS.map((d, i) => (
                 <div
@@ -478,8 +524,9 @@ export function ClosingWizard({
               ))}
             </CardContent>
           </Card>
-          <div className="mt-4 grid grid-cols-2 gap-3">
-            <Card className="text-center">
+          )}
+          {counted === true && (
+            <Card className="mt-4 text-center">
               <CardContent>
                 <div className="text-ink-3 mb-1 text-xs">Counted</div>
                 <div className="text-ink font-mono text-lg font-bold">
@@ -487,21 +534,14 @@ export function ClosingWizard({
                 </div>
               </CardContent>
             </Card>
-            <Card className="text-center">
-              <CardContent>
-                <div className="text-ink-3 mb-1 text-xs">
-                  Register (system)
-                </div>
-                <div className="text-ink-2 font-mono text-lg font-bold">
-                  {formatFils(registerCashFils)}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
+          )}
+          {/* The expected figure is deliberately NOT shown here. A count you
+              can check against the answer is not a count — and the owner is the
+              one who reconciles. */}
           <p className="text-ink-3 mt-3 text-xs leading-relaxed">
             Count the drawer as it is. The owner reconciles your count against
             the register — carried-over cash plus today&apos;s cash sales, minus
-            cash purchases and withdrawals.
+            everything that left the drawer.
           </p>
         </>
       )}
@@ -526,7 +566,10 @@ export function ClosingWizard({
                   ["Gross sales", `${formatBhd(grossSales)} BHD`],
                   ["Delivery sales", `${formatBhd(deliveryTotal)} BHD`],
                   ["Discount", `${formatBhd(num(discount))} BHD`],
-                  ["Cash counted", `${formatBhd(countedTotal)} BHD`],
+                  [
+                    "Cash counted",
+                    counted ? `${formatBhd(countedTotal)} BHD` : "Not counted",
+                  ],
                   [
                     "Sales by Item",
                     uploadSummary ? "Uploaded" : "Not uploaded",
@@ -584,7 +627,7 @@ export function ClosingWizard({
               size="lg"
               full
               onClick={handleSubmit}
-              disabled={loading || !dateReady}
+              disabled={loading || !dateReady || !countAnswered}
             >
               <ClipboardList size={18} className="mr-1.5" />
               {loading ? "Submitting..." : "Submit Daily Closing"}

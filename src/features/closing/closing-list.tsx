@@ -164,6 +164,9 @@ export function ClosingList({ closings, platforms, today }: Props) {
 
   function variance(c: DailyClosingWithSubmitter) {
     const v = c.cashVarianceFils;
+    // Nothing was counted, so there is no difference to report. Showing 0 here
+    // was the display half of the same mistake the schema had.
+    if (v === null) return "not counted";
     const sign = v < 0 ? "−" : v > 0 ? "+" : "";
     return `${sign}${formatFils(Math.abs(v))} BHD`;
   }
@@ -187,7 +190,8 @@ export function ClosingList({ closings, platforms, today }: Props) {
       cardOrders: countStr(c.cardOrders),
       benefitpaySalesBhd: bhdStr(c.benefitpaySalesFils),
       benefitpayOrders: countStr(c.benefitpayOrders),
-      cashCountedBhd: bhdStr(c.cashCountedFils),
+      cashCountedBhd:
+        c.cashCountedFils === null ? "" : bhdStr(c.cashCountedFils),
       notes: c.notes ?? "",
       delivery,
     };
@@ -275,10 +279,13 @@ export function ClosingList({ closings, platforms, today }: Props) {
                     {formatFils(c.grossSalesFils)} BHD gross
                   </div>
                   <div className="text-ink-3 mt-0.5 text-[13px]">
-                    Cash counted {formatFils(c.cashCountedFils)} · diff{" "}
+                    {c.cashCountedFils === null
+                      ? "Drawer not counted"
+                      : `Cash counted ${formatFils(c.cashCountedFils)}`}{" "}
+                    · diff{" "}
                     <span
                       className={
-                        c.cashVarianceFils === 0
+                        c.cashVarianceFils === null || c.cashVarianceFils === 0
                           ? "text-ink-2"
                           : "text-rush-red"
                       }
@@ -440,21 +447,43 @@ function ClosingDetails({
         <Row label="+ Cash sales today">
           {formatFils(data.cashSalesFils)} BHD
         </Row>
-        <Row label="− Cash out today (purchases + withdrawals)">
-          −{formatFils(data.cashOutTodayFils)} BHD
+        {data.otherInFils > 0 && (
+          <Row label="+ Other cash in today (cash log)">
+            {formatFils(data.otherInFils)} BHD
+          </Row>
+        )}
+        <Row label="− Cash out today (cash log)">
+          −{formatFils(data.ledgerOutFils)} BHD
         </Row>
+        {data.unpostedOutFils > 0 && (
+          // Cash that has gone from the drawer but is not in the cash log yet —
+          // normally a cash purchase still awaiting approval.
+          <Row label="− Cash out not yet in the log">
+            −{formatFils(data.unpostedOutFils)} BHD
+          </Row>
+        )}
         <Row label="Expected in drawer" strong>
           {formatFils(data.cashExpectedFils)} BHD
         </Row>
-        <Row label="Counted">{formatFils(data.cashCountedFils)} BHD</Row>
+        <Row label="Counted">
+          {data.cashCountedFils === null
+            ? "not counted"
+            : `${formatFils(data.cashCountedFils)} BHD`}
+        </Row>
         <Row
           label="Difference"
           valueClass={
-            data.cashVarianceFils === 0 ? "text-green-600" : "text-rush-red"
+            data.cashVarianceFils === null
+              ? "text-ink-3"
+              : data.cashVarianceFils === 0
+                ? "text-green-600"
+                : "text-rush-red"
           }
           strong
         >
-          {signed(data.cashVarianceFils)} BHD
+          {data.cashVarianceFils === null
+            ? "—"
+            : `${signed(data.cashVarianceFils)} BHD`}
         </Row>
       </Section>
 

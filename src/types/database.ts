@@ -193,9 +193,9 @@ export interface Database {
           benefitpay_sales_fils: number;
           delivery_sales_fils: number;
           gross_sales_fils: number;
-          cash_counted_fils: number;
+          cash_counted_fils: number | null;
           cash_expected_fils: number;
-          cash_variance_fils: number;
+          cash_variance_fils: number | null;
           notes: string | null;
           status: Database["public"]["Enums"]["review_status"];
           created_by: string | null;
@@ -217,9 +217,9 @@ export interface Database {
           benefitpay_sales_fils?: number;
           delivery_sales_fils?: number;
           gross_sales_fils?: number;
-          cash_counted_fils?: number;
+          cash_counted_fils?: number | null;
           cash_expected_fils?: number;
-          cash_variance_fils?: number;
+          cash_variance_fils?: number | null;
           notes?: string | null;
           status?: Database["public"]["Enums"]["review_status"];
           created_by?: string | null;
@@ -241,9 +241,9 @@ export interface Database {
           benefitpay_sales_fils?: number;
           delivery_sales_fils?: number;
           gross_sales_fils?: number;
-          cash_counted_fils?: number;
+          cash_counted_fils?: number | null;
           cash_expected_fils?: number;
-          cash_variance_fils?: number;
+          cash_variance_fils?: number | null;
           notes?: string | null;
           status?: Database["public"]["Enums"]["review_status"];
           created_by?: string | null;
