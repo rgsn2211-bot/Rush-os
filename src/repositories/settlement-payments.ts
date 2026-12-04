@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { SettlementPayment } from "@/types/money";
 
 export interface InsertSettlementPaymentInput {
@@ -42,12 +43,14 @@ export async function insertSettlementPayment(
 export async function listSettlementPayments(
   db: SupabaseClient,
 ): Promise<SettlementPayment[]> {
-  const { data, error } = await db
-    .from("settlement_payments")
-    .select("*")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("settlement_payments")
+        .select("*")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return data.map(toSettlementPayment);
 }
 
@@ -61,14 +64,16 @@ export async function listCommissionEntriesBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<SettlementPayment[]> {
-  const { data, error } = await db
-    .from("settlement_payments")
-    .select("*")
-    .eq("kind", "commission")
-    .gte("period_to", fromInclusive)
-    .lt("period_to", toExclusive);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("settlement_payments")
+        .select("*")
+        .eq("kind", "commission")
+        .gte("period_to", fromInclusive)
+        .lt("period_to", toExclusive),
+    ),
+  );
   return data.map(toSettlementPayment);
 }
 
@@ -91,10 +96,7 @@ export async function deleteSettlementPayment(
   db: SupabaseClient,
   id: string,
 ): Promise<void> {
-  const { error } = await db
-    .from("settlement_payments")
-    .delete()
-    .eq("id", id);
+  const { error } = await db.from("settlement_payments").delete().eq("id", id);
   if (error) throw error;
 }
 

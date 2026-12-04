@@ -1,15 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { InventoryItemOps } from "@/types/inventory";
 
 export async function listInventoryItemsOps(
   db: SupabaseClient,
 ): Promise<InventoryItemOps[]> {
-  const { data, error } = await db
-    .from("inventory_items_worker")
-    .select("*")
-    .order("name");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(db.from("inventory_items_worker").select("*").order("name")),
+  );
   return data.map(toInventoryItemOps);
 }
 

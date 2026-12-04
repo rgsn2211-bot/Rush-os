@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type {
   InventoryCount,
   InventoryCountItem,
@@ -86,13 +87,15 @@ export async function getInventoryCountItems(
   db: SupabaseClient,
   countId: string,
 ): Promise<InventoryCountItem[]> {
-  const { data, error } = await db
-    .from("inventory_count_items")
-    .select("*")
-    .eq("count_id", countId)
-    .order("created_at", { ascending: true });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("inventory_count_items")
+        .select("*")
+        .eq("count_id", countId)
+        .order("created_at", { ascending: true }),
+    ),
+  );
   return data.map(toInventoryCountItem);
 }
 
@@ -100,13 +103,15 @@ export async function getInventoryCountItems(
 export async function listInventoryCounts(
   db: SupabaseClient,
 ): Promise<InventoryCountSummary[]> {
-  const { data, error } = await db
-    .from("inventory_counts")
-    .select("*")
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("inventory_counts")
+        .select("*")
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return summarizeCounts(db, data.map(toInventoryCount));
 }
 
@@ -114,13 +119,15 @@ export async function listInventoryCounts(
 export async function listPendingInventoryCounts(
   db: SupabaseClient,
 ): Promise<InventoryCountSummary[]> {
-  const { data, error } = await db
-    .from("inventory_counts")
-    .select("*")
-    .eq("status", "needs_review")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("inventory_counts")
+        .select("*")
+        .eq("status", "needs_review")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return summarizeCounts(db, data.map(toInventoryCount));
 }
 
@@ -239,27 +246,26 @@ export async function listCountsWithLinesBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<{ count: InventoryCount; lines: InventoryCountItem[] }[]> {
-  const { data, error } = await db
-    .from("inventory_counts")
-    .select("*")
-    .neq("status", "voided")
-    .gte("effective_on", fromInclusive)
-    .lt("effective_on", toExclusive);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("inventory_counts")
+        .select("*")
+        .neq("status", "voided")
+        .gte("effective_on", fromInclusive)
+        .lt("effective_on", toExclusive),
+    ),
+  );
 
   const counts = data.map(toInventoryCount);
   if (counts.length === 0) return [];
 
-  const { data: lineRows, error: lineError } = await db
-    .from("inventory_count_items")
-    .select("*")
-    .in(
-      "count_id",
-      counts.map((c) => c.id),
-    );
-
-  if (lineError) throw lineError;
+  const countIds = counts.map((c) => c.id);
+  const lineRows = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("inventory_count_items").select("*").in("count_id", countIds),
+    ),
+  );
 
   const byCount = new Map<string, InventoryCountItem[]>();
   for (const row of lineRows.map(toInventoryCountItem)) {
@@ -297,10 +303,14 @@ export async function enrichInventoryCountItems(
     { name: string; stockUnit: string; basePerStock: number }
   >();
   if (itemIds.length > 0) {
-    const { data: rows } = await db
-      .from("inventory_items")
-      .select("id, name, stock_unit, base_per_stock")
-      .in("id", itemIds);
+    const rows = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db
+          .from("inventory_items")
+          .select("id, name, stock_unit, base_per_stock")
+          .in("id", itemIds),
+      ),
+    );
     if (rows) {
       for (const it of rows) {
         itemMap.set(it.id, {
@@ -338,10 +348,14 @@ async function summarizeCounts(
 
   const tally = new Map<string, { itemCount: number; netValueFils: number }>();
   if (countIds.length > 0) {
-    const { data: lines } = await db
-      .from("inventory_count_items")
-      .select("count_id, value_fils, excluded_at")
-      .in("count_id", countIds);
+    const lines = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db
+          .from("inventory_count_items")
+          .select("count_id, value_fils, excluded_at")
+          .in("count_id", countIds),
+      ),
+    );
     if (lines) {
       for (const l of lines) {
         const t = tally.get(l.count_id) ?? { itemCount: 0, netValueFils: 0 };
@@ -356,10 +370,11 @@ async function summarizeCounts(
 
   const nameMap = new Map<string, string>();
   if (creatorIds.length > 0) {
-    const { data: profiles } = await db
-      .from("profiles")
-      .select("id, display_name")
-      .in("id", creatorIds);
+    const profiles = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db.from("profiles").select("id, display_name").in("id", creatorIds),
+      ),
+    );
     if (profiles) {
       for (const p of profiles) nameMap.set(p.id, p.display_name);
     }

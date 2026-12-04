@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { WasteLog, WasteLogWithDetails } from "@/types/inventory";
 
 export interface InsertWasteLogInput {
@@ -36,26 +37,30 @@ export async function insertWasteLog(
 export async function listWasteLogs(
   db: SupabaseClient,
 ): Promise<WasteLogWithDetails[]> {
-  const { data, error } = await db
-    .from("waste_logs")
-    .select("*")
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("waste_logs")
+        .select("*")
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return enrichWasteLogs(db, data.map(toWasteLog));
 }
 
 export async function listPendingWasteLogs(
   db: SupabaseClient,
 ): Promise<WasteLogWithDetails[]> {
-  const { data, error } = await db
-    .from("waste_logs")
-    .select("*")
-    .eq("status", "needs_review")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("waste_logs")
+        .select("*")
+        .eq("status", "needs_review")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return enrichWasteLogs(db, data.map(toWasteLog));
 }
 
@@ -64,15 +69,17 @@ export async function listWasteLogsForDate(
   db: SupabaseClient,
   date: string,
 ): Promise<WasteLogWithDetails[]> {
-  const { data, error } = await db
-    .from("waste_logs")
-    .select("*")
-    .gte("occurred_at", `${date}T00:00:00`)
-    .lt("occurred_at", `${date}T23:59:59.999`)
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("waste_logs")
+        .select("*")
+        .gte("occurred_at", `${date}T00:00:00`)
+        .lt("occurred_at", `${date}T23:59:59.999`)
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return enrichWasteLogs(db, data.map(toWasteLog));
 }
 
@@ -81,16 +88,18 @@ export async function listWorkerTodayWaste(
   userId: string,
 ): Promise<WasteLog[]> {
   const today = new Date().toISOString().split("T")[0];
-  const { data, error } = await db
-    .from("waste_logs")
-    .select("*")
-    .eq("created_by", userId)
-    .gte("occurred_at", `${today}T00:00:00`)
-    .lt("occurred_at", `${today}T23:59:59.999`)
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("waste_logs")
+        .select("*")
+        .eq("created_by", userId)
+        .gte("occurred_at", `${today}T00:00:00`)
+        .lt("occurred_at", `${today}T23:59:59.999`)
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return data.map(toWasteLog);
 }
 
@@ -193,10 +202,14 @@ async function enrichWasteLogs(
     { name: string; stockUnit: string; basePerStock: number }
   >();
   if (itemIds.length > 0) {
-    const { data: items } = await db
-      .from("inventory_items")
-      .select("id, name, stock_unit, base_per_stock")
-      .in("id", itemIds);
+    const items = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db
+          .from("inventory_items")
+          .select("id, name, stock_unit, base_per_stock")
+          .in("id", itemIds),
+      ),
+    );
     if (items) {
       for (const it of items) {
         itemMap.set(it.id, {
@@ -210,10 +223,11 @@ async function enrichWasteLogs(
 
   const nameMap = new Map<string, string>();
   if (creatorIds.length > 0) {
-    const { data: profiles } = await db
-      .from("profiles")
-      .select("id, display_name")
-      .in("id", creatorIds);
+    const profiles = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db.from("profiles").select("id, display_name").in("id", creatorIds),
+      ),
+    );
     if (profiles) {
       for (const p of profiles) nameMap.set(p.id, p.display_name);
     }

@@ -1,17 +1,20 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { InventoryItem } from "@/types/inventory";
 import type { InventoryItemCreateInput } from "@/lib/validators/inventory";
 
 export async function listInventoryItems(
   db: SupabaseClient,
 ): Promise<InventoryItem[]> {
-  const { data, error } = await db
-    .from("inventory_items")
-    .select("*")
-    .neq("status", "voided")
-    .order("name");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("inventory_items")
+        .select("*")
+        .neq("status", "voided")
+        .order("name"),
+    ),
+  );
   return data.map(toInventoryItem);
 }
 
@@ -74,19 +77,28 @@ export async function updateInventoryItem(
   if (input.category !== undefined) updates.category = input.category ?? null;
   if (input.baseUnit !== undefined) updates.base_unit = input.baseUnit;
   if (input.stockUnit !== undefined) updates.stock_unit = input.stockUnit;
-  if (input.basePerStock !== undefined) updates.base_per_stock = input.basePerStock;
-  if (input.purchaseUnit !== undefined) updates.purchase_unit = input.purchaseUnit;
-  if (input.unitsPerPurchase !== undefined) updates.units_per_purchase = input.unitsPerPurchase;
+  if (input.basePerStock !== undefined)
+    updates.base_per_stock = input.basePerStock;
+  if (input.purchaseUnit !== undefined)
+    updates.purchase_unit = input.purchaseUnit;
+  if (input.unitsPerPurchase !== undefined)
+    updates.units_per_purchase = input.unitsPerPurchase;
   if (input.expiry !== undefined) updates.expiry = input.expiry;
   if (input.tracksOpen !== undefined) updates.tracks_open = input.tracksOpen;
-  if (input.shelfLifeDays !== undefined) updates.shelf_life_days = input.shelfLifeDays ?? null;
-  if (input.openLifeDays !== undefined) updates.open_life_days = input.openLifeDays ?? null;
+  if (input.shelfLifeDays !== undefined)
+    updates.shelf_life_days = input.shelfLifeDays ?? null;
+  if (input.openLifeDays !== undefined)
+    updates.open_life_days = input.openLifeDays ?? null;
   if (input.minBaseQty !== undefined) updates.min_base_qty = input.minBaseQty;
-  if (input.maxBaseQty !== undefined) updates.max_base_qty = input.maxBaseQty ?? null;
+  if (input.maxBaseQty !== undefined)
+    updates.max_base_qty = input.maxBaseQty ?? null;
   if (input.safetyDays !== undefined) updates.safety_days = input.safetyDays;
-  if (input.supplierId !== undefined) updates.supplier_id = input.supplierId ?? null;
-  if (input.defaultCostFils !== undefined) updates.default_cost_fils = input.defaultCostFils;
-  if (input.costingMethod !== undefined) updates.costing_method = input.costingMethod;
+  if (input.supplierId !== undefined)
+    updates.supplier_id = input.supplierId ?? null;
+  if (input.defaultCostFils !== undefined)
+    updates.default_cost_fils = input.defaultCostFils;
+  if (input.costingMethod !== undefined)
+    updates.costing_method = input.costingMethod;
 
   const { data, error } = await db
     .from("inventory_items")

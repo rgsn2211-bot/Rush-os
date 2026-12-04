@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type {
   Purchase,
   PurchaseItem,
@@ -29,16 +30,16 @@ export interface InsertPurchaseItemInput {
   expiryDate?: string | null;
 }
 
-export async function listPurchases(
-  db: SupabaseClient,
-): Promise<Purchase[]> {
-  const { data, error } = await db
-    .from("purchases")
-    .select("*")
-    .neq("status", "voided")
-    .order("purchased_on", { ascending: false });
-
-  if (error) throw error;
+export async function listPurchases(db: SupabaseClient): Promise<Purchase[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchases")
+        .select("*")
+        .neq("status", "voided")
+        .order("purchased_on", { ascending: false }),
+    ),
+  );
   return data.map(toPurchase);
 }
 
@@ -52,13 +53,15 @@ export async function listCashPurchasesForDate(
   db: SupabaseClient,
   date: string,
 ): Promise<Purchase[]> {
-  const { data, error } = await db
-    .from("purchases")
-    .select("*")
-    .eq("purchased_on", date)
-    .neq("status", "voided");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchases")
+        .select("*")
+        .eq("purchased_on", date)
+        .neq("status", "voided"),
+    ),
+  );
   return data
     .map(toPurchase)
     .filter(
@@ -87,13 +90,15 @@ export async function getPurchaseItems(
   db: SupabaseClient,
   purchaseId: string,
 ): Promise<PurchaseItem[]> {
-  const { data, error } = await db
-    .from("purchase_items")
-    .select("*")
-    .eq("purchase_id", purchaseId)
-    .order("created_at");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchase_items")
+        .select("*")
+        .eq("purchase_id", purchaseId)
+        .order("created_at"),
+    ),
+  );
   return data.map(toPurchaseItem);
 }
 
@@ -117,19 +122,22 @@ export async function listExpiringStock(
   fromDate: string,
   toDate: string,
 ): Promise<ExpiringStockRow[]> {
-  const { data, error } = await db
-    .from("purchase_items")
-    .select(
-      "id, inventory_item_id, expiry_date, purchases!inner(status), inventory_items!inner(name, base_unit, stock_base_qty)",
-    )
-    .not("expiry_date", "is", null)
-    .gte("expiry_date", fromDate)
-    .lte("expiry_date", toDate)
-    .eq("purchases.status", "approved")
-    .gt("inventory_items.stock_base_qty", 0)
-    .order("expiry_date", { ascending: true });
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchase_items")
+        .select(
+          "id, inventory_item_id, expiry_date, purchases!inner(status), inventory_items!inner(name, base_unit, stock_base_qty)",
+        )
+        .not("expiry_date", "is", null)
+        .gte("expiry_date", fromDate)
+        .lte("expiry_date", toDate)
+        .eq("purchases.status", "approved")
+        .gt("inventory_items.stock_base_qty", 0)
+        .order("expiry_date", { ascending: true }),
+    ),
+  );
 
-  if (error) throw error;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return (data ?? []).map((row: any) => ({
     purchaseItemId: row.id,
@@ -151,13 +159,17 @@ export async function insertPurchase(
       supplier_id: input.supplierId,
       purchased_on: input.purchasedOn,
       is_paid: input.isPaid,
-      ...(input.paidMethod !== undefined ? { paid_method: input.paidMethod } : {}),
+      ...(input.paidMethod !== undefined
+        ? { paid_method: input.paidMethod }
+        : {}),
       ...(input.paidOn !== undefined ? { paid_on: input.paidOn } : {}),
       due_date: input.dueDate,
       total_fils: input.totalFils,
       created_by: input.createdBy,
       ...(input.status ? { status: input.status } : {}),
-      ...(input.receivedOn !== undefined ? { received_on: input.receivedOn } : {}),
+      ...(input.receivedOn !== undefined
+        ? { received_on: input.receivedOn }
+        : {}),
     })
     .select("*")
     .single();
@@ -252,7 +264,11 @@ export async function approvePurchaseRecord(
 ): Promise<void> {
   const { error } = await db
     .from("purchases")
-    .update({ status: "approved", total_fils: totalFils, received_on: receivedOn })
+    .update({
+      status: "approved",
+      total_fils: totalFils,
+      received_on: receivedOn,
+    })
     .eq("id", id);
 
   if (error) throw error;
@@ -304,8 +320,10 @@ export async function updatePurchaseItemReceived(
   const update: Record<string, unknown> = {};
   if (patch.purchaseQty !== undefined) update.purchase_qty = patch.purchaseQty;
   if (patch.baseQty !== undefined) update.base_qty = patch.baseQty;
-  if (patch.unitCostFils !== undefined) update.unit_cost_fils = patch.unitCostFils;
-  if (patch.lineTotalFils !== undefined) update.line_total_fils = patch.lineTotalFils;
+  if (patch.unitCostFils !== undefined)
+    update.unit_cost_fils = patch.unitCostFils;
+  if (patch.lineTotalFils !== undefined)
+    update.line_total_fils = patch.lineTotalFils;
   if (patch.expiryDate !== undefined) update.expiry_date = patch.expiryDate;
   if (Object.keys(update).length === 0) return;
 
@@ -336,13 +354,15 @@ export async function updatePurchaseItemCost(
 export async function listPendingPurchases(
   db: SupabaseClient,
 ): Promise<PurchaseWithSubmitter[]> {
-  const { data, error } = await db
-    .from("purchases")
-    .select("*")
-    .eq("status", "needs_review")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchases")
+        .select("*")
+        .eq("status", "needs_review")
+        .order("created_at", { ascending: false }),
+    ),
+  );
 
   const purchases = data.map(toPurchase);
   const creatorIds = [
@@ -351,10 +371,11 @@ export async function listPendingPurchases(
 
   let nameMap = new Map<string, string>();
   if (creatorIds.length > 0) {
-    const { data: profiles } = await db
-      .from("profiles")
-      .select("id, display_name")
-      .in("id", creatorIds);
+    const profiles = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db.from("profiles").select("id, display_name").in("id", creatorIds),
+      ),
+    );
     if (profiles) {
       nameMap = new Map(profiles.map((p) => [p.id, p.display_name]));
     }

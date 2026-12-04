@@ -1,17 +1,14 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { Supplier } from "@/types/inventory";
 import type { SupplierCreateInput } from "@/lib/validators/inventory";
 
-export async function listSuppliers(
-  db: SupabaseClient,
-): Promise<Supplier[]> {
-  const { data, error } = await db
-    .from("suppliers")
-    .select("*")
-    .neq("status", "voided")
-    .order("name");
-
-  if (error) throw error;
+export async function listSuppliers(db: SupabaseClient): Promise<Supplier[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("suppliers").select("*").neq("status", "voided").order("name"),
+    ),
+  );
   return data.map(toSupplier);
 }
 
@@ -57,7 +54,8 @@ export async function updateSupplier(
 ): Promise<Supplier> {
   const updates: Record<string, unknown> = {};
   if (input.name !== undefined) updates.name = input.name;
-  if (input.leadTimeDays !== undefined) updates.lead_time_days = input.leadTimeDays;
+  if (input.leadTimeDays !== undefined)
+    updates.lead_time_days = input.leadTimeDays;
   if (input.notes !== undefined) updates.notes = input.notes ?? null;
 
   const { data, error } = await db

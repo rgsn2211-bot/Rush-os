@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type {
   Product,
   RecipeIngredient,
@@ -6,16 +7,12 @@ import type {
 } from "@/types/inventory";
 import type { ProductCreateInput } from "@/lib/validators/inventory";
 
-export async function listProducts(
-  db: SupabaseClient,
-): Promise<Product[]> {
-  const { data, error } = await db
-    .from("products")
-    .select("*")
-    .neq("status", "voided")
-    .order("name");
-
-  if (error) throw error;
+export async function listProducts(db: SupabaseClient): Promise<Product[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("products").select("*").neq("status", "voided").order("name"),
+    ),
+  );
   return data.map(toProduct);
 }
 
@@ -67,7 +64,8 @@ export async function updateProduct(
   if (input.name !== undefined) updates.name = input.name;
   if (input.category !== undefined) updates.category = input.category ?? null;
   if (input.priceFils !== undefined) updates.price_fils = input.priceFils;
-  if (input.posItemId !== undefined) updates.pos_item_id = input.posItemId ?? null;
+  if (input.posItemId !== undefined)
+    updates.pos_item_id = input.posItemId ?? null;
   if (input.groupId !== undefined) updates.group_id = input.groupId ?? null;
 
   const { data, error } = await db
@@ -85,10 +83,7 @@ export async function deleteProduct(
   db: SupabaseClient,
   id: string,
 ): Promise<void> {
-  const { error } = await db
-    .from("products")
-    .delete()
-    .eq("id", id);
+  const { error } = await db.from("products").delete().eq("id", id);
 
   if (error) throw error;
 }
@@ -97,13 +92,15 @@ export async function getRecipeIngredients(
   db: SupabaseClient,
   productId: string,
 ): Promise<RecipeIngredient[]> {
-  const { data, error } = await db
-    .from("recipe_ingredients")
-    .select("*")
-    .eq("product_id", productId)
-    .order("created_at");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("recipe_ingredients")
+        .select("*")
+        .eq("product_id", productId)
+        .order("created_at"),
+    ),
+  );
   return data.map(toRecipeIngredient);
 }
 
@@ -115,23 +112,28 @@ export async function listProductsUsingItem(
   db: SupabaseClient,
   inventoryItemId: string,
 ): Promise<Product[]> {
-  const { data: rows, error } = await db
-    .from("recipe_ingredients")
-    .select("product_id")
-    .eq("inventory_item_id", inventoryItemId);
-
-  if (error) throw error;
+  const rows = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("recipe_ingredients")
+        .select("product_id")
+        .eq("inventory_item_id", inventoryItemId),
+    ),
+  );
 
   const productIds = [...new Set(rows.map((r) => r.product_id))];
   if (productIds.length === 0) return [];
 
-  const { data, error: productError } = await db
-    .from("products")
-    .select("*")
-    .in("id", productIds)
-    .neq("status", "voided");
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("products")
+        .select("*")
+        .in("id", productIds)
+        .neq("status", "voided"),
+    ),
+  );
 
-  if (productError) throw productError;
   return data.map(toProduct);
 }
 

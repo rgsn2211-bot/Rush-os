@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { PurchaseOps, PurchaseItemOps } from "@/types/inventory";
 
 /**
@@ -12,12 +13,14 @@ import type { PurchaseOps, PurchaseItemOps } from "@/types/inventory";
 export async function listPurchasesOps(
   db: SupabaseClient,
 ): Promise<PurchaseOps[]> {
-  const { data, error } = await db
-    .from("purchases_worker")
-    .select("*")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchases_worker")
+        .select("*")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return data.map(toPurchaseOps);
 }
 
@@ -40,13 +43,15 @@ export async function getPurchaseItemsOps(
   db: SupabaseClient,
   purchaseId: string,
 ): Promise<PurchaseItemOps[]> {
-  const { data, error } = await db
-    .from("purchase_items_worker")
-    .select("*")
-    .eq("purchase_id", purchaseId)
-    .order("created_at");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchase_items_worker")
+        .select("*")
+        .eq("purchase_id", purchaseId)
+        .order("created_at"),
+    ),
+  );
   return data.map(toPurchaseItemOps);
 }
 

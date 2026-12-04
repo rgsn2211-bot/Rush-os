@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { Settlement } from "@/types/money";
 
 export interface InsertSettlementInput {
@@ -46,12 +47,11 @@ export async function listSettlementsByClosing(
   db: SupabaseClient,
   closingId: string,
 ): Promise<Settlement[]> {
-  const { data, error } = await db
-    .from("settlements")
-    .select("*")
-    .eq("source_closing_id", closingId);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("settlements").select("*").eq("source_closing_id", closingId),
+    ),
+  );
   return data.map(toSettlement);
 }
 
@@ -71,12 +71,14 @@ export async function deletePendingSettlementsByClosing(
 export async function listSettlements(
   db: SupabaseClient,
 ): Promise<Settlement[]> {
-  const { data, error } = await db
-    .from("settlements")
-    .select("*")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("settlements")
+        .select("*")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return data.map(toSettlement);
 }
 
@@ -90,15 +92,17 @@ export async function listAutoSettlementsBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<Settlement[]> {
-  const { data, error } = await db
-    .from("settlements")
-    .select("*")
-    .eq("auto_created", true)
-    .gte("sales_date", fromInclusive)
-    .lt("sales_date", toExclusive)
-    .neq("status", "voided");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("settlements")
+        .select("*")
+        .eq("auto_created", true)
+        .gte("sales_date", fromInclusive)
+        .lt("sales_date", toExclusive)
+        .neq("status", "voided"),
+    ),
+  );
   return data.map(toSettlement);
 }
 
@@ -149,12 +153,11 @@ export async function deleteSettlement(
 export async function sumPendingSettlements(
   db: SupabaseClient,
 ): Promise<number> {
-  const { data, error } = await db
-    .from("settlements")
-    .select("expected_fils")
-    .eq("status", "pending");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("settlements").select("expected_fils").eq("status", "pending"),
+    ),
+  );
   return data.reduce((sum, r) => sum + Number(r.expected_fils), 0);
 }
 

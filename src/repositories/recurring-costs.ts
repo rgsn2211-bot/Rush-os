@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { RecurringCost, RecurringFrequency } from "@/types/money";
 
 export interface InsertRecurringCostInput {
@@ -36,13 +37,15 @@ export async function insertRecurringCost(
 export async function listRecurringCosts(
   db: SupabaseClient,
 ): Promise<RecurringCost[]> {
-  const { data, error } = await db
-    .from("recurring_costs")
-    .select("*")
-    .eq("active", true)
-    .order("next_due_date", { ascending: true });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("recurring_costs")
+        .select("*")
+        .eq("active", true)
+        .order("next_due_date", { ascending: true }),
+    ),
+  );
   return data.map(toRecurringCost);
 }
 

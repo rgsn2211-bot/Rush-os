@@ -1,8 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type {
-  DeliveryPlatform,
-  DeliveryPlatformLite,
-} from "@/types/delivery";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
+import type { DeliveryPlatform, DeliveryPlatformLite } from "@/types/delivery";
 
 export interface InsertPlatformInput {
   name: string;
@@ -22,13 +20,15 @@ export interface UpdatePlatformInput {
 export async function listDeliveryPlatforms(
   db: SupabaseClient,
 ): Promise<DeliveryPlatform[]> {
-  const { data, error } = await db
-    .from("delivery_platforms")
-    .select("*")
-    .order("sort_order")
-    .order("name");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("delivery_platforms")
+        .select("*")
+        .order("sort_order")
+        .order("name"),
+    ),
+  );
   return data.map(toPlatform);
 }
 
@@ -95,13 +95,15 @@ export async function updateDeliveryPlatform(
 export async function listDeliveryPlatformsForWorker(
   db: SupabaseClient,
 ): Promise<DeliveryPlatformLite[]> {
-  const { data, error } = await db
-    .from("delivery_platforms_worker")
-    .select("*")
-    .order("sort_order")
-    .order("name");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("delivery_platforms_worker")
+        .select("*")
+        .order("sort_order")
+        .order("name"),
+    ),
+  );
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return data.map((row: any) => ({
     id: row.id,

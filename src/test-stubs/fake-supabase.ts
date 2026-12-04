@@ -2,8 +2,14 @@
 /**
  * A tiny in-memory stand-in for a Supabase PostgREST client — just enough of
  * the query builder (insert / select / update / delete with eq/neq/in/gt/gte/
- * lt/lte/not/order/single) to drive the services in unit tests. Tables (and
- * cost-free "views") are plain arrays seeded by the test.
+ * lt/lte/not/order/single/maybeSingle/limit/range) to drive the services in
+ * unit tests. Tables (and cost-free "views") are plain arrays seeded by the
+ * test.
+ *
+ * `order` really sorts and `range` really windows, so tests can exercise the
+ * pagination in src/repositories/paged.ts — including the ordering it depends
+ * on. A `range` without a total order is exactly the bug that made the Profit
+ * Report wrong, so the stub must not paper over it.
  */
 
 type Row = Record<string, any>;
@@ -16,6 +22,11 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
   private filters: Filter[] = [];
   private returning = false;
   private wantSingle = false;
+  private singleOptional = false;
+  private orderBy: { col: string; ascending: boolean }[] = [];
+  private rangeFrom: number | null = null;
+  private rangeTo: number | null = null;
+  private limitCount: number | null = null;
 
   constructor(
     private store: Record<string, Row[]>,
@@ -72,11 +83,27 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
     this.filters.push({ kind: "not_is", col, val });
     return this;
   }
-  order(_col?: string, _opts?: any) {
+  order(col?: string, opts?: { ascending?: boolean }) {
+    if (col) this.orderBy.push({ col, ascending: opts?.ascending !== false });
+    return this;
+  }
+  limit(n: number) {
+    this.limitCount = n;
+    return this;
+  }
+  /** Inclusive window, as PostgREST's `.range(from, to)` is. */
+  range(from: number, to: number) {
+    this.rangeFrom = from;
+    this.rangeTo = to;
     return this;
   }
   single() {
     this.wantSingle = true;
+    return this;
+  }
+  maybeSingle() {
+    this.wantSingle = true;
+    this.singleOptional = true;
     return this;
   }
 
@@ -134,13 +161,29 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
       return { data: null, error: null };
     }
     // select
-    const found = rows.filter((r) => this.matches(r));
+    let found = rows.filter((r) => this.matches(r));
+
+    for (const { col, ascending } of [...this.orderBy].reverse()) {
+      found = stableSort(found, (a, b) => {
+        const cmp = compare(a[col], b[col]);
+        return ascending ? cmp : -cmp;
+      });
+    }
+
     if (this.wantSingle) {
       if (found.length === 0) {
-        return { data: null, error: { code: "PGRST116" } };
+        return this.singleOptional
+          ? { data: null, error: null }
+          : { data: null, error: { code: "PGRST116" } };
       }
       return { data: clone(found[0]), error: null };
     }
+
+    if (this.rangeFrom !== null && this.rangeTo !== null) {
+      found = found.slice(this.rangeFrom, this.rangeTo + 1);
+    }
+    if (this.limitCount !== null) found = found.slice(0, this.limitCount);
+
     return { data: clone(found), error: null };
   }
 
@@ -150,6 +193,24 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
   ): Promise<T | R> {
     return Promise.resolve(this.exec()).then(onF, onR);
   }
+}
+
+/** NULLs last on an ascending sort, as Postgres does by default. */
+function compare(a: any, b: any): number {
+  const aNull = a === null || a === undefined;
+  const bNull = b === null || b === undefined;
+  if (aNull && bNull) return 0;
+  if (aNull) return 1;
+  if (bNull) return -1;
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+function stableSort<T>(rows: T[], cmp: (a: T, b: T) => number): T[] {
+  return rows
+    .map((row, i) => ({ row, i }))
+    .sort((x, y) => cmp(x.row, y.row) || x.i - y.i)
+    .map(({ row }) => row);
 }
 
 function clone<T>(v: T): T {
@@ -163,7 +224,8 @@ export interface FakeDb {
 
 export function makeFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
   const tables: Record<string, Row[]> = {};
-  for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
+  for (const [k, v] of Object.entries(seed))
+    tables[k] = v.map((r) => ({ ...r }));
   return {
     tables,
     from(table: string) {

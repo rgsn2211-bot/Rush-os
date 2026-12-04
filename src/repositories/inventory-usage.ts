@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById } from "./paged";
 import type {
   InventoryUsage,
   InventoryUsageSource,
@@ -55,14 +56,17 @@ export async function listUsageBySource(
   sourceType: InventoryUsageSource,
   sourceId: string,
 ): Promise<InventoryUsage[]> {
-  const { data, error } = await db
-    .from("inventory_usage")
-    .select("*")
-    .eq("source_type", sourceType)
-    .eq("source_id", sourceId);
+  const rows = await fetchAllPaged<Record<string, unknown>>(() =>
+    orderedById(
+      db
+        .from("inventory_usage")
+        .select("*")
+        .eq("source_type", sourceType)
+        .eq("source_id", sourceId),
+    ),
+  );
 
-  if (error) throw error;
-  return data.map(toInventoryUsage);
+  return rows.map(toInventoryUsage);
 }
 
 /** Remove the ledger rows a source event wrote (used when voiding it). */
@@ -102,15 +106,19 @@ export async function listUsageForItemBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<InventoryUsage[]> {
-  const { data, error } = await db
-    .from("inventory_usage")
-    .select("*")
-    .eq("inventory_item_id", inventoryItemId)
-    .gte("occurred_on", fromInclusive)
-    .lt("occurred_on", toExclusive);
+  const rows = await fetchAllPaged<Record<string, unknown>>(() =>
+    orderedById(
+      db
+        .from("inventory_usage")
+        .select("*")
+        .eq("inventory_item_id", inventoryItemId)
+        .gte("occurred_on", fromInclusive)
+        .lt("occurred_on", toExclusive)
+        .order("occurred_on", { ascending: true }),
+    ),
+  );
 
-  if (error) throw error;
-  return data.map(toInventoryUsage);
+  return rows.map(toInventoryUsage);
 }
 
 export interface UpdateUsageRowInput {
@@ -192,8 +200,12 @@ export async function deleteUsageRow(
 
 /**
  * Usage rows in [fromInclusive, toExclusive), optionally limited to some
- * source types. Aggregation happens in the service layer (volumes are small
- * for a single shop).
+ * source types. Aggregation happens in the service layer.
+ *
+ * This is the COGS feed for the Profit Report, and it is the single biggest
+ * table in the app (~9,600 rows and growing by ~70 a day). It MUST be paged:
+ * read unpaged it returned only the first 1,000 rows, which truncated COGS at
+ * mid-August and overstated profit by 1,387.936 BHD.
  */
 export async function listUsageBetween(
   db: SupabaseClient,
@@ -201,19 +213,21 @@ export async function listUsageBetween(
   toExclusive: string,
   sourceTypes?: InventoryUsageSource[],
 ): Promise<InventoryUsage[]> {
-  let query = db
-    .from("inventory_usage")
-    .select("*")
-    .gte("occurred_on", fromInclusive)
-    .lt("occurred_on", toExclusive);
+  const rows = await fetchAllPaged<Record<string, unknown>>(() => {
+    let query = db
+      .from("inventory_usage")
+      .select("*")
+      .gte("occurred_on", fromInclusive)
+      .lt("occurred_on", toExclusive);
 
-  if (sourceTypes && sourceTypes.length > 0) {
-    query = query.in("source_type", sourceTypes);
-  }
+    if (sourceTypes && sourceTypes.length > 0) {
+      query = query.in("source_type", sourceTypes);
+    }
 
-  const { data, error } = await query;
-  if (error) throw error;
-  return data.map(toInventoryUsage);
+    return orderedById(query.order("occurred_on", { ascending: true }));
+  });
+
+  return rows.map(toInventoryUsage);
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

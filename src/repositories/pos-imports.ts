@@ -1,9 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type {
-  PosImport,
-  PosRawRow,
-  PosSalesRow,
-} from "@/types/pos";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
+import type { PosImport, PosRawRow, PosSalesRow } from "@/types/pos";
 
 export interface InsertPosImportInput {
   reportType: string;
@@ -75,16 +72,16 @@ export async function getPosImport(
   return toPosImport(data);
 }
 
-export async function listPosImports(
-  db: SupabaseClient,
-): Promise<PosImport[]> {
-  const { data, error } = await db
-    .from("pos_imports")
-    .select("*")
-    .neq("status", "voided")
-    .order("report_date", { ascending: false });
-
-  if (error) throw error;
+export async function listPosImports(db: SupabaseClient): Promise<PosImport[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("pos_imports")
+        .select("*")
+        .neq("status", "voided")
+        .order("report_date", { ascending: false }),
+    ),
+  );
   return data.map(toPosImport);
 }
 
@@ -94,15 +91,17 @@ export async function listDeductedImportsBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<PosImport[]> {
-  const { data, error } = await db
-    .from("pos_imports")
-    .select("*")
-    .eq("inventory_deducted", true)
-    .neq("status", "voided")
-    .gte("report_date", fromInclusive)
-    .lt("report_date", toExclusive);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("pos_imports")
+        .select("*")
+        .eq("inventory_deducted", true)
+        .neq("status", "voided")
+        .gte("report_date", fromInclusive)
+        .lt("report_date", toExclusive),
+    ),
+  );
   return data.map(toPosImport);
 }
 
@@ -113,12 +112,11 @@ export async function listSalesRowsForImports(
 ): Promise<PosSalesRow[]> {
   if (importIds.length === 0) return [];
 
-  const { data, error } = await db
-    .from("pos_sales_rows")
-    .select("*")
-    .in("import_id", importIds);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("pos_sales_rows").select("*").in("import_id", importIds),
+    ),
+  );
   return data.map(toPosSalesRow);
 }
 
@@ -131,10 +129,7 @@ export async function updatePosImportStatus(
   const updates: Record<string, unknown> = { status };
   if (errorSummary !== undefined) updates.error_summary = errorSummary;
 
-  const { error } = await db
-    .from("pos_imports")
-    .update(updates)
-    .eq("id", id);
+  const { error } = await db.from("pos_imports").update(updates).eq("id", id);
 
   if (error) throw error;
 }
@@ -149,10 +144,7 @@ export async function setInventoryDeducted(
   if (deductionDetails !== undefined)
     updates.deduction_details = deductionDetails;
 
-  const { error } = await db
-    .from("pos_imports")
-    .update(updates)
-    .eq("id", id);
+  const { error } = await db.from("pos_imports").update(updates).eq("id", id);
 
   if (error) throw error;
 }
@@ -244,13 +236,15 @@ export async function listPosSalesRows(
   db: SupabaseClient,
   importId: string,
 ): Promise<PosSalesRow[]> {
-  const { data, error } = await db
-    .from("pos_sales_rows")
-    .select("*")
-    .eq("import_id", importId)
-    .order("pos_item_id");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("pos_sales_rows")
+        .select("*")
+        .eq("import_id", importId)
+        .order("pos_item_id"),
+    ),
+  );
   return data.map(toPosSalesRow);
 }
 
@@ -294,12 +288,11 @@ export async function getImportSummary(
   needsReviewCount: number;
   ignoredCount: number;
 }> {
-  const { data, error } = await db
-    .from("pos_sales_rows")
-    .select("status")
-    .eq("import_id", importId);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("pos_sales_rows").select("status").eq("import_id", importId),
+    ),
+  );
 
   let mappedCount = 0;
   let unmappedCount = 0;
@@ -379,26 +372,28 @@ export async function getAffectedImportIds(
   db: SupabaseClient,
   posItemId: number,
 ): Promise<string[]> {
-  const { data, error } = await db
-    .from("pos_sales_rows")
-    .select("import_id")
-    .eq("pos_item_id", posItemId);
+  const data = await fetchAllPaged<{ import_id: string }>(() =>
+    orderedById(
+      db
+        .from("pos_sales_rows")
+        .select("import_id")
+        .eq("pos_item_id", posItemId),
+    ),
+  );
 
-  if (error) throw error;
+  const pendingImports = await fetchAllPaged<{ id: string }>(() =>
+    orderedById(
+      db
+        .from("pos_imports")
+        .select("id")
+        .in("status", ["pending", "processed"])
+        .eq("inventory_deducted", false),
+    ),
+  );
 
-  const pendingImports = await db
-    .from("pos_imports")
-    .select("id")
-    .in("status", ["pending", "processed"])
-    .eq("inventory_deducted", false);
-
-  if (pendingImports.error) throw pendingImports.error;
-
-  const eligibleIds = new Set(pendingImports.data.map((r: { id: string }) => r.id));
+  const eligibleIds = new Set(pendingImports.map((r) => r.id));
   const ids = new Set(
-    data
-      .map((r: { import_id: string }) => r.import_id)
-      .filter((id: string) => eligibleIds.has(id)),
+    data.map((r) => r.import_id).filter((id) => eligibleIds.has(id)),
   );
   return [...ids];
 }

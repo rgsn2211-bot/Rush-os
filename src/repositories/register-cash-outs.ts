@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type {
   RegisterCashOut,
   RegisterCashOutWithSubmitter,
@@ -37,26 +38,30 @@ export async function insertRegisterCashOut(
 export async function listRegisterCashOuts(
   db: SupabaseClient,
 ): Promise<RegisterCashOutWithSubmitter[]> {
-  const { data, error } = await db
-    .from("register_cash_outs")
-    .select("*")
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("register_cash_outs")
+        .select("*")
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return withSubmitterNames(db, data.map(toCashOut));
 }
 
 export async function listPendingRegisterCashOuts(
   db: SupabaseClient,
 ): Promise<RegisterCashOutWithSubmitter[]> {
-  const { data, error } = await db
-    .from("register_cash_outs")
-    .select("*")
-    .eq("status", "needs_review")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("register_cash_outs")
+        .select("*")
+        .eq("status", "needs_review")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return withSubmitterNames(db, data.map(toCashOut));
 }
 
@@ -65,16 +70,18 @@ export async function listWorkerTodayCashOuts(
   userId: string,
 ): Promise<RegisterCashOut[]> {
   const today = new Date().toISOString().split("T")[0];
-  const { data, error } = await db
-    .from("register_cash_outs")
-    .select("*")
-    .eq("created_by", userId)
-    .gte("created_at", `${today}T00:00:00`)
-    .lt("created_at", `${today}T23:59:59.999`)
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("register_cash_outs")
+        .select("*")
+        .eq("created_by", userId)
+        .gte("created_at", `${today}T00:00:00`)
+        .lt("created_at", `${today}T23:59:59.999`)
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return data.map(toCashOut);
 }
 
@@ -87,15 +94,17 @@ export async function listRegisterCashOutsForDate(
   db: SupabaseClient,
   date: string,
 ): Promise<RegisterCashOut[]> {
-  const { data, error } = await db
-    .from("register_cash_outs")
-    .select("*")
-    .gte("created_at", `${date}T00:00:00`)
-    .lt("created_at", `${date}T23:59:59.999`)
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("register_cash_outs")
+        .select("*")
+        .gte("created_at", `${date}T00:00:00`)
+        .lt("created_at", `${date}T23:59:59.999`)
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return data.map(toCashOut);
 }
 
@@ -150,10 +159,11 @@ async function withSubmitterNames(
 
   const nameMap = new Map<string, string>();
   if (creatorIds.length > 0) {
-    const { data: profiles } = await db
-      .from("profiles")
-      .select("id, display_name")
-      .in("id", creatorIds);
+    const profiles = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db.from("profiles").select("id, display_name").in("id", creatorIds),
+      ),
+    );
     if (profiles) {
       for (const p of profiles) nameMap.set(p.id, p.display_name);
     }

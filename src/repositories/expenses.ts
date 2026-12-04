@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { Expense, ExpenseLine, ExpenseWithLines } from "@/types/money";
 
 export interface InsertExpenseInput {
@@ -50,21 +51,17 @@ export async function insertExpense(
 export async function listExpenses(
   db: SupabaseClient,
 ): Promise<ExpenseWithLines[]> {
-  const { data: expenses, error } = await db
-    .from("expenses")
-    .select("*")
-    .order("spent_on", { ascending: false });
-
-  if (error) throw error;
+  const expenses = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("expenses").select("*").order("spent_on", { ascending: false }),
+    ),
+  );
   if (expenses.length === 0) return [];
 
   const ids = expenses.map((e) => e.id);
-  const { data: lines, error: lineErr } = await db
-    .from("expense_lines")
-    .select("*")
-    .in("expense_id", ids);
-
-  if (lineErr) throw lineErr;
+  const lines = await fetchAllPaged<DbRow>(() =>
+    orderedById(db.from("expense_lines").select("*").in("expense_id", ids)),
+  );
 
   const byExpense = new Map<string, ExpenseLine[]>();
   for (const l of lines) {
@@ -94,22 +91,21 @@ export async function listExpensesBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<ExpenseWithLines[]> {
-  const { data: expenses, error } = await db
-    .from("expenses")
-    .select("*")
-    .gte("spent_on", fromInclusive)
-    .lt("spent_on", toExclusive);
-
-  if (error) throw error;
+  const expenses = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("expenses")
+        .select("*")
+        .gte("spent_on", fromInclusive)
+        .lt("spent_on", toExclusive),
+    ),
+  );
   if (expenses.length === 0) return [];
 
   const ids = expenses.map((e) => e.id);
-  const { data: lines, error: lineErr } = await db
-    .from("expense_lines")
-    .select("*")
-    .in("expense_id", ids);
-
-  if (lineErr) throw lineErr;
+  const lines = await fetchAllPaged<DbRow>(() =>
+    orderedById(db.from("expense_lines").select("*").in("expense_id", ids)),
+  );
 
   const byExpense = new Map<string, ExpenseLine[]>();
   for (const l of lines) {
@@ -131,13 +127,15 @@ export async function sumExpensesBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<number> {
-  const { data, error } = await db
-    .from("expenses")
-    .select("total_fils")
-    .gte("spent_on", fromInclusive)
-    .lt("spent_on", toExclusive);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("expenses")
+        .select("total_fils")
+        .gte("spent_on", fromInclusive)
+        .lt("spent_on", toExclusive),
+    ),
+  );
   return data.reduce((sum, r) => sum + Number(r.total_fils), 0);
 }
 

@@ -1,15 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { PosItemCatalog, PosItemCatalogWithProduct } from "@/types/pos";
 
 export async function listPosItemCatalog(
   db: SupabaseClient,
 ): Promise<PosItemCatalog[]> {
-  const { data, error } = await db
-    .from("pos_item_catalog")
-    .select("*")
-    .order("pos_item_id");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(db.from("pos_item_catalog").select("*").order("pos_item_id")),
+  );
   return data.map(toPosItemCatalog);
 }
 
@@ -26,19 +24,22 @@ export async function listPosItemCatalogWithProducts(
   let recipeProductIds = new Set<string>();
 
   if (productIds.length > 0) {
-    const { data: products } = await db
-      .from("products")
-      .select("id, name")
-      .in("id", productIds);
+    const products = await fetchAllPaged<DbRow>(() =>
+      orderedById(db.from("products").select("id, name").in("id", productIds)),
+    );
 
     if (products) {
       productMap = new Map(products.map((p) => [p.id, p.name]));
     }
 
-    const { data: recipes } = await db
-      .from("recipe_ingredients")
-      .select("product_id")
-      .in("product_id", productIds);
+    const recipes = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db
+          .from("recipe_ingredients")
+          .select("product_id")
+          .in("product_id", productIds),
+      ),
+    );
 
     if (recipes) {
       recipeProductIds = new Set(recipes.map((r) => r.product_id));

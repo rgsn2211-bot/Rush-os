@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type {
   ComplimentaryLog,
   ComplimentaryLogWithSubmitter,
@@ -38,13 +39,15 @@ export async function insertComplimentaryLog(
 export async function listComplimentaryLogs(
   db: SupabaseClient,
 ): Promise<ComplimentaryLogWithSubmitter[]> {
-  const { data, error } = await db
-    .from("complimentary_logs")
-    .select("*")
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("complimentary_logs")
+        .select("*")
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
 
   const logs = data.map(toComplimentaryLog);
   const creatorIds = [
@@ -53,10 +56,11 @@ export async function listComplimentaryLogs(
 
   let nameMap = new Map<string, string>();
   if (creatorIds.length > 0) {
-    const { data: profiles } = await db
-      .from("profiles")
-      .select("id, display_name")
-      .in("id", creatorIds);
+    const profiles = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db.from("profiles").select("id, display_name").in("id", creatorIds),
+      ),
+    );
     if (profiles) {
       nameMap = new Map(profiles.map((p) => [p.id, p.display_name]));
     }
@@ -71,13 +75,15 @@ export async function listComplimentaryLogs(
 export async function listPendingComplimentaryLogs(
   db: SupabaseClient,
 ): Promise<ComplimentaryLogWithSubmitter[]> {
-  const { data, error } = await db
-    .from("complimentary_logs")
-    .select("*")
-    .eq("status", "needs_review")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("complimentary_logs")
+        .select("*")
+        .eq("status", "needs_review")
+        .order("created_at", { ascending: false }),
+    ),
+  );
 
   const logs = data.map(toComplimentaryLog);
   const creatorIds = [
@@ -86,10 +92,11 @@ export async function listPendingComplimentaryLogs(
 
   let nameMap = new Map<string, string>();
   if (creatorIds.length > 0) {
-    const { data: profiles } = await db
-      .from("profiles")
-      .select("id, display_name")
-      .in("id", creatorIds);
+    const profiles = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db.from("profiles").select("id, display_name").in("id", creatorIds),
+      ),
+    );
     if (profiles) {
       nameMap = new Map(profiles.map((p) => [p.id, p.display_name]));
     }
@@ -106,15 +113,17 @@ export async function listComplimentaryLogsForDate(
   db: SupabaseClient,
   date: string,
 ): Promise<ComplimentaryLogWithSubmitter[]> {
-  const { data, error } = await db
-    .from("complimentary_logs")
-    .select("*")
-    .gte("occurred_at", `${date}T00:00:00`)
-    .lt("occurred_at", `${date}T23:59:59.999`)
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("complimentary_logs")
+        .select("*")
+        .gte("occurred_at", `${date}T00:00:00`)
+        .lt("occurred_at", `${date}T23:59:59.999`)
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
 
   const logs = data.map(toComplimentaryLog);
   const creatorIds = [
@@ -123,10 +132,11 @@ export async function listComplimentaryLogsForDate(
 
   let nameMap = new Map<string, string>();
   if (creatorIds.length > 0) {
-    const { data: profiles } = await db
-      .from("profiles")
-      .select("id, display_name")
-      .in("id", creatorIds);
+    const profiles = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db.from("profiles").select("id, display_name").in("id", creatorIds),
+      ),
+    );
     if (profiles) {
       nameMap = new Map(profiles.map((p) => [p.id, p.display_name]));
     }
@@ -143,16 +153,18 @@ export async function listWorkerTodayLogs(
   userId: string,
 ): Promise<ComplimentaryLog[]> {
   const today = new Date().toISOString().split("T")[0];
-  const { data, error } = await db
-    .from("complimentary_logs")
-    .select("*")
-    .eq("created_by", userId)
-    .gte("occurred_at", `${today}T00:00:00`)
-    .lt("occurred_at", `${today}T23:59:59.999`)
-    .neq("status", "voided")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("complimentary_logs")
+        .select("*")
+        .eq("created_by", userId)
+        .gte("occurred_at", `${today}T00:00:00`)
+        .lt("occurred_at", `${today}T23:59:59.999`)
+        .neq("status", "voided")
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return data.map(toComplimentaryLog);
 }
 
@@ -199,14 +211,16 @@ export async function listApprovedComplimentaryBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<ComplimentaryLog[]> {
-  const { data, error } = await db
-    .from("complimentary_logs")
-    .select("*")
-    .eq("status", "approved")
-    .gte("occurred_at", `${fromInclusive}T00:00:00`)
-    .lt("occurred_at", `${toExclusive}T00:00:00`);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("complimentary_logs")
+        .select("*")
+        .eq("status", "approved")
+        .gte("occurred_at", `${fromInclusive}T00:00:00`)
+        .lt("occurred_at", `${toExclusive}T00:00:00`),
+    ),
+  );
   return data.map(toComplimentaryLog);
 }
 
@@ -214,10 +228,7 @@ export async function deleteComplimentaryLog(
   db: SupabaseClient,
   id: string,
 ): Promise<void> {
-  const { error } = await db
-    .from("complimentary_logs")
-    .delete()
-    .eq("id", id);
+  const { error } = await db.from("complimentary_logs").delete().eq("id", id);
 
   if (error) throw error;
 }

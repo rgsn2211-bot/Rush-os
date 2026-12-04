@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { CashMovement } from "@/types/money";
 
 export interface InsertCashMovementInput {
@@ -44,13 +45,15 @@ export async function insertCashMovement(
 export async function listCashMovements(
   db: SupabaseClient,
 ): Promise<CashMovement[]> {
-  const { data, error } = await db
-    .from("cash_movements")
-    .select("*")
-    .order("occurred_on", { ascending: false })
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("cash_movements")
+        .select("*")
+        .order("occurred_on", { ascending: false })
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return data.map(toCashMovement);
 }
 
@@ -60,14 +63,16 @@ export async function listPlMovementsBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<CashMovement[]> {
-  const { data, error } = await db
-    .from("cash_movements")
-    .select("*")
-    .eq("affects_pl", true)
-    .gte("occurred_on", fromInclusive)
-    .lt("occurred_on", toExclusive);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("cash_movements")
+        .select("*")
+        .eq("affects_pl", true)
+        .gte("occurred_on", fromInclusive)
+        .lt("occurred_on", toExclusive),
+    ),
+  );
   return data.map(toCashMovement);
 }
 
@@ -103,13 +108,15 @@ export async function getRegisterBalanceBefore(
   db: SupabaseClient,
   date: string,
 ): Promise<number> {
-  const { data, error } = await db
-    .from("cash_movements")
-    .select("direction, amount_fils")
-    .eq("account", "register")
-    .lt("occurred_on", date);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("cash_movements")
+        .select("direction, amount_fils")
+        .eq("account", "register")
+        .lt("occurred_on", date),
+    ),
+  );
   return data.reduce(
     (sum, r) =>
       sum +
@@ -118,16 +125,24 @@ export async function getRegisterBalanceBefore(
   );
 }
 
-/** Sum money-in − money-out, optionally restricted to one account. */
+/**
+ * Sum money-in − money-out, optionally restricted to one account.
+ *
+ * Paged: the register and bank balances are the figures the owner reconciles
+ * against reality, so a silently truncated sum here would be the worst kind of
+ * wrong. `cash_movements` sits at ~445 rows today, below the 1,000 cap, so this
+ * is not yet mis-reporting — but it would start to without warning.
+ */
 async function sumBalance(
   db: SupabaseClient,
   account?: "register" | "bank",
 ): Promise<number> {
-  let query = db.from("cash_movements").select("direction, amount_fils");
-  if (account) query = query.eq("account", account);
-  const { data, error } = await query;
+  const data = await fetchAllPaged<DbRow>(() => {
+    let query = db.from("cash_movements").select("direction, amount_fils, id");
+    if (account) query = query.eq("account", account);
+    return orderedById(query);
+  });
 
-  if (error) throw error;
   return data.reduce(
     (sum, r) =>
       sum +
@@ -142,13 +157,15 @@ export async function findCashMovementsBySource(
   sourceType: string,
   sourceId: string,
 ): Promise<CashMovement[]> {
-  const { data, error } = await db
-    .from("cash_movements")
-    .select("*")
-    .eq("source_type", sourceType)
-    .eq("source_id", sourceId);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("cash_movements")
+        .select("*")
+        .eq("source_type", sourceType)
+        .eq("source_id", sourceId),
+    ),
+  );
   return data.map(toCashMovement);
 }
 

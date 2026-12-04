@@ -1,17 +1,16 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { ProductGroup } from "@/types/inventory";
 import type { ProductGroupCreateInput } from "@/lib/validators/inventory";
 
 export async function listProductGroups(
   db: SupabaseClient,
 ): Promise<ProductGroup[]> {
-  const { data, error } = await db
-    .from("product_groups")
-    .select("*")
-    .order("sort_order")
-    .order("name");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("product_groups").select("*").order("sort_order").order("name"),
+    ),
+  );
   return data.map(toProductGroup);
 }
 

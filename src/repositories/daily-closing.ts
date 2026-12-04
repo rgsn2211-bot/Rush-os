@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type {
   DailyClosing,
   DailyClosingWithSubmitter,
@@ -84,12 +85,14 @@ export async function getDeliveryClosingLines(
   db: SupabaseClient,
   closingId: string,
 ): Promise<DeliveryClosingLine[]> {
-  const { data, error } = await db
-    .from("daily_closing_delivery_lines")
-    .select("platform_id, sales_fils, orders, delivery_platforms(name)")
-    .eq("closing_id", closingId);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("daily_closing_delivery_lines")
+        .select("platform_id, sales_fils, orders, delivery_platforms(name)")
+        .eq("closing_id", closingId),
+    ),
+  );
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return (data ?? []).map((row: any) => ({
     platformId: row.platform_id,
@@ -102,13 +105,15 @@ export async function getDeliveryClosingLines(
 export async function listDailyClosings(
   db: SupabaseClient,
 ): Promise<DailyClosingWithSubmitter[]> {
-  const { data, error } = await db
-    .from("daily_closings")
-    .select("*")
-    .neq("status", "voided")
-    .order("report_date", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("daily_closings")
+        .select("*")
+        .neq("status", "voided")
+        .order("report_date", { ascending: false }),
+    ),
+  );
   return withSubmitterNames(db, data.map(toDailyClosing));
 }
 
@@ -118,15 +123,17 @@ export async function listApprovedClosingsBetween(
   fromInclusive: string,
   toExclusive: string,
 ): Promise<DailyClosing[]> {
-  const { data, error } = await db
-    .from("daily_closings")
-    .select("*")
-    .eq("status", "approved")
-    .gte("report_date", fromInclusive)
-    .lt("report_date", toExclusive)
-    .order("report_date");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("daily_closings")
+        .select("*")
+        .eq("status", "approved")
+        .gte("report_date", fromInclusive)
+        .lt("report_date", toExclusive)
+        .order("report_date"),
+    ),
+  );
   return data.map(toDailyClosing);
 }
 
@@ -144,12 +151,14 @@ export async function listDeliveryLinesForClosings(
 ): Promise<DeliveryLineRow[]> {
   if (closingIds.length === 0) return [];
 
-  const { data, error } = await db
-    .from("daily_closing_delivery_lines")
-    .select("closing_id, platform_id, sales_fils, orders")
-    .in("closing_id", closingIds);
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("daily_closing_delivery_lines")
+        .select("closing_id, platform_id, sales_fils, orders")
+        .in("closing_id", closingIds),
+    ),
+  );
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return (data ?? []).map((row: any) => ({
     closingId: row.closing_id,
@@ -162,13 +171,15 @@ export async function listDeliveryLinesForClosings(
 export async function listPendingDailyClosings(
   db: SupabaseClient,
 ): Promise<DailyClosingWithSubmitter[]> {
-  const { data, error } = await db
-    .from("daily_closings")
-    .select("*")
-    .eq("status", "needs_review")
-    .order("report_date", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("daily_closings")
+        .select("*")
+        .eq("status", "needs_review")
+        .order("report_date", { ascending: false }),
+    ),
+  );
   return withSubmitterNames(db, data.map(toDailyClosing));
 }
 
@@ -290,12 +301,11 @@ export async function deleteDeliveryClosingLines(
 export async function listNonVoidedClosingDates(
   db: SupabaseClient,
 ): Promise<string[]> {
-  const { data, error } = await db
-    .from("daily_closings")
-    .select("report_date")
-    .neq("status", "voided");
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("daily_closings").select("report_date").neq("status", "voided"),
+    ),
+  );
   return (data ?? []).map((r) => r.report_date as string);
 }
 
@@ -335,10 +345,11 @@ async function withSubmitterNames(
 
   const nameMap = new Map<string, string>();
   if (creatorIds.length > 0) {
-    const { data: profiles } = await db
-      .from("profiles")
-      .select("id, display_name")
-      .in("id", creatorIds);
+    const profiles = await fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db.from("profiles").select("id, display_name").in("id", creatorIds),
+      ),
+    );
     if (profiles) {
       for (const p of profiles) nameMap.set(p.id, p.display_name);
     }

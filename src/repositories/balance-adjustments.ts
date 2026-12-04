@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { BalanceAdjustment, CashAccount } from "@/types/money";
 
 export interface InsertBalanceAdjustmentInput {
@@ -36,13 +37,15 @@ export async function insertBalanceAdjustment(
 export async function listBalanceAdjustments(
   db: SupabaseClient,
 ): Promise<BalanceAdjustment[]> {
-  const { data, error } = await db
-    .from("balance_adjustments")
-    .select("*")
-    .order("occurred_on", { ascending: false })
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("balance_adjustments")
+        .select("*")
+        .order("occurred_on", { ascending: false })
+        .order("created_at", { ascending: false }),
+    ),
+  );
   return data.map(toBalanceAdjustment);
 }
 
