@@ -15,6 +15,24 @@
 export type Row = Record<string, any>;
 type Filter = { kind: string; col: string; val: any };
 
+/**
+ * The partial unique indexes the migrations create, so an insert the real
+ * database would refuse is refused here too.
+ *
+ * Without these the stub happily accepted a duplicate idempotency key, which
+ * made the replay path untestable: every "the same submission twice" test passed
+ * by inserting two rows. They are declared centrally rather than per test so no
+ * test can accidentally rely on a constraint that production has.
+ *
+ * All are `WHERE <col> IS NOT NULL`, so a null never collides — which is why an
+ * action submitted with no key at all is never deduplicated.
+ */
+const UNIQUE_NOT_NULL: Record<string, string[]> = {
+  expenses: ["idempotency_key"],
+  settlement_payments: ["idempotency_key"],
+  register_cash_outs: ["idempotency_key"],
+};
+
 class Builder implements PromiseLike<{ data: any; error: any }> {
   private op: "select" | "insert" | "update" | "delete" = "select";
   private payload: Row[] = [];
@@ -140,12 +158,33 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
   private exec(): { data: any; error: any } {
     const rows = this.rows();
     if (this.op === "insert") {
-      const inserted = this.payload.map((p) => ({
+      const inserted: Row[] = this.payload.map((p) => ({
         id: p.id ?? crypto.randomUUID(),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         ...p,
       }));
+
+      for (const col of UNIQUE_NOT_NULL[this.table] ?? []) {
+        for (const row of inserted) {
+          const value = row[col];
+          if (value === null || value === undefined) continue;
+          if (rows.some((r) => r[col] === value)) {
+            // Shaped like PostgREST's report of a unique violation, which is
+            // what `insertIdempotent` recovers from.
+            return {
+              data: null,
+              error: {
+                code: "23505",
+                message:
+                  `duplicate key value violates unique constraint ` +
+                  `"${this.table}_${col}_uidx"`,
+              },
+            };
+          }
+        }
+      }
+
       rows.push(...inserted);
       if (!this.returning) return { data: null, error: null };
       return this.wantSingle

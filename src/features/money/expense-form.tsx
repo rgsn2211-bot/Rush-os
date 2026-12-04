@@ -11,6 +11,7 @@ import {
   filsToBhd,
 } from "@/lib/calculations/currency";
 import { todayInBahrain } from "@/lib/dates";
+import { newIdempotencyKey } from "@/lib/idempotency";
 import {
   wouldOverdrawRegister,
   methodToAccount,
@@ -102,6 +103,10 @@ export function ExpenseForm({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmOverdraw, setConfirmOverdraw] = useState(false);
+  // One key per attempt, held across retries so a double-click or a retried
+  // request records the expense once. Editing needs none: the PATCH targets an
+  // existing id, so repeating it is already harmless.
+  const [submitKey, setSubmitKey] = useState(newIdempotencyKey);
 
   const total = lines.reduce((s, l) => s + (Number(l.amount) || 0), 0);
   const totalFils = bhdToFils(total);
@@ -169,6 +174,7 @@ export function ExpenseForm({
         method: editing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          idempotencyKey: editing ? undefined : submitKey,
           recognisedOn,
           dueOn: showDates && dueOn ? dueOn : undefined,
           paidOn: effectivePaidOn,
@@ -186,6 +192,9 @@ export function ExpenseForm({
       return;
     }
 
+    // A fresh key for anything recorded next, so a genuinely second payment of
+    // the same amount on the same day is not mistaken for a replay.
+    setSubmitKey(newIdempotencyKey());
     router.refresh();
     onDone();
   }

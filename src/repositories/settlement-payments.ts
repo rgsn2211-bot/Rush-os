@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllPaged, orderedById, type DbRow } from "./paged";
+import { insertIdempotent } from "./idempotent";
 import type { SettlementPayment } from "@/types/money";
 
 export interface InsertSettlementPaymentInput {
@@ -12,16 +13,24 @@ export interface InsertSettlementPaymentInput {
   periodTo?: string | null;
   feeType?: string | null;
   note?: string | null;
+  /** The bank's or platform's own reference for this payment. Advisory. */
+  reference?: string | null;
+  /**
+   * One submission attempt. A repeat of the same key returns the payment the
+   * first attempt created instead of recording a second one.
+   */
+  idempotencyKey?: string | null;
   createdBy: string;
 }
 
 export async function insertSettlementPayment(
   db: SupabaseClient,
   input: InsertSettlementPaymentInput,
-): Promise<SettlementPayment> {
-  const { data, error } = await db
-    .from("settlement_payments")
-    .insert({
+): Promise<{ record: SettlementPayment; replayed: boolean }> {
+  return insertIdempotent(
+    db,
+    "settlement_payments",
+    {
       channel: input.channel,
       platform: input.platform ?? null,
       kind: input.kind,
@@ -31,13 +40,12 @@ export async function insertSettlementPayment(
       period_to: input.periodTo ?? null,
       fee_type: input.feeType ?? null,
       note: input.note ?? null,
+      reference: input.reference ?? null,
       created_by: input.createdBy,
-    })
-    .select("*")
-    .single();
-
-  if (error) throw error;
-  return toSettlementPayment(data);
+    },
+    input.idempotencyKey,
+    toSettlementPayment,
+  );
 }
 
 export async function listSettlementPayments(
@@ -113,6 +121,7 @@ function toSettlementPayment(row: any): SettlementPayment {
     periodTo: row.period_to ?? null,
     feeType: row.fee_type ?? null,
     note: row.note ?? null,
+    reference: row.reference ?? null,
     createdBy: row.created_by ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

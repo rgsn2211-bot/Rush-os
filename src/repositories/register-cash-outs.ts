@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllPaged, orderedById, type DbRow } from "./paged";
+import { insertIdempotent } from "./idempotent";
 import type {
   RegisterCashOut,
   RegisterCashOutWithSubmitter,
@@ -11,28 +12,28 @@ export interface InsertCashOutInput {
   amountFils: number;
   reason: string;
   note?: string;
+  idempotencyKey?: string | null;
   createdBy: string;
 }
 
 export async function insertRegisterCashOut(
   db: SupabaseClient,
   input: InsertCashOutInput,
-): Promise<RegisterCashOut> {
-  const { data, error } = await db
-    .from("register_cash_outs")
-    .insert({
+): Promise<{ record: RegisterCashOut; replayed: boolean }> {
+  return insertIdempotent(
+    db,
+    "register_cash_outs",
+    {
       kind: input.kind,
       amount_fils: input.amountFils,
       reason: input.reason,
       note: input.note ?? null,
       created_by: input.createdBy,
       status: "needs_review",
-    })
-    .select("*")
-    .single();
-
-  if (error) throw error;
-  return toCashOut(data);
+    },
+    input.idempotencyKey,
+    toCashOut,
+  );
 }
 
 export async function listRegisterCashOuts(

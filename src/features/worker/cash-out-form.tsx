@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { RegisterCashOut } from "@/types/register-cash-out";
 import { formatFils } from "@/lib/calculations/currency";
+import { newIdempotencyKey } from "@/lib/idempotency";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -19,6 +20,10 @@ export function CashOutForm({ todayCashOuts: initial }: CashOutFormProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // A cash-out debits the register the instant it is submitted, and this form
+  // runs on a tablet where a double-tap is easy. One key per attempt means the
+  // till drops once.
+  const [submitKey, setSubmitKey] = useState(newIdempotencyKey);
 
   const [kind, setKind] = useState<"purchase" | "withdrawal">("purchase");
   const [amount, setAmount] = useState("");
@@ -31,6 +36,9 @@ export function CashOutForm({ todayCashOuts: initial }: CashOutFormProps) {
     setAmount("");
     setReason("");
     setNote("");
+    // A fresh key for the next cash-out, so two genuine withdrawals of the same
+    // amount on the same shift both record.
+    setSubmitKey(newIdempotencyKey());
     setError(null);
   }
 
@@ -56,6 +64,7 @@ export function CashOutForm({ todayCashOuts: initial }: CashOutFormProps) {
         amountBhd: Number(amount),
         reason: reason.trim(),
         note: note.trim() || undefined,
+        idempotencyKey: submitKey,
       }),
     });
 

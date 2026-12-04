@@ -17,8 +17,8 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 |---|---|---|
 | 1 | Pagination (historical COGS) | **Complete** |
 | 2 | Payment-method safety (B2-2, B2-3) | **Complete** |
-| 3 | Expense correctness (B2-1, B2-5 done; B2-4 next) | **In progress** |
-| 4 | Cash counting (B2-6) | Not started |
+| 3 | Expense correctness (B2-1, B2-4, B2-5) | **Complete** |
+| 4 | Cash counting (B2-6) | **Next** |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | Not started |
 | 7 | Cost restatement (B3-2) | Not started |
@@ -350,7 +350,7 @@ needs one.
 
 ---
 
-## Phase 3 — Expense correctness · IN PROGRESS
+## Phase 3 — Expense correctness · COMPLETE
 
 ### B2-1 — expense editing · COMPLETE (commit below)
 
@@ -518,26 +518,143 @@ due / paid separately), `src/features/money/expense-form.tsx`,
 - `due_on` is captured but nothing ages it yet. Real A/P is B5-2 (Phase 9).
 - Historical expenses keep `due_on` NULL, so ageing only works going forward.
 
+### B2-4 — duplicate protection by reference, not by value · COMPLETE
+
+#### Problem
+
+The owner verified **both** 24.565 BHD card payouts of 2026-11-24 as genuinely
+received. Any guard matching on amount + date + channel would have rejected a
+real payment. But a double-tap on the tablet, or a retry after a timeout, really
+did record an action twice — a cash-out debits the register at submission, so the
+till fell twice for one withdrawal.
+
+Those are two different questions, and conflating them is what makes
+duplicate protection either useless or dangerous.
+
+#### The two mechanisms
+
+| | `idempotency_key` | `reference` |
+|---|---|---|
+| Answers | "is this the same *submission*?" | "is this the same *payment the bank sent*?" |
+| Source | minted by the form, one per attempt | typed by the owner from the statement |
+| Enforcement | **partial unique index**, database-side | **none — deliberately non-unique** |
+| On a hit | returns the first record, no second movement | shows a warning; saving still works |
+
+Nothing anywhere compares amounts, dates, channels or platforms.
+
+#### Changes
+
+- **New** `supabase/migrations/20260729_idempotency_and_references.sql` —
+  `reference` + `idempotency_key` on `settlement_payments` and `expenses`,
+  `idempotency_key` on `register_cash_outs`, each with a **partial** unique index
+  (`WHERE … IS NOT NULL`), plus a deliberately non-unique
+  `settlement_payments_reference_idx (channel, reference)` for the lookup.
+  Purchase payments need no key: `payPurchase` already refuses a paid purchase.
+- **New** `src/repositories/idempotent.ts` — `insertIdempotent()` and
+  `isUniqueViolation()`. Inserts **first** and recovers from SQLSTATE 23505,
+  rather than checking then inserting, so the unique index closes the
+  concurrency window instead of a read-modify-write race opening one. Returns
+  `{ record, replayed }`.
+- **New** `src/lib/idempotency.ts` — `newIdempotencyKey()`, `crypto.randomUUID`
+  with a non-secure-context fallback so plain HTTP on the shop LAN still works.
+- `src/services/money.ts` — `recordPayout`, `recordCommission` and
+  `recordExpense` destructure `{ record, replayed }` and **return early on
+  replay**, so a replayed submission posts no second cash movement.
+  `src/services/register-cash-out.ts` likewise.
+- Repositories `expenses.ts`, `settlement-payments.ts`, `register-cash-outs.ts`
+  insert through `insertIdempotent`.
+- Validators `money.ts`, `register-cash-out.ts` — shared
+  `idempotencyKey` (16–64 chars, optional) and `paymentReference`.
+- Forms — `expense-form.tsx`, `worker/cash-out-form.tsx` and
+  `settlement-ledger.tsx` mint one key per attempt and take a **fresh key after
+  success**, so a genuinely second payment of the same amount on the same day
+  records normally.
+- `settlement-ledger.tsx` also gained an optional **Bank reference** input, an
+  advisory "already recorded?" panel computed from `ledger.payments` (already
+  loaded — no new endpoint), the reference shown in the history list, and
+  `todayInBahrain()` in both forms, replacing `new Date().toISOString()` in
+  `PayoutForm` and `CommissionForm` — the same UTC-date bug as elsewhere.
+- `src/types/money.ts` / `settlement-payments.ts` — `reference` on
+  `SettlementPayment` and its row mapper.
+- `src/test-stubs/fake-supabase.ts` — `UNIQUE_NOT_NULL` so the stub refuses an
+  insert the real database would refuse.
+
+#### Technical decisions
+
+1. **Insert-then-recover, not check-then-insert.** A pre-flight `select` leaves a
+   window where two requests both see nothing and both insert. The partial unique
+   index is the only thing that actually serialises them, so the code is written
+   around the violation rather than trying to avoid it.
+2. **A replay returns the original record, not an error.** Telling the owner
+   "failed" after the action succeeded is how the same payment gets entered a
+   third time.
+3. **`reference` is never unique.** A payout and its matching commission entry can
+   legitimately carry the same bank reference, and the owner may mistype one.
+   Enforcing it would re-create exactly the problem this task exists to avoid.
+   A SQL case asserts the non-uniqueness, so a later "tidy-up" cannot quietly add
+   a unique index.
+4. **The duplicate warning is client-side.** `ledger.payments` is already on the
+   page, so the check needs no endpoint, and — more importantly — it appears
+   **before** saving, which a server-side check cannot. The unused
+   `findSettlementPaymentsByReference` repository helper was deleted rather than
+   left as dead code.
+5. **No reference field on commission entries.** A commission is the owner's own
+   record of what the provider kept, not a payment the bank can reference.
+6. **The key belongs to the attempt, not the form.** Kept until success, replaced
+   after it.
+
+#### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings) ·
+  **248 tests pass** in 34 files · `scripts/dev-db.sh test` 16 SQL cases pass.
+- New: `src/services/idempotency.test.ts` (8 tests) and
+  `supabase/tests/idempotency.sql` (6 cases).
+- **Both halves asserted, because the second is the one that would have cost real
+  money:** two 24.565 BHD payouts of the same day both record — with distinct
+  keys *and* with no key at all — while a repeated key records once and leaves one
+  bank credit. Same for expenses and cash-outs.
+- **Proved load-bearing:** removing `if (replayed) return payment;` fails the
+  replay test (a second movement posts). The stub previously accepted duplicate
+  keys, which made every replay test pass by inserting two rows; `UNIQUE_NOT_NULL`
+  fixed that, and the tests were re-run to confirm they now fail without the
+  guard.
+- A SQL case asserts the migration wrote **no** keys onto existing rows, so all
+  historical data keeps NULL and stays valid under both indexes.
+
+#### Outstanding gaps
+
+- The reference warning only sees the ledger on screen (one channel, and for
+  delivery one platform). A reference reused across platforms is not flagged.
+  Judged correct: a bank reference belongs to one platform's payout.
+- POS imports have their own idempotency (by report date) and were not changed.
+
+---
+
 ---
 
 ## Next step
 
-**B2-4 — duplicate protection by reference, not by value** — the last item in
-Phase 3.
+**Phase 4 — B2-6 optional physical cash counting**, plus B0 atomicity for EOD
+approval. Now unblocked: migrations can be tested on the isolated cluster.
 
-- Add an optional `reference` / `external_id` to `settlement_payments`, and a
-  client-generated idempotency key on the submit paths (expenses, purchase
-  payments, cash-outs, settlement payouts), unique-indexed server-side.
-- **Do not match on amount + date + channel.** The owner verified both 24.565 BHD
-  card payouts of 2026-11-24 as genuine, so value matching would reject real
-  money. `transferToBank`'s per-transfer id already follows this rule and has a
-  test proving two identical transfers stay distinct.
-- Needs a migration; test it with `scripts/dev-db.sh test`, and if it backfills
-  anything, with a `supabase/tests/backfill/` case too.
+Before it, two follow-ups the owner asked for, in this order:
 
-Then Phase 4 (B2-6 cash counting), Phase 6, 7, 8, 9, 10 in roadmap order.
-**Phase 5 (Part A historical corrections) stays skipped** pending separate
-approval.
+1. **Real atomicity for the register→bank transfer.** Phase 2 shipped a shared
+   transfer id plus a compensating delete because no isolated database existed
+   then. One now does, so replace it with a Postgres function and prove a
+   mid-operation failure leaves neither leg.
+2. **Audit-trail verification for expense editing** — that `expense_edits` keeps
+   previous amounts, all three dates, the payment method and the ledger movement,
+   immutably (no UPDATE/DELETE grant) and recoverably.
+3. **`npm run db:types` from the isolated cluster**, not from production, so
+   generated types track the migrations in this branch.
+
+**Full Supabase integration testing stays an outstanding requirement before any
+production deployment** — the local cluster has no PostgREST, no Auth/JWT, and is
+Postgres 16 against production's 17.6.
+
+Then Phases 6, 7, 8, 9, 10 in roadmap order. **Phase 5 (Part A historical
+corrections) stays skipped** pending separate approval.
 
 Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
 before touching routes or components — this Next.js version differs from

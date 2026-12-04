@@ -110,17 +110,23 @@ export async function recordExpense(
   // moved yet, so there is no cash movement to post.
   const paidOn = input.paidOn ?? null;
 
-  const expense = await insertExpense(db, {
+  const { record: expense, replayed } = await insertExpense(db, {
     recognisedOn: input.recognisedOn,
     dueOn: input.dueOn,
     paidOn,
     method: input.method,
     account,
     note: input.note,
+    reference: input.reference ?? null,
+    idempotencyKey: input.idempotencyKey ?? null,
     totalFils,
     createdBy,
     lines,
   });
+
+  // A replay was already recorded, movement and all. Posting again would debit
+  // the account twice for one receipt, which is exactly what the key prevents.
+  if (replayed) return expense;
 
   if (totalFils > 0 && paidOn !== null) {
     await insertCashMovement(db, {
@@ -580,7 +586,7 @@ export async function markRecurringPaid(
     const periodDate =
       k === 0 ? cost.nextDueDate : advanceDueDate(cost.nextDueDate, cost.frequency, k);
 
-    const expense = await insertExpense(db, {
+    const { record: expense } = await insertExpense(db, {
       // Three distinct facts, no longer collapsed into one date. Period k is
       // recognised in its own month and was due on its own date; the cash left
       // today, whenever that is. These used to disagree by construction —
@@ -775,15 +781,22 @@ export async function recordPayout(
   createdBy: string,
 ): Promise<SettlementPayment> {
   const amountFils = bhdToFils(input.amountBhd);
-  const payment = await insertSettlementPayment(db, {
+  const { record: payment, replayed } = await insertSettlementPayment(db, {
     channel: input.channel,
     platform: input.platform ?? null,
     kind: "payout",
     amountFils,
     receivedOn: input.receivedOn,
     note: input.note ?? null,
+    reference: input.reference ?? null,
+    idempotencyKey: input.idempotencyKey ?? null,
     createdBy,
   });
+
+  // A replay means this submission was already processed and its bank cash-in
+  // already posted. Posting again is precisely the double-credit the key exists
+  // to prevent, so the first attempt's payment is returned untouched.
+  if (replayed) return payment;
 
   if (amountFils > 0) {
     await insertCashMovement(db, {
@@ -809,7 +822,7 @@ export async function recordCommission(
   input: SettlementCommissionInput,
   createdBy: string,
 ): Promise<SettlementPayment> {
-  return insertSettlementPayment(db, {
+  const { record } = await insertSettlementPayment(db, {
     channel: input.channel,
     platform: input.platform ?? null,
     kind: "commission",
@@ -818,8 +831,11 @@ export async function recordCommission(
     periodTo: input.periodTo,
     feeType: input.feeType ?? null,
     note: input.note ?? null,
+    reference: input.reference ?? null,
+    idempotencyKey: input.idempotencyKey ?? null,
     createdBy,
   });
+  return record;
 }
 
 /** Delete a ledger entry; for payouts, reverse the bank cash-in. */

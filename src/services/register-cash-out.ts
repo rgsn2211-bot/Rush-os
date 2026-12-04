@@ -33,13 +33,19 @@ export async function logCashOut(
   input: RegisterCashOutCreateInput,
   createdBy: string,
 ): Promise<RegisterCashOut> {
-  const cashOut = await insertRegisterCashOut(db, {
+  const { record: cashOut, replayed } = await insertRegisterCashOut(db, {
     kind: input.kind,
     amountFils: bhdToFils(input.amountBhd),
     reason: input.reason,
     note: input.note,
+    idempotencyKey: input.idempotencyKey ?? null,
     createdBy,
   });
+
+  // A cash-out debits the register the instant it is submitted, so a double-tap
+  // on a tablet used to take the till down twice for one withdrawal. A replay
+  // already has its movement; returning it posts nothing more.
+  if (replayed) return cashOut;
 
   await insertCashMovement(db, {
     direction: "out",

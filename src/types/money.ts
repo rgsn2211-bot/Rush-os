@@ -181,6 +181,13 @@ export interface SettlementPayment {
   /** commission: owner-picked label for the fee. */
   feeType: string | null;
   note: string | null;
+  /**
+   * The bank's or platform's own reference for this payment, if the owner typed
+   * one. ADVISORY: it is how a genuine duplicate is spotted, and it is never
+   * unique — see `src/repositories/idempotent.ts` for the mechanism that does
+   * refuse a repeated submission.
+   */
+  reference: string | null;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;

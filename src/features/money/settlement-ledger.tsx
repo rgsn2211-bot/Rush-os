@@ -8,6 +8,8 @@ import type {
   SettlementPayment,
 } from "@/types/money";
 import { formatFils } from "@/lib/calculations/currency";
+import { todayInBahrain } from "@/lib/dates";
+import { newIdempotencyKey } from "@/lib/idempotency";
 import { FEE_TYPE_OPTIONS } from "@/lib/settlement-fees";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -76,7 +78,11 @@ export function SettlementLedger({
       ) : (
         <>
           <LedgerSummary ledger={ledger} />
-          <Forms channel={channel} platform={ledger.platform} />
+          <Forms
+            channel={channel}
+            platform={ledger.platform}
+            payments={ledger.payments}
+          />
           <History payments={ledger.payments} />
         </>
       )}
@@ -133,9 +139,12 @@ type FormKind = "payout" | "commission" | null;
 function Forms({
   channel,
   platform,
+  payments,
 }: {
   channel: LedgerChannel;
   platform: string | null;
+  /** Already loaded, so the reference check needs no extra request. */
+  payments: SettlementPayment[];
 }) {
   const [open, setOpen] = useState<FormKind>(null);
 
@@ -166,6 +175,7 @@ function Forms({
         <PayoutForm
           channel={channel}
           platform={platform}
+          payments={payments}
           onDone={() => setOpen(null)}
         />
       )}
@@ -183,18 +193,31 @@ function Forms({
 function PayoutForm({
   channel,
   platform,
+  payments,
   onDone,
 }: {
   channel: LedgerChannel;
   platform: string | null;
+  payments: SettlementPayment[];
   onDone: () => void;
 }) {
   const router = useRouter();
-  const today = new Date().toISOString().split("T")[0];
+  // The shop's own date, not the server's UTC date.
   const [amount, setAmount] = useState("");
-  const [receivedOn, setReceivedOn] = useState(today);
+  const [receivedOn, setReceivedOn] = useState(todayInBahrain);
+  const [reference, setReference] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // One key per attempt, so a double-click records one payout.
+  const [submitKey, setSubmitKey] = useState(newIdempotencyKey);
+
+  // Advisory only. Two payouts of 24.565 BHD were recorded on 2026-11-24 and
+  // both were genuine, so nothing here matches on amount or date — only on a
+  // reference the owner typed, and even then it warns rather than blocks.
+  const trimmedRef = reference.trim();
+  const sameReference = trimmedRef
+    ? payments.filter((p) => p.reference === trimmedRef)
+    : [];
 
   async function submit() {
     setError(null);
@@ -208,6 +231,8 @@ function PayoutForm({
         platform: platform ?? undefined,
         amountBhd: Number(amount) || 0,
         receivedOn,
+        reference: trimmedRef || undefined,
+        idempotencyKey: submitKey,
       }),
     });
     setLoading(false);
@@ -216,6 +241,10 @@ function PayoutForm({
       setError(typeof data.error === "string" ? data.error : "Failed to save");
       return;
     }
+    // A fresh key, so a genuinely separate payout of the same amount on the
+    // same day records too.
+    setSubmitKey(newIdempotencyKey());
+    setReference("");
     onDone();
     router.refresh();
   }
@@ -227,7 +256,7 @@ function PayoutForm({
           The amount you received and the date it landed — not the days it was
           for. It posts to the bank and lowers what&apos;s still owed.
         </p>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
           <div>
             <Label htmlFor="payout-amount">Amount received (BHD)</Label>
             <Input
@@ -250,10 +279,37 @@ function PayoutForm({
               onChange={(e) => setReceivedOn(e.target.value)}
             />
           </div>
+          <div>
+            <Label htmlFor="payout-ref">Bank reference</Label>
+            <Input
+              id="payout-ref"
+              value={reference}
+              onChange={(e) => setReference(e.target.value)}
+              placeholder="optional"
+            />
+          </div>
           <Button onClick={submit} disabled={loading}>
             {loading ? "Saving..." : "Save"}
           </Button>
         </div>
+
+        {sameReference.length > 0 && (
+          <div className="bg-bg text-ink-2 mt-3 rounded-xl px-4 py-2.5 text-sm">
+            <strong className="text-ink">Already recorded?</strong>{" "}
+            {sameReference.length === 1
+              ? "One entry here"
+              : `${sameReference.length} entries here`}{" "}
+            already carries reference{" "}
+            <span className="font-mono">{trimmedRef}</span>
+            {": "}
+            {sameReference
+              .map((p) => `${formatFils(p.amountFils)} on ${p.receivedOn ?? "—"}`)
+              .join(", ")}
+            . Save anyway if this is a different payment — two payouts can
+            genuinely share an amount and a date.
+          </div>
+        )}
+
         {error && (
           <div className="bg-rush-red-bg text-rush-red mt-3 rounded-xl px-4 py-2.5 text-sm">
             {error}
@@ -274,7 +330,9 @@ function CommissionForm({
   onDone: () => void;
 }) {
   const router = useRouter();
-  const today = new Date().toISOString().split("T")[0];
+  // The shop's own date. `new Date().toISOString()` is UTC, so between
+  // midnight and 03:00 Bahrain time it offered yesterday.
+  const today = todayInBahrain();
   const options = FEE_TYPE_OPTIONS[channel];
   const [amount, setAmount] = useState("");
   const [from, setFrom] = useState(today);
@@ -282,6 +340,9 @@ function CommissionForm({
   const [feeType, setFeeType] = useState(options[0]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // One key per attempt. No reference field: a commission entry is the owner's
+  // own record of what the provider kept, not a payment the bank can reference.
+  const [submitKey, setSubmitKey] = useState(newIdempotencyKey);
 
   async function submit() {
     setError(null);
@@ -297,6 +358,7 @@ function CommissionForm({
         periodFrom: from,
         periodTo: to,
         feeType,
+        idempotencyKey: submitKey,
       }),
     });
     setLoading(false);
@@ -305,6 +367,7 @@ function CommissionForm({
       setError(typeof data.error === "string" ? data.error : "Failed to save");
       return;
     }
+    setSubmitKey(newIdempotencyKey());
     onDone();
     router.refresh();
   }
@@ -422,6 +485,14 @@ function History({ payments }: { payments: SettlementPayment[] }) {
               {p.kind === "payout"
                 ? `Received on ${p.receivedOn}`
                 : `${p.periodFrom} → ${p.periodTo}`}
+              {/* Shown so the "already recorded?" warning above can be
+                  checked against what is actually in the list. */}
+              {p.reference && (
+                <>
+                  {" · ref "}
+                  <span className="font-mono">{p.reference}</span>
+                </>
+              )}
             </div>
           </div>
           <div

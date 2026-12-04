@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllPaged, orderedById, type DbRow } from "./paged";
+import { insertIdempotent } from "./idempotent";
 import type { Expense, ExpenseLine, ExpenseWithLines } from "@/types/money";
 
 export interface InsertExpenseInput {
@@ -9,6 +10,12 @@ export interface InsertExpenseInput {
   method: string;
   account: "register" | "bank";
   note?: string;
+  reference?: string | null;
+  /**
+   * One submission attempt. A repeat of the same key returns the expense the
+   * first attempt created, without posting a second cash movement.
+   */
+  idempotencyKey?: string | null;
   totalFils: number;
   createdBy: string;
   lines: { category: string; amountFils: number; description?: string }[];
@@ -17,23 +24,32 @@ export interface InsertExpenseInput {
 export async function insertExpense(
   db: SupabaseClient,
   input: InsertExpenseInput,
-): Promise<ExpenseWithLines> {
-  const { data: expense, error } = await db
-    .from("expenses")
-    .insert({
+): Promise<{ record: ExpenseWithLines; replayed: boolean }> {
+  const { record: expense, replayed } = await insertIdempotent(
+    db,
+    "expenses",
+    {
       recognised_on: input.recognisedOn,
       due_on: input.dueOn ?? null,
       paid_on: input.paidOn ?? null,
       method: input.method,
       account: input.account,
       note: input.note ?? null,
+      reference: input.reference ?? null,
       total_fils: input.totalFils,
       created_by: input.createdBy,
-    })
-    .select("*")
-    .single();
+    },
+    input.idempotencyKey,
+    (row) => row,
+  );
 
-  if (error) throw error;
+  // A replay already has its lines and its movement. Inserting the lines again
+  // would duplicate them under the same expense.
+  if (replayed) {
+    const existing = await getExpense(db, expense.id as string);
+    if (!existing) throw new Error("Expense vanished after a replayed insert");
+    return { record: existing, replayed: true };
+  }
 
   const { data: lines, error: lineErr } = await db
     .from("expense_lines")
@@ -49,7 +65,10 @@ export async function insertExpense(
 
   if (lineErr) throw lineErr;
 
-  return { ...toExpense(expense), lines: lines.map(toExpenseLine) };
+  return {
+    record: { ...toExpense(expense), lines: lines.map(toExpenseLine) },
+    replayed: false,
+  };
 }
 
 export interface UpdateExpenseInput {
