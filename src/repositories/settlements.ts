@@ -55,18 +55,6 @@ export async function listSettlementsByClosing(
   return data.map(toSettlement);
 }
 
-/** Delete the still-pending settlements created by a closing. */
-export async function deletePendingSettlementsByClosing(
-  db: SupabaseClient,
-  closingId: string,
-): Promise<void> {
-  const { error } = await db
-    .from("settlements")
-    .delete()
-    .eq("source_closing_id", closingId)
-    .eq("status", "pending");
-  if (error) throw error;
-}
 
 export async function listSettlements(
   db: SupabaseClient,

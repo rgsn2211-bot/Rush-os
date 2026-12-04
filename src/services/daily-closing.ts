@@ -3,6 +3,7 @@ import type {
   DailyClosing,
   DailyClosingWithSubmitter,
   ClosingReviewDetails,
+  DeliveryClosingLine,
 } from "@/types/closing";
 import type {
   DailyClosingCreateInput,
@@ -19,28 +20,24 @@ import {
   insertDailyClosing,
   insertDeliveryClosingLines,
   getDeliveryClosingLines,
-  deleteDeliveryClosingLines,
   listDailyClosings,
   listPendingDailyClosings,
   listNonVoidedClosingDates,
   getDailyClosingByDate,
   getDailyClosing,
-  updateDailyClosing,
   updateDailyClosingStatus,
-  updateDailyClosingReconciliation,
+  approveDailyClosingWithEffects,
+  updateDailyClosingWithEffects,
   deleteDailyClosing,
+  type ClosingSettlementRow,
 } from "@/repositories/daily-closing";
 import {
-  insertCashMovement,
   getRegisterBalance,
   getRegisterBalanceBefore,
   listAccountMovementsForDate,
-  deleteCashMovementsBySource,
 } from "@/repositories/cash-movements";
 import {
-  insertSettlement,
   listSettlementsByClosing,
-  deletePendingSettlementsByClosing,
 } from "@/repositories/settlements";
 import { listRegisterCashOutsForDate } from "@/repositories/register-cash-outs";
 import { listCashPurchasesForDate } from "@/repositories/purchases";
@@ -285,46 +282,65 @@ export async function updateClosing(
 
   const wasApproved = closing.status === "approved";
   if (wasApproved) {
+    // Checked here for a readable message; the function re-checks it under the
+    // row lock, where a reconciliation confirmed in between cannot slip past.
     const settlements = await listSettlementsByClosing(db, id);
     if (settlements.some((s) => s.status === "received")) {
       throw new Error(
         "This day's card, BenefitPay or delivery money has already been reconciled. Undo the reconciliation before editing this closing.",
       );
     }
-    // Reverse the previously posted effects; they are re-posted below.
-    await deleteCashMovementsBySource(db, "daily_closing", id);
-    await deletePendingSettlementsByClosing(db, id);
   }
 
-  const updated = await updateDailyClosing(db, id, {
-    totalOrders: f.totalOrders,
-    discountFils: f.discountFils,
-    cashSalesFils: f.cashSalesFils,
-    cashOrders: input.cashOrders,
-    cardSalesFils: f.cardSalesFils,
-    cardOrders: input.cardOrders,
-    benefitpaySalesFils: f.benefitpaySalesFils,
-    benefitpayOrders: input.benefitpayOrders,
-    deliverySalesFils: f.deliverySalesFils,
-    grossSalesFils: f.grossSalesFils,
-    cashCountedFils: f.cashCountedFils,
-    cashExpectedFils,
-    cashVarianceFils: cashVarianceFils(f.cashCountedFils, cashExpectedFils),
-    notes: input.notes,
-  });
-
-  // Replace the per-platform delivery lines with the edited set.
-  await deleteDeliveryClosingLines(db, id);
   const linesToSave = f.deliveryLines.filter(
     (l) => l.salesFils > 0 || l.orders > 0,
   );
-  await insertDeliveryClosingLines(db, id, linesToSave);
 
-  // Re-post money for an approved day (reads the delivery lines just written).
-  if (wasApproved) {
-    await postApprovalEffects(db, updated, editedBy);
-  }
+  // Built from the edited figures, not from the stored ones: the old code wrote
+  // the lines and then read them back to work out the settlements.
+  const edited: DailyClosing = {
+    ...closing,
+    cardSalesFils: f.cardSalesFils,
+    benefitpaySalesFils: f.benefitpaySalesFils,
+    cashSalesFils: f.cashSalesFils,
+  };
+  const settlements = wasApproved
+    ? await buildClosingSettlements(db, edited, linesToSave)
+    : [];
 
+  // Figures, delivery lines and money effects in one transaction. Previously
+  // the movement and the pending settlements were deleted FIRST and re-posted
+  // last, so a failure in between lost a day's money effects while the day
+  // still read as approved.
+  await updateDailyClosingWithEffects(db, {
+    id,
+    figures: {
+      totalOrders: f.totalOrders,
+      discountFils: f.discountFils,
+      cashSalesFils: f.cashSalesFils,
+      cashOrders: input.cashOrders,
+      cardSalesFils: f.cardSalesFils,
+      cardOrders: input.cardOrders,
+      benefitpaySalesFils: f.benefitpaySalesFils,
+      benefitpayOrders: input.benefitpayOrders,
+      deliverySalesFils: f.deliverySalesFils,
+      grossSalesFils: f.grossSalesFils,
+      cashCountedFils: f.cashCountedFils,
+      cashExpectedFils,
+      cashVarianceFils: cashVarianceFils(f.cashCountedFils, cashExpectedFils),
+      notes: input.notes,
+    },
+    expectedFils: cashExpectedFils,
+    varianceFils: cashVarianceFils(f.cashCountedFils, cashExpectedFils),
+    deliveryLines: linesToSave,
+    repost: wasApproved,
+    cashInFils: f.cashSalesFils,
+    settlements,
+    actor: editedBy,
+  });
+
+  const updated = await getDailyClosing(db, id);
+  if (!updated) throw new Error("Closing not found");
   return updated;
 }
 
@@ -403,15 +419,24 @@ export async function reviewClosing(
     closing.cashSalesFils,
     id,
   );
-  await updateDailyClosingReconciliation(
-    db,
+
+  const lines = await getDeliveryClosingLines(db, id);
+  const settlements = await buildClosingSettlements(db, closing, lines);
+
+  // One transaction for the reconciliation, the status, the register cash-in
+  // and every settlement. These were up to eight separate writes; a failure
+  // part-way through left a day approved with its cash in the register and part
+  // of what it is owed never recorded. The function also takes the row lock
+  // before re-checking the status, so two approvals of the same day cannot both
+  // post the money.
+  await approveDailyClosingWithEffects(db, {
     id,
     expectedFils,
-    cashVarianceFils(closing.cashCountedFils, expectedFils),
-  );
-
-  await updateDailyClosingStatus(db, id, "approved", reviewedBy);
-  await postApprovalEffects(db, closing, reviewedBy);
+    varianceFils: cashVarianceFils(closing.cashCountedFils, expectedFils),
+    cashInFils: closing.cashSalesFils,
+    settlements,
+    reviewedBy,
+  });
 }
 
 /**
@@ -471,78 +496,64 @@ export async function getClosingReviewDetails(
 }
 
 /**
- * Money effects of approving a closing. Idempotent via source tags. Cash sales
- * become a register cash-in; card / BenefitPay / each delivery platform get a
- * pending settlement for what the shop should receive (delivery net of the
- * owner-set commission + per-order fee).
+ * The pending settlements a day's approval creates: one per channel that took
+ * money, and one per delivery platform.
+ *
+ * Built here rather than in SQL. Commission comes from each platform's rate and
+ * fixed fee per order — business logic, and already in `src/services/delivery.ts`.
+ * Writing it a second time in plpgsql would give the same question two answers.
+ * The rows go to the database as one argument and are written in one
+ * transaction with everything else the approval does.
  */
-async function postApprovalEffects(
+async function buildClosingSettlements(
   db: SupabaseClient,
   closing: DailyClosing,
-  reviewedBy: string,
-): Promise<void> {
-  const date = closing.reportDate;
-
-  if (closing.cashSalesFils > 0) {
-    await insertCashMovement(db, {
-      direction: "in",
-      reason: `Cash sales — ${date}`,
-      amountFils: closing.cashSalesFils,
-      method: "Cash",
-      occurredOn: date,
-      affectsPl: false,
-      account: "register",
-      sourceType: "daily_closing",
-      sourceId: closing.id,
-      createdBy: reviewedBy,
-    });
-  }
-
-  const makeSettlement = (
-    channel: "card" | "benefitpay" | "delivery",
-    expectedFils: number,
-    extra: { platform?: string; grossFils?: number; feeFils?: number } = {},
-  ) =>
-    insertSettlement(db, {
-      channel,
-      platform: extra.platform,
-      periodLabel: date,
-      expectedFils,
-      feeFils: extra.feeFils,
-      grossFils: extra.grossFils,
-      salesDate: date,
-      sourceClosingId: closing.id,
-      autoCreated: true,
-      createdBy: reviewedBy,
-    });
+  lines: DeliveryClosingLine[],
+): Promise<ClosingSettlementRow[]> {
+  const rows: ClosingSettlementRow[] = [];
 
   if (closing.cardSalesFils > 0) {
-    await makeSettlement("card", closing.cardSalesFils, {
+    rows.push({
+      channel: "card",
+      platform: null,
+      expectedFils: closing.cardSalesFils,
+      feeFils: null,
       grossFils: closing.cardSalesFils,
     });
   }
   if (closing.benefitpaySalesFils > 0) {
-    await makeSettlement("benefitpay", closing.benefitpaySalesFils, {
+    rows.push({
+      channel: "benefitpay",
+      platform: null,
+      expectedFils: closing.benefitpaySalesFils,
+      feeFils: null,
       grossFils: closing.benefitpaySalesFils,
     });
   }
 
-  const lines = await getDeliveryClosingLines(db, closing.id);
-  if (lines.length > 0) {
+  const withSales = lines.filter((l) => l.salesFils > 0);
+  if (withSales.length > 0) {
     const platforms = await getPlatforms(db);
     const byId = new Map(platforms.map((p) => [p.id, p]));
-    for (const line of lines) {
-      if (line.salesFils <= 0) continue;
+    for (const line of withSales) {
       const p = byId.get(line.platformId);
       const fee = p
-        ? platformFeeFils(line.salesFils, line.orders, p.commissionBps, p.fixedFeeFils)
+        ? platformFeeFils(
+            line.salesFils,
+            line.orders,
+            p.commissionBps,
+            p.fixedFeeFils,
+          )
         : 0;
-      const expected = Math.max(0, line.salesFils - fee);
-      await makeSettlement("delivery", expected, {
-        platform: line.platformName ?? p?.name,
-        grossFils: line.salesFils,
+      rows.push({
+        channel: "delivery",
+        platform: line.platformName ?? p?.name ?? null,
+        expectedFils: Math.max(0, line.salesFils - fee),
         feeFils: fee,
+        grossFils: line.salesFils,
       });
     }
   }
+
+  return rows;
 }

@@ -823,17 +823,72 @@ separate decision and is left as it is.
 - A test asserts the expected figure can be **negative** — the register genuinely
   was for ten weeks, and clamping would hide it.
 
+### Done: approving a day is one transaction (B0 — EOD approval)
+
+Approving a closing wrote the reconciliation, the status, the register cash-in
+and a settlement per channel and platform — up to **eight separate writes**. A
+failure part-way left a day approved with its cash in the register and part of
+what it is owed never recorded: money booked as received against nothing owed,
+the same shape as the 556-of-557 pending settlements, reached another way.
+
+Editing an approved day was worse. It deleted the movement and the pending
+settlements **first** and re-posted last, so an error in between lost the day's
+money effects entirely while the day still read as approved.
+
+`supabase/migrations/20260802_atomic_closing_approval.sql`:
+
+- `approve_daily_closing(...)` — takes the row lock, **then** checks the status,
+  so two approvals of one day cannot both pass the check and both post the money.
+- `update_daily_closing_with_effects(...)` — figures, delivery lines and money
+  effects together, re-checking under the lock that none of the day's settlements
+  has been reconciled.
+- `post_closing_effects(...)` — shared internal body. Postgres grants EXECUTE on
+  a new function to PUBLIC, so it is explicitly **revoked**: called directly it
+  would skip both guards above. A SQL case asserts it is not callable and that
+  the two entry points are.
+- Both post-and-assert: if the number of settlements written is not the number
+  asked for, the whole thing raises rather than leaving a day owing less than it
+  does.
+
+**Settlement amounts are still computed in TypeScript.** Commission comes from
+each platform's rate and fixed fee per order — business logic that already lives
+in `src/services/delivery.ts`. Writing it again in plpgsql would give one
+question two answers. `buildClosingSettlements` builds the rows; they travel as
+one JSONB argument, the same arrangement `update_expense_with_movement` uses for
+its lines. The edit path now builds them from the **edited** figures instead of
+writing the lines and reading them back.
+
+Four repository functions were **deleted**, not left unused:
+`updateDailyClosing`, `updateDailyClosingReconciliation`,
+`deleteDeliveryClosingLines`, `deletePendingSettlementsByClosing`. Each was a way
+to write part of a closing without the transaction; leaving them exported is an
+invitation to bypass it.
+
+**Verification**
+
+- 286 unit tests (37 files), typecheck clean, 0 lint errors, **45 SQL cases**.
+- New: `src/services/closing-approval.test.ts` (12), `supabase/tests/closing_approval.sql`
+  (10).
+- **The atomicity case:** a trigger raises on the third settlement, by which
+  point the status is approved, the cash-in is posted and two settlements are
+  written. Afterwards the day is still `needs_review`, no movement exists, no
+  settlement exists, and the register is unchanged to the fil.
+- Also asserted: a second approval is refused and duplicates nothing; a zero
+  cash-sales day posts no movement; an uncounted drawer keeps its null variance
+  through approval; a reconciled day refuses to be edited and the refused edit
+  changes nothing; the cash-in is **not** flagged `affects_pl` (revenue is
+  recognised by the closing, so flagging it would count the takings twice); a
+  worker cannot approve.
+- A service test asserts the whole approval is **one** rpc call, so a future
+  change that splits it apart fails here.
+
 ### Remaining in Phase 4
 
-1. **B0 for EOD approval.** `postApprovalEffects` does up to 6+ separate inserts
-   (one register cash-in, card, BenefitPay, one per delivery platform). A failure
-   part-way leaves a day approved with its cash posted and some settlements
-   missing — money recorded as received that nothing is owed against. Needs a
-   Postgres function, as `transfer_register_to_bank` has.
-2. **Register reconciliation as its own optional feature**, with a **date-scoped**
-   expected balance. `getBalanceAsOf` is written; `balance_adjustments` currently
-   measures a backdated check against today's all-time balance, so every
-   movement since reads as a discrepancy.
+**Register reconciliation as its own optional feature**, with a **date-scoped**
+expected balance. `getBalanceAsOf` is written and unused so far;
+`balance_adjustments` measures a backdated check against today's all-time
+balance, so every movement since reads as a discrepancy. The register has never
+been reconciled — both balance checks in five months were on the bank.
 
 ---
 

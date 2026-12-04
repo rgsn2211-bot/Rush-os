@@ -249,49 +249,7 @@ export interface UpdateDailyClosingInput {
   notes?: string;
 }
 
-/** Overwrite all figure columns of a closing (owner edit). Does not touch date/status. */
-export async function updateDailyClosing(
-  db: SupabaseClient,
-  id: string,
-  input: UpdateDailyClosingInput,
-): Promise<DailyClosing> {
-  const { data, error } = await db
-    .from("daily_closings")
-    .update({
-      total_orders: input.totalOrders,
-      discount_fils: input.discountFils,
-      cash_sales_fils: input.cashSalesFils,
-      cash_orders: input.cashOrders,
-      card_sales_fils: input.cardSalesFils,
-      card_orders: input.cardOrders,
-      benefitpay_sales_fils: input.benefitpaySalesFils,
-      benefitpay_orders: input.benefitpayOrders,
-      delivery_sales_fils: input.deliverySalesFils,
-      gross_sales_fils: input.grossSalesFils,
-      cash_counted_fils: input.cashCountedFils,
-      cash_expected_fils: input.cashExpectedFils,
-      cash_variance_fils: input.cashVarianceFils,
-      notes: input.notes ?? null,
-    })
-    .eq("id", id)
-    .select("*")
-    .single();
 
-  if (error) throw error;
-  return toDailyClosing(data);
-}
-
-/** Remove all delivery lines for a closing (edit replaces them). */
-export async function deleteDeliveryClosingLines(
-  db: SupabaseClient,
-  closingId: string,
-): Promise<void> {
-  const { error } = await db
-    .from("daily_closing_delivery_lines")
-    .delete()
-    .eq("closing_id", closingId);
-  if (error) throw error;
-}
 
 /**
  * Report dates of all non-voided closings. Dates only (no financial figures),
@@ -309,22 +267,105 @@ export async function listNonVoidedClosingDates(
   return (data ?? []).map((r) => r.report_date as string);
 }
 
-/** Overwrite the stored drawer reconciliation (expected + variance) for a closing. */
-export async function updateDailyClosingReconciliation(
-  db: SupabaseClient,
-  id: string,
-  cashExpectedFils: number,
-  /** null when the till was not counted: no count, no variance. */
-  cashVarianceFils: number | null,
-): Promise<void> {
-  const { error } = await db
-    .from("daily_closings")
-    .update({
-      cash_expected_fils: cashExpectedFils,
-      cash_variance_fils: cashVarianceFils,
-    })
-    .eq("id", id);
 
+/** One pending settlement a closing's approval creates. */
+export interface ClosingSettlementRow {
+  channel: "card" | "benefitpay" | "delivery";
+  platform: string | null;
+  expectedFils: number;
+  feeFils: number | null;
+  grossFils: number | null;
+}
+
+const settlementJson = (rows: ClosingSettlementRow[]) =>
+  rows.map((r) => ({
+    channel: r.channel,
+    platform: r.platform,
+    expected_fils: r.expectedFils,
+    fee_fils: r.feeFils,
+    gross_fils: r.grossFils,
+  }));
+
+/**
+ * Approve a closing and post its money effects in one transaction.
+ *
+ * Was eight separate writes — reconciliation, status, register cash-in, and a
+ * settlement per channel and platform. A failure part-way left a day approved
+ * with its cash posted and part of what it is owed never recorded.
+ */
+export async function approveDailyClosingWithEffects(
+  db: SupabaseClient,
+  input: {
+    id: string;
+    expectedFils: number;
+    varianceFils: number | null;
+    cashInFils: number;
+    settlements: ClosingSettlementRow[];
+    reviewedBy: string;
+  },
+): Promise<void> {
+  const { error } = await db.rpc("approve_daily_closing", {
+    p_closing_id: input.id,
+    p_expected_fils: input.expectedFils,
+    p_variance_fils: input.varianceFils,
+    p_cash_in_fils: input.cashInFils,
+    p_settlements: settlementJson(input.settlements),
+    p_reviewer: input.reviewedBy,
+  });
+  if (error) throw error;
+}
+
+/**
+ * Edit a closing's figures and delivery lines, rebuilding its money effects
+ * when the day was already approved — all in one transaction.
+ *
+ * The old sequence deleted the movement and the pending settlements first and
+ * re-posted afterwards, so a failure in between lost the day's money effects
+ * while the day still read as approved.
+ */
+export async function updateDailyClosingWithEffects(
+  db: SupabaseClient,
+  input: {
+    id: string;
+    figures: UpdateDailyClosingInput;
+    expectedFils: number;
+    varianceFils: number | null;
+    deliveryLines: { platformId: string; salesFils: number; orders: number }[];
+    repost: boolean;
+    cashInFils: number;
+    settlements: ClosingSettlementRow[];
+    actor: string;
+  },
+): Promise<void> {
+  const f = input.figures;
+  const { error } = await db.rpc("update_daily_closing_with_effects", {
+    p_closing_id: input.id,
+    p_figures: {
+      total_orders: f.totalOrders,
+      discount_fils: f.discountFils,
+      cash_sales_fils: f.cashSalesFils,
+      cash_orders: f.cashOrders,
+      card_sales_fils: f.cardSalesFils,
+      card_orders: f.cardOrders,
+      benefitpay_sales_fils: f.benefitpaySalesFils,
+      benefitpay_orders: f.benefitpayOrders,
+      delivery_sales_fils: f.deliverySalesFils,
+      gross_sales_fils: f.grossSalesFils,
+      cash_counted_fils: f.cashCountedFils,
+      notes: f.notes ?? null,
+    },
+    p_expected_fils: input.expectedFils,
+    p_variance_fils: input.varianceFils,
+    p_delivery_lines: input.deliveryLines.map((l) => ({
+      platform_id: l.platformId,
+      sales_fils: l.salesFils,
+      orders: l.orders,
+    })),
+    p_repost: input.repost,
+    p_cash_in_fils: input.cashInFils,
+    p_settlements: settlementJson(input.settlements),
+    p_actor: input.actor,
+  });
   if (error) throw error;
 }
 
