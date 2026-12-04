@@ -37,14 +37,30 @@ describe("markRecurringPaid — advance N periods", () => {
 
     const expenses = f.tables.expenses;
     expect(expenses).toHaveLength(3);
-    expect(expenses.map((e) => e.spent_on).sort()).toEqual([
+
+    // Each period is RECOGNISED in its own month — that is what keeps a
+    // quarter's rent out of one month's P&L.
+    expect(expenses.map((e) => e.recognised_on).sort()).toEqual([
       "2026-07-01",
       "2026-08-01",
       "2026-09-01",
     ]);
+    // ...and each is due on its own date, for ageing.
+    expect(expenses.map((e) => e.due_on).sort()).toEqual([
+      "2026-07-01",
+      "2026-08-01",
+      "2026-09-01",
+    ]);
+    // ...but every one of them was PAID today, because that is when the money
+    // left. These three facts used to be collapsed into a single `spent_on`,
+    // so the P&L read the period while the cash log read "today" and the two
+    // disagreed by construction.
+    expect(expenses.every((e) => e.paid_on === today())).toBe(true);
 
     const mv = f.tables.cash_movements;
     expect(mv).toHaveLength(3);
+    // The movement follows paid_on, never the recognition period: paying
+    // arrears today means the cash left today.
     expect(mv.every((m) => m.occurred_on === today())).toBe(true);
     expect(mv.every((m) => m.amount_fils === 100000)).toBe(true);
     expect(mv.every((m) => m.account === "bank")).toBe(true);

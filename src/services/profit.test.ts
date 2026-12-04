@@ -194,8 +194,8 @@ function seedDb(): FakeDb {
       },
     ],
     expenses: [
-      { id: "e1", spent_on: "2026-07-08", method: "Cash", account: "register", total_fils: 3000 },
-      { id: "e2", spent_on: "2026-08-02", method: "Cash", account: "register", total_fils: 7777 },
+      { id: "e1", recognised_on: "2026-07-08", method: "Cash", account: "register", total_fils: 3000 },
+      { id: "e2", recognised_on: "2026-08-02", method: "Cash", account: "register", total_fils: 7777 },
     ],
     expense_lines: [
       { id: "el1", expense_id: "e1", category: "Rent", amount_fils: 2000 },

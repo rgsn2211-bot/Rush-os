@@ -77,9 +77,19 @@ export function ExpenseForm({
   // The shop's own date, not the server's UTC date. Before 03:00 Bahrain time
   // UTC is still on yesterday, so `new Date().toISOString()` dated an expense a
   // day early.
-  const [spentOn, setSpentOn] = useState(
-    expense ? expense.spentOn : todayInBahrain,
+  const [recognisedOn, setRecognisedOn] = useState(
+    expense ? expense.recognisedOn : todayInBahrain,
   );
+  // One date covers a receipt paid on the spot, which is nearly every expense
+  // here. The other two only appear when they differ, so the daily flow does
+  // not get heavier for the common case.
+  const [showDates, setShowDates] = useState(
+    expense !== undefined &&
+      (expense.dueOn !== null || expense.paidOn !== expense.recognisedOn),
+  );
+  const [dueOn, setDueOn] = useState(expense?.dueOn ?? "");
+  const [paid, setPaid] = useState(expense ? expense.paidOn !== null : true);
+  const [paidOn, setPaidOn] = useState(expense?.paidOn ?? "");
   // No default: the owner must choose. It used to open on "Cash", which was
   // wrong for 39 of the 40 expenses ever recorded and put a 99.500 BHD bank
   // payment through the till on 2026-09-26.
@@ -96,6 +106,15 @@ export function ExpenseForm({
   const total = lines.reduce((s, l) => s + (Number(l.amount) || 0), 0);
   const totalFils = bhdToFils(total);
 
+  // Collapsed, the money moved on the day the cost belongs to. Expanded and
+  // marked unpaid, no money has moved at all.
+  const effectivePaidOn = !showDates
+    ? recognisedOn
+    : paid
+      ? paidOn || recognisedOn
+      : null;
+  const unpaid = effectivePaidOn === null;
+
   // When editing, the expense's existing movement is already inside the shown
   // balances. Projecting the new total against them unchanged would count this
   // expense twice, so the old movement is added back first — against the
@@ -107,7 +126,9 @@ export function ExpenseForm({
   const bankBase =
     priorAccount === "bank" ? bankBalanceFils + priorFils : bankBalanceFils;
 
-  const overdrawn = wouldOverdrawRegister(method, totalFils, registerBase);
+  // An unpaid expense debits nothing, so there is nothing to overdraw.
+  const overdrawn =
+    !unpaid && wouldOverdrawRegister(method, totalFils, registerBase);
 
   function updateLine(id: number, patch: Partial<Line>) {
     setLines((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
@@ -148,7 +169,9 @@ export function ExpenseForm({
         method: editing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          spentOn,
+          recognisedOn,
+          dueOn: showDates && dueOn ? dueOn : undefined,
+          paidOn: effectivePaidOn,
           method,
           note: note.trim() || undefined,
           lines: validLines,
@@ -188,13 +211,24 @@ export function ExpenseForm({
         <CardContent>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
-              <Label htmlFor="date">Date</Label>
+              <Label htmlFor="date">
+                {showDates ? "Cost belongs to" : "Date"}
+              </Label>
               <Input
                 id="date"
                 type="date"
-                value={spentOn}
-                onChange={(e) => setSpentOn(e.target.value)}
+                value={recognisedOn}
+                onChange={(e) => setRecognisedOn(e.target.value)}
               />
+              <button
+                type="button"
+                onClick={() => setShowDates((v) => !v)}
+                className="text-ink-3 hover:text-ink mt-1.5 text-xs font-semibold"
+              >
+                {showDates
+                  ? "Paid on the same day"
+                  : "Due or paid on another date?"}
+              </button>
             </div>
             <PaymentMethodField
               method={method}
@@ -202,7 +236,7 @@ export function ExpenseForm({
                 setMethod(m);
                 setConfirmOverdraw(false);
               }}
-              amountFils={totalFils}
+              amountFils={unpaid ? 0 : totalFils}
               registerBalanceFils={registerBase}
               bankBalanceFils={bankBase}
             />
@@ -216,6 +250,62 @@ export function ExpenseForm({
               />
             </div>
           </div>
+
+          {showDates && (
+            <div className="border-line-2 mt-4 border-t pt-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <Label htmlFor="due">Due date</Label>
+                  <Input
+                    id="due"
+                    type="date"
+                    value={dueOn}
+                    onChange={(e) => setDueOn(e.target.value)}
+                  />
+                  <p className="text-ink-3 mt-1.5 text-xs">
+                    Optional. Used for ageing unpaid bills.
+                  </p>
+                </div>
+                <div>
+                  <Label htmlFor="paidon">Money actually left on</Label>
+                  <Input
+                    id="paidon"
+                    type="date"
+                    value={paid ? paidOn || recognisedOn : ""}
+                    disabled={!paid}
+                    onChange={(e) => {
+                      setPaidOn(e.target.value);
+                      setConfirmOverdraw(false);
+                    }}
+                  />
+                  <p className="text-ink-3 mt-1.5 text-xs">
+                    The real date, not the period. Paying August&apos;s rent in
+                    November means the cash left in November.
+                  </p>
+                </div>
+                <label className="bg-bg flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-3">
+                  <input
+                    type="checkbox"
+                    checked={!paid}
+                    onChange={(e) => {
+                      setPaid(!e.target.checked);
+                      setConfirmOverdraw(false);
+                    }}
+                    className="mt-0.5 h-5 w-5 shrink-0"
+                  />
+                  <span>
+                    <span className="text-ink block text-sm font-semibold">
+                      Not paid yet
+                    </span>
+                    <span className="text-ink-3 block text-xs">
+                      The cost counts in its period, but no money moves until
+                      you record the payment.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 

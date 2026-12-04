@@ -26,7 +26,7 @@ BEGIN
   UPDATE profiles SET role = 'owner'  WHERE id = v_owner;
 
   -- An expense recorded as Cash, the September shape: paid from the till.
-  INSERT INTO expenses (spent_on, method, account, total_fils, created_by)
+  INSERT INTO expenses (recognised_on, method, account, total_fils, created_by)
   VALUES ('2026-09-26', 'Cash', 'register', 99500, v_owner)
   RETURNING id INTO v_exp;
 
@@ -41,7 +41,7 @@ BEGIN
 
   -- ---- 1. method change moves the money to the other account --------------
   PERFORM public.update_expense_with_movement(
-    v_exp, '2026-09-26', 'Bank transfer', 'bank', NULL, 99500,
+    v_exp, '2026-09-26', NULL, '2026-09-26', 'Bank transfer', 'bank', NULL, 99500,
     '[{"category":"Utilities","amount_fils":99500,"description":"Electricity"}]'::jsonb,
     'Expense — Bank transfer', v_owner);
 
@@ -91,7 +91,7 @@ BEGIN
 
   -- ---- 3. lines are replaced wholesale ------------------------------------
   PERFORM public.update_expense_with_movement(
-    v_exp, '2026-09-26', 'Bank transfer', 'bank', 'split later', 100000,
+    v_exp, '2026-09-26', NULL, '2026-09-26', 'Bank transfer', 'bank', 'split later', 100000,
     '[{"category":"Utilities","amount_fils":60000,"description":"Electricity"},
       {"category":"Other","amount_fils":40000,"description":null}]'::jsonb,
     'Expense — Bank transfer', v_owner);
@@ -109,7 +109,7 @@ BEGIN
 
   -- ---- 4. a zero total leaves no movement ---------------------------------
   PERFORM public.update_expense_with_movement(
-    v_exp, '2026-09-26', 'Bank transfer', 'bank', NULL, 0,
+    v_exp, '2026-09-26', NULL, '2026-09-26', 'Bank transfer', 'bank', NULL, 0,
     '[{"category":"Utilities","amount_fils":0,"description":null}]'::jsonb,
     'Expense — Bank transfer', v_owner);
   SELECT count(*) INTO v_n FROM cash_movements
@@ -119,9 +119,66 @@ BEGIN
   END IF;
   RAISE NOTICE 'ok  a zero total posts no movement';
 
+  -- ---- 4b. three dates: arrears ------------------------------------------
+  -- August's rent paid in November. The cost belongs to August, it fell due in
+  -- August, and the cash left in November. The movement must follow the payment
+  -- date, never the recognition period: backdating it would falsify the ledger.
+  PERFORM public.update_expense_with_movement(
+    v_exp, '2026-08-01', '2026-08-05', '2026-11-09', 'Bank transfer', 'bank',
+    'August rent, paid late', 250000,
+    '[{"category":"Rent","amount_fils":250000}]'::jsonb,
+    'Expense — Bank transfer', v_owner);
+
+  SELECT * INTO v_mv FROM expenses WHERE id = v_exp;
+  IF v_mv.recognised_on <> DATE '2026-08-01'
+     OR v_mv.due_on <> DATE '2026-08-05'
+     OR v_mv.paid_on <> DATE '2026-11-09' THEN
+    RAISE EXCEPTION 'the three dates did not store separately: % / % / %',
+      v_mv.recognised_on, v_mv.due_on, v_mv.paid_on;
+  END IF;
+
+  SELECT * INTO v_mv FROM cash_movements
+   WHERE source_type = 'expense' AND source_id = v_exp;
+  IF v_mv.occurred_on <> DATE '2026-11-09' THEN
+    RAISE EXCEPTION 'the movement was dated % instead of the payment date',
+      v_mv.occurred_on;
+  END IF;
+  RAISE NOTICE 'ok  recognised Aug 1, due Aug 5, cash left Nov 9 — three facts, kept apart';
+
+  -- ---- 4c. unpaid: no movement at all -------------------------------------
+  PERFORM public.update_expense_with_movement(
+    v_exp, '2026-12-01', '2026-12-15', NULL, 'Bank transfer', 'bank',
+    'not paid yet', 250000,
+    '[{"category":"Rent","amount_fils":250000}]'::jsonb,
+    'Expense — Bank transfer', v_owner);
+
+  SELECT count(*) INTO v_n FROM cash_movements
+   WHERE source_type = 'expense' AND source_id = v_exp;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'an unpaid expense posted % movements', v_n;
+  END IF;
+  SELECT paid_on INTO v_mv FROM expenses WHERE id = v_exp;
+  IF v_mv.paid_on IS NOT NULL THEN
+    RAISE EXCEPTION 'paid_on was filled in for an unpaid expense';
+  END IF;
+  RAISE NOTICE 'ok  an unpaid expense is recognised but moves no money';
+
+  -- ---- 4d. and paying it later posts the movement then ---------------------
+  PERFORM public.update_expense_with_movement(
+    v_exp, '2026-12-01', '2026-12-15', '2026-12-20', 'Bank transfer', 'bank',
+    'paid late', 250000,
+    '[{"category":"Rent","amount_fils":250000}]'::jsonb,
+    'Expense — Bank transfer', v_owner);
+  SELECT * INTO v_mv FROM cash_movements
+   WHERE source_type = 'expense' AND source_id = v_exp;
+  IF v_mv.occurred_on <> DATE '2026-12-20' THEN
+    RAISE EXCEPTION 'paying an unpaid expense did not post on the payment date';
+  END IF;
+  RAISE NOTICE 'ok  recording the payment posts the movement on that date';
+
   -- Put it back to a real amount for the atomicity cases.
   PERFORM public.update_expense_with_movement(
-    v_exp, '2026-09-26', 'Bank transfer', 'bank', NULL, 99500,
+    v_exp, '2026-09-26', NULL, '2026-09-26', 'Bank transfer', 'bank', NULL, 99500,
     '[{"category":"Utilities","amount_fils":99500,"description":"Electricity"}]'::jsonb,
     'Expense — Bank transfer', v_owner);
 
@@ -143,7 +200,7 @@ BEGIN
     -- 5a. an unknown account
     BEGIN
       PERFORM public.update_expense_with_movement(
-        v_exp, '2026-10-01', 'Cash', 'petty_cash', NULL, 50000,
+        v_exp, '2026-10-01', NULL, '2026-10-01', 'Cash', 'petty_cash', NULL, 50000,
         '[{"category":"Other","amount_fils":50000}]'::jsonb, 'x', v_owner);
       RAISE EXCEPTION 'an unknown account was accepted';
     EXCEPTION WHEN raise_exception THEN
@@ -154,7 +211,7 @@ BEGIN
     -- 5b. no lines
     BEGIN
       PERFORM public.update_expense_with_movement(
-        v_exp, '2026-10-01', 'Cash', 'register', NULL, 50000,
+        v_exp, '2026-10-01', NULL, '2026-10-01', 'Cash', 'register', NULL, 50000,
         '[]'::jsonb, 'x', v_owner);
       RAISE EXCEPTION 'an empty line list was accepted';
     EXCEPTION WHEN raise_exception THEN
@@ -165,7 +222,7 @@ BEGIN
     -- 5c. a negative total
     BEGIN
       PERFORM public.update_expense_with_movement(
-        v_exp, '2026-10-01', 'Cash', 'register', NULL, -1,
+        v_exp, '2026-10-01', NULL, '2026-10-01', 'Cash', 'register', NULL, -1,
         '[{"category":"Other","amount_fils":-1}]'::jsonb, 'x', v_owner);
       RAISE EXCEPTION 'a negative total was accepted';
     EXCEPTION WHEN raise_exception THEN
@@ -179,7 +236,7 @@ BEGIN
     --     line delete and the movement delete must all roll back.
     BEGIN
       PERFORM public.update_expense_with_movement(
-        v_exp, '2026-10-01', 'Cash', 'register', 'should vanish', 50000,
+        v_exp, '2026-10-01', NULL, '2026-10-01', 'Cash', 'register', 'should vanish', 50000,
         '[{"category":null,"amount_fils":50000}]'::jsonb, 'x', v_owner);
       RAISE EXCEPTION 'a null category was accepted';
     EXCEPTION WHEN not_null_violation THEN
@@ -210,7 +267,7 @@ BEGIN
   -- ---- 6. an expense that does not exist ----------------------------------
   BEGIN
     PERFORM public.update_expense_with_movement(
-      gen_random_uuid(), '2026-10-01', 'Cash', 'register', NULL, 1000,
+      gen_random_uuid(), '2026-10-01', NULL, '2026-10-01', 'Cash', 'register', NULL, 1000,
       '[{"category":"Other","amount_fils":1000}]'::jsonb, 'x', v_owner);
     RAISE EXCEPTION 'editing a missing expense succeeded';
   EXCEPTION WHEN raise_exception THEN
@@ -235,7 +292,7 @@ BEGIN
   EXECUTE 'set local role authenticated';
   BEGIN
     PERFORM public.update_expense_with_movement(
-      v_exp, '2026-10-01', 'Cash', 'register', 'worker edit', 1000,
+      v_exp, '2026-10-01', NULL, '2026-10-01', 'Cash', 'register', 'worker edit', 1000,
       '[{"category":"Other","amount_fils":1000}]'::jsonb, 'x',
       '11111111-1111-1111-1111-111111111111');
   EXCEPTION WHEN OTHERS THEN

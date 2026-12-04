@@ -3,7 +3,9 @@ import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { Expense, ExpenseLine, ExpenseWithLines } from "@/types/money";
 
 export interface InsertExpenseInput {
-  spentOn: string;
+  recognisedOn: string;
+  dueOn?: string | null;
+  paidOn?: string | null;
   method: string;
   account: "register" | "bank";
   note?: string;
@@ -19,7 +21,9 @@ export async function insertExpense(
   const { data: expense, error } = await db
     .from("expenses")
     .insert({
-      spent_on: input.spentOn,
+      recognised_on: input.recognisedOn,
+      due_on: input.dueOn ?? null,
+      paid_on: input.paidOn ?? null,
       method: input.method,
       account: input.account,
       note: input.note ?? null,
@@ -49,7 +53,9 @@ export async function insertExpense(
 }
 
 export interface UpdateExpenseInput {
-  spentOn: string;
+  recognisedOn: string;
+  dueOn?: string | null;
+  paidOn?: string | null;
   method: string;
   account: "register" | "bank";
   note?: string;
@@ -78,7 +84,9 @@ export async function updateExpenseWithMovement(
 ): Promise<void> {
   const { error } = await db.rpc("update_expense_with_movement", {
     p_expense_id: id,
-    p_spent_on: input.spentOn,
+    p_recognised_on: input.recognisedOn,
+    p_due_on: input.dueOn ?? null,
+    p_paid_on: input.paidOn ?? null,
     p_method: input.method,
     p_account: input.account,
     p_note: input.note ?? null,
@@ -118,7 +126,10 @@ export async function listExpenses(
 ): Promise<ExpenseWithLines[]> {
   const expenses = await fetchAllPaged<DbRow>(() =>
     orderedById(
-      db.from("expenses").select("*").order("spent_on", { ascending: false }),
+      db
+        .from("expenses")
+        .select("*")
+        .order("recognised_on", { ascending: false }),
     ),
   );
   if (expenses.length === 0) return [];
@@ -161,8 +172,8 @@ export async function listExpensesBetween(
       db
         .from("expenses")
         .select("*")
-        .gte("spent_on", fromInclusive)
-        .lt("spent_on", toExclusive),
+        .gte("recognised_on", fromInclusive)
+        .lt("recognised_on", toExclusive),
     ),
   );
   if (expenses.length === 0) return [];
@@ -197,8 +208,8 @@ export async function sumExpensesBetween(
       db
         .from("expenses")
         .select("total_fils")
-        .gte("spent_on", fromInclusive)
-        .lt("spent_on", toExclusive),
+        .gte("recognised_on", fromInclusive)
+        .lt("recognised_on", toExclusive),
     ),
   );
   return data.reduce((sum, r) => sum + Number(r.total_fils), 0);
@@ -208,7 +219,9 @@ export async function sumExpensesBetween(
 function toExpense(row: any): Expense {
   return {
     id: row.id,
-    spentOn: row.spent_on,
+    recognisedOn: row.recognised_on,
+    dueOn: row.due_on ?? null,
+    paidOn: row.paid_on ?? null,
     method: row.method,
     account: row.account ?? "register",
     note: row.note,

@@ -56,7 +56,8 @@ describe("updateExpense", () => {
       db(f),
       EXPENSE_ID,
       {
-        spentOn: "2026-09-26",
+        recognisedOn: "2026-09-26",
+        paidOn: "2026-09-26",
         method: "Bank transfer",
         lines: [{ category: "Utilities", amountBhd: 99.5 }],
       },
@@ -77,7 +78,8 @@ describe("updateExpense", () => {
       db(f),
       EXPENSE_ID,
       {
-        spentOn: "2026-09-26",
+        recognisedOn: "2026-09-26",
+        paidOn: "2026-09-26",
         method: "Cash",
         lines: [{ category: "Utilities", amountBhd: 99.5 }],
       },
@@ -94,7 +96,8 @@ describe("updateExpense", () => {
       db(f),
       EXPENSE_ID,
       {
-        spentOn: "2026-09-26",
+        recognisedOn: "2026-09-26",
+        paidOn: "2026-09-26",
         method: "Cheque",
         lines: [{ category: "Utilities", amountBhd: 10 }],
       },
@@ -111,7 +114,8 @@ describe("updateExpense", () => {
       db(f),
       EXPENSE_ID,
       {
-        spentOn: "2026-10-01",
+        recognisedOn: "2026-10-01",
+        paidOn: "2026-10-01",
         method: "Cash",
         note: "split receipt",
         lines: [
@@ -132,7 +136,7 @@ describe("updateExpense", () => {
       { category: "Other", amount_fils: 12345, description: "bits" },
     ]);
     expect(args.p_note).toBe("split receipt");
-    expect(args.p_spent_on).toBe("2026-10-01");
+    expect(args.p_recognised_on).toBe("2026-10-01");
   });
 
   it("gives the rebuilt movement the same reason text a new expense gets", async () => {
@@ -144,7 +148,8 @@ describe("updateExpense", () => {
       db(f),
       EXPENSE_ID,
       {
-        spentOn: "2026-09-26",
+        recognisedOn: "2026-09-26",
+        paidOn: "2026-09-26",
         method: "BenefitPay",
         lines: [{ category: "Other", amountBhd: 5 }],
       },
@@ -164,7 +169,8 @@ describe("updateExpense", () => {
       db(f),
       EXPENSE_ID,
       {
-        spentOn: "2026-09-26",
+        recognisedOn: "2026-09-26",
+        paidOn: "2026-09-26",
         method: "Cash",
         lines: [{ category: "Other", amountBhd: 1 }],
       },
@@ -183,13 +189,78 @@ describe("updateExpense", () => {
         db(f),
         EXPENSE_ID,
         {
-          spentOn: "2026-09-26",
+          recognisedOn: "2026-09-26",
+        paidOn: "2026-09-26",
           method: "Cash",
           lines: [{ category: "Other", amountBhd: 1 }],
         },
         OWNER,
       ),
     ).rejects.toMatchObject({ message: "Expense not found" });
+  });
+
+  it("dates the movement on paid_on, not on the period it belongs to", async () => {
+    // The arrears case: August's bill, paid in November. The cost belongs to
+    // August; the cash left in November. Backdating the payment into the
+    // expense period would falsify the cash ledger.
+    const f = seed();
+
+    await updateExpense(
+      db(f),
+      EXPENSE_ID,
+      {
+        recognisedOn: "2026-08-01",
+        dueOn: "2026-08-05",
+        paidOn: "2026-11-09",
+        method: "Bank transfer",
+        lines: [{ category: "Rent", amountBhd: 250 }],
+      },
+      OWNER,
+    );
+
+    const args = rpcArgs(f);
+    expect(args.p_recognised_on).toBe("2026-08-01");
+    expect(args.p_due_on).toBe("2026-08-05");
+    expect(args.p_paid_on).toBe("2026-11-09");
+  });
+
+  it("passes a null paid_on through, so an unpaid expense posts no movement", async () => {
+    const f = seed();
+
+    await updateExpense(
+      db(f),
+      EXPENSE_ID,
+      {
+        recognisedOn: "2026-12-01",
+        dueOn: "2026-12-15",
+        paidOn: null,
+        method: "Bank transfer",
+        lines: [{ category: "Rent", amountBhd: 250 }],
+      },
+      OWNER,
+    );
+
+    expect(rpcArgs(f).p_paid_on).toBeNull();
+    expect(rpcArgs(f).p_due_on).toBe("2026-12-15");
+  });
+
+  it("treats an omitted paid_on as unpaid rather than as today", async () => {
+    // Guessing a payment date would invent a cash movement that never happened.
+    const f = seed();
+
+    await updateExpense(
+      db(f),
+      EXPENSE_ID,
+      {
+        recognisedOn: "2026-12-01",
+        method: "Bank transfer",
+        lines: [{ category: "Rent", amountBhd: 250 }],
+      },
+      OWNER,
+    );
+
+    expect(rpcArgs(f).p_paid_on).toBeNull();
+    expect(rpcArgs(f).p_due_on).toBeNull();
   });
 
   it("does only one write call, so the operation cannot half-apply", async () => {
@@ -201,7 +272,8 @@ describe("updateExpense", () => {
       db(f),
       EXPENSE_ID,
       {
-        spentOn: "2026-09-26",
+        recognisedOn: "2026-09-26",
+        paidOn: "2026-09-26",
         method: "Cash",
         lines: [{ category: "Other", amountBhd: 1 }],
       },

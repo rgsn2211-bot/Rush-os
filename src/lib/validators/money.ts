@@ -4,7 +4,16 @@ const moneyBhd = z.number().min(0, "Cannot be negative");
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Invalid date");
 
 export const expenseCreateSchema = z.object({
-  spentOn: dateStr,
+  /** The P&L period. */
+  recognisedOn: dateStr,
+  /** Optional: when it falls due, for payables ageing. */
+  dueOn: dateStr.optional(),
+  /**
+   * When the money actually moved. Omitted or null, the expense is unpaid and
+   * posts no cash movement. The form defaults it to the recognition date, which
+   * is right for a receipt paid on the spot.
+   */
+  paidOn: dateStr.nullish(),
   method: z.string().min(1),
   note: z.string().trim().optional(),
   lines: z

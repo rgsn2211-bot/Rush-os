@@ -31,6 +31,9 @@
 #   scripts/dev-db.sh psql      # open a shell on the dev database
 #   scripts/dev-db.sh rls       # demonstrate that worker/owner RLS is enforced
 #   scripts/dev-db.sh test      # run supabase/tests/*.sql (atomicity, RLS)
+#   scripts/dev-db.sh upto V    # replay only migrations sorting before V
+#   scripts/dev-db.sh backfill  # prove a migration's data backfill on
+#                               # production-shaped rows created beforehand
 #   scripts/dev-db.sh stop      # stop the server
 #   scripts/dev-db.sh url       # print the connection string
 #
@@ -142,6 +145,40 @@ cmd_test() {
   [ $failed -eq 0 ] || { echo "SQL tests FAILED" >&2; exit 1; }
 }
 
+# Replay only the migrations that sort strictly before $1, so the next one can
+# be tested against data that already exists — which is the situation every
+# production migration actually faces.
+cmd_upto() {
+  local stop="${1:?usage: dev-db.sh upto <version-prefix>}"
+  cmd_start
+  psql -h "$BASE" -p "$PORT" -U postgres -q \
+    -c "drop database if exists $DB;" -c "create database $DB;"
+  psql_db -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/dev-shim.sql"
+  local count=0
+  for f in "$REPO"/supabase/migrations/*.sql; do
+    [[ "$(basename "$f")" < "$stop" ]] || continue
+    psql_db -v ON_ERROR_STOP=1 -q -f "$f" >/dev/null || {
+      echo "MIGRATION FAILED: $(basename "$f")" >&2; exit 1; }
+    count=$((count + 1))
+  done
+  echo "Replayed $count migrations (everything before $stop)"
+}
+
+# A data backfill can only be tested against rows that existed before the
+# migration ran, so these cannot run in the ordinary suite. They live in
+# supabase/tests/backfill/ so the `test` glob does not pick them up, and each
+# needs its own fixture-then-migration sequence.
+cmd_backfill() {
+  cmd_upto 20260728 >/dev/null
+  psql_db -v ON_ERROR_STOP=1 -q \
+    -f "$REPO/supabase/tests/fixtures/pre_three_dates.sql"
+  psql_db -v ON_ERROR_STOP=1 -q \
+    -f "$REPO/supabase/migrations/20260728_expense_three_dates.sql" >/dev/null
+  psql_db -v ON_ERROR_STOP=1 \
+    -f "$REPO/supabase/tests/backfill/three_dates.sql" 2>&1 \
+    | grep -Ev '^(DO|SET|RESET)$'
+}
+
 cmd_url() { echo "postgresql://postgres@localhost:$PORT/$DB?host=$BASE"; }
 
 case "${1:-}" in
@@ -151,6 +188,8 @@ case "${1:-}" in
   psql) cmd_start >/dev/null; psql_db ;;
   rls) cmd_rls ;;
   test) cmd_test ;;
+  upto) shift; cmd_upto "$@" ;;
+  backfill) cmd_backfill ;;
   url) cmd_url ;;
   *) sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

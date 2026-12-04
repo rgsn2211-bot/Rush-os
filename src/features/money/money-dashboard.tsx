@@ -526,7 +526,7 @@ function ExpenseListView({
           <div className="border-line-2 flex items-center justify-between border-b px-5 py-3.5">
             <div className="flex items-center gap-3">
               <span className="text-ink-2 font-mono text-[13px]">
-                {e.spentOn}
+                {e.recognisedOn}
               </span>
               {e.note && (
                 <span className="text-ink text-sm font-semibold">{e.note}</span>

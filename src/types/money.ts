@@ -29,7 +29,16 @@ export interface ExpenseLine {
 
 export interface Expense {
   id: string;
-  spentOn: string;
+  /** Which P&L period this cost belongs to. The Profit Report keys on this. */
+  recognisedOn: string;
+  /** When the bill falls due, for ageing. Null when paid on the spot. */
+  dueOn: string | null;
+  /**
+   * When the money actually left an account. Null means unpaid, so no cash
+   * movement exists. Never set to the recognition period to make the two agree:
+   * paying arrears in November means the cash left in November.
+   */
+  paidOn: string | null;
   method: string;
   account: CashAccount;
   note: string | null;

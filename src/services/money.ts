@@ -106,8 +106,14 @@ export async function recordExpense(
   const totalFils = lines.reduce((sum, l) => sum + l.amountFils, 0);
   const account = expenseMethodToAccount(input.method);
 
+  // Omitted, the expense is unpaid: the cost is recognised but no money has
+  // moved yet, so there is no cash movement to post.
+  const paidOn = input.paidOn ?? null;
+
   const expense = await insertExpense(db, {
-    spentOn: input.spentOn,
+    recognisedOn: input.recognisedOn,
+    dueOn: input.dueOn,
+    paidOn,
     method: input.method,
     account,
     note: input.note,
@@ -116,13 +122,14 @@ export async function recordExpense(
     lines,
   });
 
-  if (totalFils > 0) {
+  if (totalFils > 0 && paidOn !== null) {
     await insertCashMovement(db, {
       direction: "out",
       reason: expenseMovementReason(input.method),
       amountFils: totalFils,
       method: input.method,
-      occurredOn: input.spentOn,
+      // The date the money moved, not the period it belongs to.
+      occurredOn: paidOn,
       affectsPl: true,
       account,
       sourceType: "expense",
@@ -167,7 +174,9 @@ export async function updateExpense(
   const account = expenseMethodToAccount(input.method);
 
   await updateExpenseWithMovement(db, id, {
-    spentOn: input.spentOn,
+    recognisedOn: input.recognisedOn,
+    dueOn: input.dueOn,
+    paidOn: input.paidOn ?? null,
     method: input.method,
     account,
     note: input.note,
@@ -572,7 +581,15 @@ export async function markRecurringPaid(
       k === 0 ? cost.nextDueDate : advanceDueDate(cost.nextDueDate, cost.frequency, k);
 
     const expense = await insertExpense(db, {
-      spentOn: periodDate,
+      // Three distinct facts, no longer collapsed into one date. Period k is
+      // recognised in its own month and was due on its own date; the cash left
+      // today, whenever that is. These used to disagree by construction —
+      // 865,000 fils of bank outflow on 2026-11-09 covered periods from
+      // 2026-08-16 to 2026-11-01 — because the P&L read the period while the
+      // cash log read "today". Both are now recorded, so neither has to lie.
+      recognisedOn: periodDate,
+      dueOn: periodDate,
+      paidOn: paidToday,
       method,
       account,
       note:
@@ -593,7 +610,7 @@ export async function markRecurringPaid(
     if (cost.amountFils > 0) {
       await insertCashMovement(db, {
         direction: "out",
-        reason: `Expense — ${method}`,
+        reason: expenseMovementReason(method),
         amountFils: cost.amountFils,
         method,
         occurredOn: paidToday,

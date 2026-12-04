@@ -17,7 +17,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 |---|---|---|
 | 1 | Pagination (historical COGS) | **Complete** |
 | 2 | Payment-method safety (B2-2, B2-3) | **Complete** |
-| 3 | Expense correctness (B2-1 done; B2-4, B2-5 next) | **In progress** |
+| 3 | Expense correctness (B2-1, B2-5 done; B2-4 next) | **In progress** |
 | 4 | Cash counting (B2-6) | Not started |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | Not started |
@@ -33,7 +33,8 @@ which is why migrations were first reported as blocked. Docker is only needed fo
 the **full** stack: a plain Postgres server takes real DDL, constraints,
 triggers, RLS policies and transactions, and one is installed.
 
-`scripts/dev-db.sh` (`start` / `reset` / `psql` / `rls` / `test` / `stop` / `url`)
+`scripts/dev-db.sh` (`start` / `reset` / `psql` / `rls` / `test` / `upto` /
+`backfill` / `stop` / `url`)
 plus `supabase/dev-shim.sql` stand one up and replay every migration.
 SQL-level tests live in `supabase/tests/`.
 
@@ -439,27 +440,100 @@ tested locally, NOT applied to production**:
 
 ---
 
+### B2-5 — recognition, due and payment dates · COMPLETE
+
+**Problem.** `spent_on` was doing three jobs and getting two of them wrong. The
+P&L keys on it, so it is really the recognition date — but `markRecurringPaid`
+dated the cash movement "today" while dating the expense to its period, so the
+two disagreed by construction: **865,000 fils of bank outflow on 2026-11-09
+covering periods from 2026-08-16 to 2026-11-01**, and 830,000 fils on 2026-12-04
+covering 2026-11-02 to 2026-12-02. Nothing recorded when a bill *fell due* at
+all, so payables could not be aged.
+
+**Migration** — `supabase/migrations/20260728_expense_three_dates.sql`, tested
+locally, **not applied to production**:
+
+- `spent_on` **renamed** to `recognised_on`; `due_on` and `paid_on` added.
+- `paid_on` backfilled **from each expense's own cash movement**, not from its
+  recognition date — for the arrears above those differ by up to twelve weeks,
+  and the movement is the record of when money really moved. Where no movement
+  exists (a zero-value expense) the recognition date stands in.
+- `due_on` left NULL everywhere. It was never recorded, and inventing one would
+  be fabrication.
+- `update_expense_with_movement` re-created with the three dates. The old
+  single-date signature is **dropped explicitly**, because `CREATE OR REPLACE`
+  cannot change an argument list and leaving it would keep a second overload
+  alive that still writes the old shape.
+- A NULL `paid_on` posts **no** cash movement: the cost is recognised, no money
+  has moved. Recording the payment later posts it on that date.
+
+**Application** — `src/types/money.ts`, `src/lib/validators/money.ts`,
+`src/repositories/expenses.ts`, `src/services/money.ts` (`recordExpense`,
+`updateExpense`, and `markRecurringPaid`, which now records period /
+due / paid separately), `src/features/money/expense-form.tsx`,
+`src/features/money/money-dashboard.tsx`.
+
+### Technical decisions
+
+1. **Renamed rather than added alongside.** Two columns both meaning "when" is
+   the exact failure this remediation is about: one drifts, silently, and nobody
+   finds out for months. The rename makes divergence impossible and the compiler
+   found all seven call sites — which it did, immediately.
+2. **The form still shows one date.** "Due or paid on another date?" reveals the
+   other two, and a "Not paid yet" checkbox withdraws the cash effect. A receipt
+   paid on the spot — nearly every expense here — is unchanged, per requirement 5.
+3. **An omitted `paid_on` means unpaid, never "today".** Guessing a payment date
+   would invent a cash movement that never happened.
+4. **No overdraw warning on an unpaid expense**, and no projected balance: it
+   debits nothing.
+5. **The backfill is the part worth proving**, because it is the only part that
+   touches live rows. `scripts/dev-db.sh upto <version>` replays migrations up to
+   a point so the next one meets data that already exists — the situation every
+   production migration actually faces. `scripts/dev-db.sh backfill` then seeds
+   production-shaped rows, applies the migration and asserts.
+
+### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings)
+  · **240 tests pass** in 33 files (+3 new).
+- `scripts/dev-db.sh test` — ten SQL cases, including arrears stored as three
+  separate dates, an unpaid expense moving no money, and paying it later posting
+  on that date.
+- `scripts/dev-db.sh backfill` — six cases on production-shaped rows: a
+  same-day receipt, **arrears keeping Aug 16 as the period and taking Nov 9 from
+  the movement**, a zero-value expense falling back to its recognition date,
+  `due_on` left empty, the cash ledger byte-for-byte unchanged, and `spent_on`
+  gone so nothing can still read it.
+- **Proved able to fail:** replacing the backfill with the naive
+  `paid_on = recognised_on` fails with
+  *"paid_on came from the period (2026-08-16) instead of the movement
+  (2026-11-09)"*.
+
+### Outstanding gaps
+
+- **Two migrations now await production approval**: `20260727_expense_edit.sql`
+  and `20260728_expense_three_dates.sql`. Until applied, the PATCH route and the
+  three-date form cannot work against production, and `npm run db:types` would
+  emit stale types.
+- `due_on` is captured but nothing ages it yet. Real A/P is B5-2 (Phase 9).
+- Historical expenses keep `due_on` NULL, so ageing only works going forward.
+
+---
+
 ## Next step
 
-Continue **Phase 3** with the two remaining items. Both need migrations, which
-can now be exercised locally (`scripts/dev-db.sh test`) but still must not be
-applied to production without approval.
+**B2-4 — duplicate protection by reference, not by value** — the last item in
+Phase 3.
 
-- **B2-4 — duplicate protection by reference, not by value.** Add an optional
-  `reference` / `external_id` to `settlement_payments`, and a client-generated
-  idempotency key on the submit paths (expenses, purchase payments, cash-outs,
-  settlement payouts), unique-indexed server-side. **Do not match on amount +
-  date + channel**: the owner verified both 24.565 BHD card payouts of 2026-11-24
-  as genuine, so value matching would reject real money. `transferToBank`'s
-  per-transfer id already follows this rule and has a test.
-- **B2-5 — separate recognition, due and payment dates.** `recognised_on`,
-  `due_on`, `paid_on` on expenses; the P&L keys on `recognised_on`, the cash
-  movement on `paid_on`, ageing on `due_on`. **Do not backdate a cash payment
-  into the expense period** — paying arrears on 2026-11-09 means the cash left on
-  2026-11-09. `markRecurringPaid` and two form defaults already use
-  `todayInBahrain()`; the remaining UTC-date form defaults still need it.
-  `update_expense_with_movement` will need its date arguments widened, and its
-  SQL test extended.
+- Add an optional `reference` / `external_id` to `settlement_payments`, and a
+  client-generated idempotency key on the submit paths (expenses, purchase
+  payments, cash-outs, settlement payouts), unique-indexed server-side.
+- **Do not match on amount + date + channel.** The owner verified both 24.565 BHD
+  card payouts of 2026-11-24 as genuine, so value matching would reject real
+  money. `transferToBank`'s per-transfer id already follows this rule and has a
+  test proving two identical transfers stay distinct.
+- Needs a migration; test it with `scripts/dev-db.sh test`, and if it backfills
+  anything, with a `supabase/tests/backfill/` case too.
 
 Then Phase 4 (B2-6 cash counting), Phase 6, 7, 8, 9, 10 in roadmap order.
 **Phase 5 (Part A historical corrections) stays skipped** pending separate
