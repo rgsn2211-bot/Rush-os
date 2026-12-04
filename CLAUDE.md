@@ -56,7 +56,10 @@ Supabase + Vercel.
 
 - Develop on the assigned feature branch. Commit clearly. Push when a phase is done.
 - Before committing: `npm run typecheck && npm run lint && npm run test`.
-- Generate DB types after migrations: `npm run db:types`.
+- Generate DB types after migrations: `npm run db:types`. It reads the isolated
+  dev cluster (`scripts/dev-db.sh`), so types track this branch's migrations
+  rather than whatever production has applied. `npm run db:types:linked` reads
+  production and needs Docker.
 - **Migration filenames**: use consistent format. Never mix short (`20260625_`)
   and long (`20260625100000_`) version prefixes for the same date — the Supabase
   CLI can't match them. One migration per version number; no duplicates.

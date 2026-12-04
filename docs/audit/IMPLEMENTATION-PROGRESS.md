@@ -630,31 +630,151 @@ Nothing anywhere compares amounts, dates, channels or platforms.
 
 ---
 
+## Follow-ups after Phase 3 — now that an isolated database exists
+
+Three things the owner asked for once `scripts/dev-db.sh` existed. All three are
+complete.
+
+### 1. Real atomicity for the register→bank transfer (B0 / B2-3)
+
+**Why it was weaker before.** Phase 2 had no isolated database to test a
+migration against, so a deposit stayed two PostgREST inserts with a shared
+transfer id and a compensating delete. That delete only tidied up after an error
+the process actually saw: a crash between the two statements still left money out
+of the till and never in the bank.
+
+**Now.** `supabase/migrations/20260730_atomic_cash_transfer.sql` adds
+`transfer_register_to_bank(...)`, SECURITY INVOKER so the owner-only RLS policy
+still decides who may post one. `transferToBank` is one `db.rpc` call and returns
+the transfer id; `transferRegisterToBank` is the new repository function.
+
+- The function **does not refuse an overdraw**. The form warns with both figures
+  and the owner decides — a till can genuinely be short, and a ledger that
+  refuses the entry just stops the books matching the cash.
+- `supabase/tests/cash_transfer.sql`, 8 cases. The one that matters: a trigger
+  raises on the bank leg, and **neither** leg survives. Beside it, the same
+  failure driven through two separate statements — the old path — is shown
+  leaving an orphan leg, so the atomicity cannot be mistaken for something
+  Postgres does anyway.
+- The five TypeScript tests that drove the two-insert path were rewritten to
+  assert what the service **decides** (one rpc call, amount in fils, the date,
+  the actor), since re-implementing a transaction in the stub would test a copy
+  of logic production never runs. `makeFakeDb` gained `returnRpc` so a returned
+  id can be followed through the service — still a recorder, not an
+  implementation.
+- A test now asserts the transfer posts **nothing** through the table API, so a
+  leg cannot quietly go back on the path where it can commit alone.
+
+### 2. The expense audit trail — verified, and two holes closed
+
+Asked: that editing an expense preserves a **complete, immutable and
+recoverable** record of previous amounts, dates, payment methods and ledger
+movements. Checking each word found the first true and the other two not.
+
+| Claim | Before | Now |
+|---|---|---|
+| Complete | **True.** `to_jsonb(e)` + all lines + all movements | unchanged, and now asserted against the catalogue |
+| Immutable | **False.** `FOR ALL USING (is_owner)` let the owner rewrite or delete audit rows | append-only: policies for SELECT/INSERT only, `REVOKE UPDATE, DELETE`, and a trigger that refuses both |
+| Recoverable | **False after a delete.** `ON DELETE CASCADE` destroyed an expense's whole history with it, and `removeExpense` recorded nothing | the FK is gone, so the trail outlives the expense, and a delete writes a final snapshot |
+
+`supabase/migrations/20260731_expense_audit_integrity.sql` also replaces
+`removeExpense`'s two PostgREST deletes with `delete_expense_with_audit(...)`:
+one transaction, snapshot written first. The old pair could leave the movement
+deleted and the expense in place — claiming money had moved from an account
+nothing had debited.
+
+- Two independent locks on immutability, because they fail differently. The
+  policies cover anyone arriving as a logged-in user; the trigger covers the
+  service role (which bypasses RLS), a migration, and the Supabase SQL editor.
+  Without the trigger, "immutable" would mean "immutable unless you hold the
+  easy key".
+- `kind` ('edit' | 'delete') with a CHECK tying it to the shape of `after_json`,
+  so "no snapshot taken" stays distinguishable from "the expense ended".
+
+**Verification** — `supabase/tests/expense_audit.sql`, 5 cases:
+
+- **Complete** is asserted from `information_schema`, not from a list: every
+  column of `expenses` and of `cash_movements` must appear in the snapshot, so a
+  column added later is covered without the test being touched and the trail
+  cannot quietly stop being complete.
+- **Immutable** is attempted as the database superuser, which bypasses RLS. It
+  fails, as it must.
+- **Recoverable** is proved by rebuilding the expense, its lines and its movement
+  from the earliest snapshot alone and comparing field by field against it —
+  not by asserting that some JSON was stored.
+- **Proved able to fail:** dropping the trigger makes case 2 report *"an audit row
+  was rewritten"*. Restoring the cascading FK makes case 3 fail too — and
+  revealingly, it fails because the cascade's own DELETE is refused by the
+  trigger, so the two locks reinforce each other: re-adding the FK breaks the
+  delete rather than silently wiping history.
+
+### 3. Database types from the isolated cluster, not production
+
+`npm run db:types` was `supabase gen types --linked`, which reads **production**.
+Production has only the migrations already approved, so it would have emitted
+types missing every column this branch adds — and the compiler would then have
+reported the new code as the thing that was wrong. It also needs Docker, which
+is absent.
+
+- `npm run db:types` is now `scripts/dev-db.sh types`: replay every migration on
+  the isolated cluster, read the catalogue, write `src/types/database.ts`.
+  The production path is kept as `npm run db:types:linked`, for once the
+  migrations are applied.
+- `supabase/gen-types.sql` describes the schema as one JSON document;
+  `scripts/gen-types.mjs` renders it in the shape the Supabase CLI emits
+  (`Row` / `Insert` / `Update` per table, `Views`, `Enums`, `Functions`, plus
+  `Tables<"…">` helpers). Written by hand because `supabase gen types` runs
+  pg_meta in a container.
+- An `Insert` field is optional only where the database can fill it in (a default
+  or an accepted null), so a forgotten NOT NULL column is a compile error. Note
+  `expenses.method` is now **required** — the migration dropped its 'Cash'
+  default, which is what mis-routed the September bill.
+- Extension functions (pgcrypto's `pgp_*`, `gen_random_*`) are filtered out; they
+  are not this app's API. An unmapped SQL type prints a warning rather than
+  passing quietly as `unknown`.
+- Current output: **29 tables, 4 views, 3 enums, 5 functions**. Committed, so the
+  schema this branch expects is reviewable without running anything.
+
+### Still outstanding before production
+
+**Full Supabase integration testing.** The isolated cluster gives real DDL,
+constraints, triggers, RLS and transactions, but it is not Supabase: no
+PostgREST (so the 1,000-row cap is not reproduced and the `db.rpc` wire format is
+not exercised), no Auth/JWT (RLS is driven by setting `request.jwt.claim.sub`),
+no Storage/Realtime/Edge Functions, and Postgres 16 against production's 17.6.
+Before deployment the five migrations in this branch and every multi-step money
+operation need a run against a real Supabase stack — `supabase start` where
+Docker exists, or a staging project. This is a requirement, not a nicety: an
+atomicity proof against a bare server does not prove the same function behaves
+through PostgREST under Supabase's roles.
+
+---
+
 ---
 
 ## Next step
 
 **Phase 4 — B2-6 optional physical cash counting**, plus B0 atomicity for EOD
-approval. Now unblocked: migrations can be tested on the isolated cluster.
-
-Before it, two follow-ups the owner asked for, in this order:
-
-1. **Real atomicity for the register→bank transfer.** Phase 2 shipped a shared
-   transfer id plus a compensating delete because no isolated database existed
-   then. One now does, so replace it with a Postgres function and prove a
-   mid-operation failure leaves neither leg.
-2. **Audit-trail verification for expense editing** — that `expense_edits` keeps
-   previous amounts, all three dates, the payment method and the ledger movement,
-   immutably (no UPDATE/DELETE grant) and recoverably.
-3. **`npm run db:types` from the isolated cluster**, not from production, so
-   generated types track the migrations in this branch.
-
-**Full Supabase integration testing stays an outstanding requirement before any
-production deployment** — the local cluster has no PostgREST, no Auth/JWT, and is
-Postgres 16 against production's 17.6.
+approval (cash-in + settlement accrual creation must not half-apply).
 
 Then Phases 6, 7, 8, 9, 10 in roadmap order. **Phase 5 (Part A historical
 corrections) stays skipped** pending separate approval.
+
+### Migrations awaiting the owner's approval
+
+Five, all tested on the isolated cluster, **none applied to production**:
+
+| Migration | What it adds |
+|---|---|
+| `20260727_expense_edit.sql` | `expense_edits`, the atomic edit function, drops the `method` default |
+| `20260728_expense_three_dates.sql` | `recognised_on` / `due_on` / `paid_on` + backfill |
+| `20260729_idempotency_and_references.sql` | idempotency keys and payment references |
+| `20260730_atomic_cash_transfer.sql` | `transfer_register_to_bank` |
+| `20260731_expense_audit_integrity.sql` | append-only audit trail, audited delete |
+
+Until they are applied, the features that depend on them cannot work against
+production: the PATCH route, the three-date expense form, the idempotency
+columns, atomic transfers and the audited delete.
 
 Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
 before touching routes or components — this Next.js version differs from

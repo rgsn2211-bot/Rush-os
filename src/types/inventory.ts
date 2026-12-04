@@ -2,8 +2,8 @@
  * Domain types for Rush OS entities.
  *
  * These are the shapes the app code works with. They mirror the database schema
- * in supabase/migrations. Once the local database is running, the fully generated
- * types live in src/types/database.ts (via `npm run db:types`); these hand-written
+ * in supabase/migrations. The fully generated types live in src/types/database.ts
+ * (via `npm run db:types`, read from the isolated dev cluster); these hand-written
  * domain types stay readable and stable for services and components to use.
  */
 

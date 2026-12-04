@@ -1,10 +1,6 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import {
-  makeFakeDb,
-  type FakeDb,
-  type Row,
-} from "@/test-stubs/fake-supabase";
+import { makeFakeDb, type FakeDb } from "@/test-stubs/fake-supabase";
 import {
   removeCashMovement,
   transferToBank,
@@ -101,118 +97,100 @@ describe("removeCashMovement — source-linked movements are protected", () => {
   });
 });
 
-describe("transferToBank — the two legs are one thing", () => {
-  it("moves money between the accounts without changing the total", async () => {
-    const f = makeFakeDb({ cash_movements: [movement({ amount_fils: 50000 })] });
-
-    await transferToBank(
-      db(f),
-      { amountBhd: 20, occurredOn: "2026-07-05" },
-      OWNER,
-    );
-
-    expect(await getRegisterBalance(db(f))).toBe(30000);
-    expect(await getBankBalance(db(f))).toBe(20000);
-    // Total money on hand is unchanged — a deposit is not income.
-    expect(
-      (await getRegisterBalance(db(f))) + (await getBankBalance(db(f))),
-    ).toBe(50000);
-  });
-
-  it("tags both legs with one shared transfer id", async () => {
+describe("transferToBank — one transaction, not two inserts", () => {
+  /**
+   * The two legs now post inside a plpgsql function, so what the DATABASE does
+   * is asserted in `supabase/tests/cash_transfer.sql` (both legs or neither, one
+   * shared id, exactly two legs, RLS still applied). Re-implementing that here
+   * would test a TypeScript copy of logic production never runs.
+   *
+   * What is left to assert here is what the SERVICE decided: that it asks for
+   * one atomic transfer, with the amount converted to fils, and hands back the
+   * transfer id.
+   */
+  it("asks the database for one atomic transfer, in fils", async () => {
     const f = makeFakeDb({ cash_movements: [] });
+    f.returnRpc("transfer_register_to_bank", "transfer-1");
 
-    await transferToBank(
+    const id = await transferToBank(
       db(f),
-      { amountBhd: 20, occurredOn: "2026-07-05" },
+      { amountBhd: 20, occurredOn: "2026-07-05", note: "evening deposit" },
       OWNER,
     );
 
-    const legs = await listCashMovements(db(f));
-    expect(legs).toHaveLength(2);
-    for (const leg of legs) {
-      expect(leg.sourceType).toBe(TRANSFER_SOURCE_TYPE);
-      expect(leg.affectsPl).toBe(false); // a deposit is not a P&L event
-    }
-    // One id, so neither leg can be orphaned without the other being findable.
-    expect(new Set(legs.map((l) => l.sourceId)).size).toBe(1);
-    expect(legs[0].sourceId).toBeTruthy();
-  });
-
-  it("gives each transfer its own id, so two deposits never merge", async () => {
-    const f = makeFakeDb({ cash_movements: [] });
-
-    await transferToBank(
-      db(f),
-      { amountBhd: 20, occurredOn: "2026-07-05" },
-      OWNER,
-    );
-    await transferToBank(
-      db(f),
-      { amountBhd: 20, occurredOn: "2026-07-05" },
-      OWNER,
-    );
-
-    const ids = new Set(
-      (await listCashMovements(db(f))).map((l) => l.sourceId),
-    );
-    // Two genuine deposits of identical value and date are two transfers, not
-    // one duplicate — the same lesson the 24.565 BHD payout pair taught.
-    expect(ids.size).toBe(2);
-  });
-
-  it("leaves no half transfer when the second leg fails", async () => {
-    const f = makeFakeDb({ cash_movements: [movement({ amount_fils: 50000 })] });
-
-    // Fail the bank leg only. A half transfer destroys money on paper: cash out
-    // of the register that never arrives anywhere.
-    const realFrom = f.from.bind(f);
-    let inserts = 0;
-    vi.spyOn(f, "from").mockImplementation((table: string) => {
-      const q = realFrom(table);
-      if (table !== "cash_movements") return q;
-      const realInsert = q.insert.bind(q);
-      q.insert = (rows: Row | Row[]) => {
-        inserts += 1;
-        if (inserts === 2) throw new Error("bank leg failed");
-        return realInsert(rows);
-      };
-      return q;
+    expect(id).toBe("transfer-1");
+    expect(f.rpcCalls).toHaveLength(1);
+    expect(f.rpcCalls[0]).toEqual({
+      fn: "transfer_register_to_bank",
+      args: {
+        p_amount_fils: 20000, // 20 BHD, never 20
+        p_occurred_on: "2026-07-05",
+        p_note: "evening deposit",
+        p_actor: OWNER,
+      },
     });
+  });
+
+  it("posts nothing through the table API, so no leg can go in alone", async () => {
+    const f = makeFakeDb({ cash_movements: [movement({ amount_fils: 50000 })] });
+
+    await transferToBank(
+      db(f),
+      { amountBhd: 20, occurredOn: "2026-07-05" },
+      OWNER,
+    );
+
+    // The old two-insert path is gone. If this ever fails, someone has put a
+    // leg back on the PostgREST path, where it can commit without its partner.
+    expect(await listCashMovements(db(f))).toHaveLength(1);
+  });
+
+  it("surfaces a refused transfer instead of reporting success", async () => {
+    const f = makeFakeDb({ cash_movements: [] });
+    f.failRpc("transfer_register_to_bank", "A transfer must be more than zero");
 
     await expect(
-      transferToBank(
-        db(f),
-        { amountBhd: 20, occurredOn: "2026-07-05" },
-        OWNER,
-      ),
-    ).rejects.toThrow("bank leg failed");
-
-    vi.restoreAllMocks();
-
-    // The register leg was compensated away, so the ledger is back where it was.
-    expect(await listCashMovements(db(f))).toHaveLength(1);
-    expect(await getRegisterBalance(db(f))).toBe(50000);
-    expect(await getBankBalance(db(f))).toBe(0);
+      transferToBank(db(f), { amountBhd: 0, occurredOn: "2026-07-05" }, OWNER),
+    ).rejects.toThrow(/more than zero/);
   });
 });
 
 describe("removeCashTransfer — the only way to undo a deposit", () => {
+  /** Two legs as the database function leaves them. */
+  const transferLegs = (transferId: string) => [
+    movement({
+      direction: "out",
+      account: "register",
+      amount_fils: 20000,
+      reason: "Deposit to bank",
+      source_type: TRANSFER_SOURCE_TYPE,
+      source_id: transferId,
+    }),
+    movement({
+      direction: "in",
+      account: "bank",
+      amount_fils: 20000,
+      reason: "Deposit from register",
+      source_type: TRANSFER_SOURCE_TYPE,
+      source_id: transferId,
+    }),
+  ];
+
   it("removes both legs together", async () => {
-    const f = makeFakeDb({ cash_movements: [movement({ amount_fils: 50000 })] });
-    await transferToBank(
-      db(f),
-      { amountBhd: 20, occurredOn: "2026-07-05" },
-      OWNER,
-    );
+    const transferId = crypto.randomUUID();
+    const f = makeFakeDb({
+      cash_movements: [
+        movement({ amount_fils: 50000 }),
+        ...transferLegs(transferId),
+      ],
+    });
 
-    const transferId = (await listCashMovements(db(f))).find(
-      (m) => m.sourceType === TRANSFER_SOURCE_TYPE,
-    )?.sourceId;
-    expect(transferId).toBeTruthy();
+    expect(await getRegisterBalance(db(f))).toBe(30000);
+    expect(await getBankBalance(db(f))).toBe(20000);
 
-    await removeCashTransfer(db(f), transferId as string);
+    await removeCashTransfer(db(f), transferId);
 
+    // Both gone, so the two accounts cannot be left disagreeing.
     expect(await listCashMovements(db(f))).toHaveLength(1);
     expect(await getRegisterBalance(db(f))).toBe(50000);
     expect(await getBankBalance(db(f))).toBe(0);

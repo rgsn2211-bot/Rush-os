@@ -32,11 +32,13 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const db = await createClient();
-  await requireOwner(db);
+  const authUser = await requireOwner(db);
   const { id } = await params;
 
   try {
-    await removeExpense(db, id);
+    // Recorded against whoever deleted it: the audit row is written inside the
+    // same transaction as the delete.
+    await removeExpense(db, id, authUser.id);
     return Response.json({ success: true });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Delete failed";

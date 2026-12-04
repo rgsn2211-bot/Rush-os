@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { makeFakeDb, type FakeDb } from "@/test-stubs/fake-supabase";
-import { updateExpense, expenseMovementReason } from "./money";
+import { updateExpense, removeExpense, expenseMovementReason } from "./money";
 
 const OWNER = "owner-1";
 const EXPENSE_ID = "e1111111-1111-1111-1111-111111111111";
@@ -19,7 +19,9 @@ function seed() {
     expenses: [
       {
         id: EXPENSE_ID,
-        spent_on: "2026-09-26",
+        recognised_on: "2026-09-26",
+        due_on: null,
+        paid_on: "2026-09-26",
         method: "Cash",
         account: "register",
         note: null,
@@ -34,6 +36,23 @@ function seed() {
         category: "Utilities",
         amount_fils: 99500,
         description: "Electricity",
+      },
+    ],
+    // The movement the expense posted, so a test can show it is NOT deleted
+    // through the table API.
+    cash_movements: [
+      {
+        id: "m-1",
+        direction: "out",
+        reason: "Expense — Cash",
+        amount_fils: 99500,
+        method: "Cash",
+        occurred_on: "2026-09-26",
+        affects_pl: true,
+        account: "register",
+        source_type: "expense",
+        source_id: EXPENSE_ID,
+        created_by: OWNER,
       },
     ],
   });
@@ -281,5 +300,41 @@ describe("updateExpense", () => {
     );
 
     expect(f.rpcCalls).toHaveLength(1);
+  });
+});
+
+describe("removeExpense — deleting one leaves a record", () => {
+  it("asks for the audited delete, naming who did it", async () => {
+    const f = seed();
+
+    await removeExpense(db(f), EXPENSE_ID, OWNER);
+
+    // One call, so the movement cannot be deleted while the expense survives.
+    expect(f.rpcCalls).toEqual([
+      {
+        fn: "delete_expense_with_audit",
+        args: { p_expense_id: EXPENSE_ID, p_actor: OWNER },
+      },
+    ]);
+  });
+
+  it("does not delete through the table API", async () => {
+    // The old path deleted the movements and then the expense as two separate
+    // requests, recorded nothing, and cascaded the expense's history away.
+    const f = seed();
+
+    await removeExpense(db(f), EXPENSE_ID, OWNER);
+
+    expect(f.tables.expenses).toHaveLength(1);
+    expect(f.tables.cash_movements).toHaveLength(1);
+  });
+
+  it("surfaces a refusal rather than reporting a delete that did not happen", async () => {
+    const f = seed();
+    f.failRpc("delete_expense_with_audit", "Expense not found");
+
+    await expect(removeExpense(db(f), EXPENSE_ID, OWNER)).rejects.toThrow(
+      /not found/i,
+    );
   });
 });

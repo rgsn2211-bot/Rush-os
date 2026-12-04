@@ -172,11 +172,23 @@ export async function listExpenses(
   }));
 }
 
-export async function deleteExpense(
+/**
+ * Delete an expense, its lines and its cash movement in one transaction, after
+ * recording a final snapshot in `expense_edits`.
+ *
+ * Was two PostgREST deletes with no record kept: the movement could go while
+ * the expense stayed, and the expense's whole edit history was cascaded away
+ * with it.
+ */
+export async function deleteExpenseWithAudit(
   db: SupabaseClient,
   id: string,
+  actor: string,
 ): Promise<void> {
-  const { error } = await db.from("expenses").delete().eq("id", id);
+  const { error } = await db.rpc("delete_expense_with_audit", {
+    p_expense_id: id,
+    p_actor: actor,
+  });
   if (error) throw error;
 }
 

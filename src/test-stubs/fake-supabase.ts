@@ -278,6 +278,12 @@ export interface FakeDb {
   rpc(fn: string, args?: Row): Promise<{ data: unknown; error: unknown }>;
   /** Make the next call to `fn` fail, to check the service surfaces it. */
   failRpc(fn: string, message: string): void;
+  /**
+   * What `fn` returns. Still not an implementation: the function's effect on
+   * rows is asserted in SQL. This only lets a test follow a returned id through
+   * the service that asked for it.
+   */
+  returnRpc(fn: string, data: unknown): void;
 }
 
 export function makeFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
@@ -286,6 +292,7 @@ export function makeFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
     tables[k] = v.map((r) => ({ ...r }));
   const rpcCalls: RpcCall[] = [];
   const rpcFailures = new Map<string, string>();
+  const rpcReturns = new Map<string, unknown>();
   return {
     tables,
     rpcCalls,
@@ -299,10 +306,13 @@ export function makeFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
         rpcFailures.delete(fn);
         return { data: null, error: { message: failure } };
       }
-      return { data: null, error: null };
+      return { data: rpcReturns.get(fn) ?? null, error: null };
     },
     failRpc(fn: string, message: string) {
       rpcFailures.set(fn, message);
+    },
+    returnRpc(fn: string, data: unknown) {
+      rpcReturns.set(fn, data);
     },
   };
 }

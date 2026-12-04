@@ -31,6 +31,8 @@
 #   scripts/dev-db.sh psql      # open a shell on the dev database
 #   scripts/dev-db.sh rls       # demonstrate that worker/owner RLS is enforced
 #   scripts/dev-db.sh test      # run supabase/tests/*.sql (atomicity, RLS)
+#   scripts/dev-db.sh types     # write src/types/database.ts from THIS schema,
+#                               # not from the linked production project
 #   scripts/dev-db.sh upto V    # replay only migrations sorting before V
 #   scripts/dev-db.sh backfill  # prove a migration's data backfill on
 #                               # production-shaped rows created beforehand
@@ -145,6 +147,19 @@ cmd_test() {
   [ $failed -eq 0 ] || { echo "SQL tests FAILED" >&2; exit 1; }
 }
 
+# Generate src/types/database.ts from this cluster.
+#
+# `supabase gen types --linked` reads PRODUCTION, which only has the migrations
+# already approved — so it would emit types missing every table and column this
+# branch adds, and the compiler would then report the new code as wrong. It also
+# needs Docker, which is absent here. Migrations are replayed first, so the types
+# always describe the branch rather than whatever the cluster was left holding.
+cmd_types() {
+  cmd_reset >/dev/null
+  psql_db -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/gen-types.sql" \
+    | node "$REPO/scripts/gen-types.mjs"
+}
+
 # Replay only the migrations that sort strictly before $1, so the next one can
 # be tested against data that already exists — which is the situation every
 # production migration actually faces.
@@ -188,6 +203,7 @@ case "${1:-}" in
   psql) cmd_start >/dev/null; psql_db ;;
   rls) cmd_rls ;;
   test) cmd_test ;;
+  types) cmd_types ;;
   upto) shift; cmd_upto "$@" ;;
   backfill) cmd_backfill ;;
   url) cmd_url ;;

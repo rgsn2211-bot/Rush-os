@@ -33,7 +33,7 @@ import { todayInBahrain } from "@/lib/dates";
 import {
   insertExpense,
   listExpenses,
-  deleteExpense,
+  deleteExpenseWithAudit,
   sumExpensesBetween,
   updateExpenseWithMovement,
   getExpense,
@@ -48,6 +48,7 @@ import {
   getBankBalance,
   findCashMovementsBySource,
   deleteCashMovementsBySource,
+  transferRegisterToBank,
 } from "@/repositories/cash-movements";
 import {
   listPurchases,
@@ -203,12 +204,21 @@ export async function getAllExpenses(
   return listExpenses(db);
 }
 
+/**
+ * Delete an expense. One transaction, and the trail survives it.
+ *
+ * Previously this deleted the cash movement and then the expense as two
+ * separate calls, so a failure between them left an expense that claimed money
+ * had moved from an account nothing had debited. It also recorded nothing, and
+ * the expense's edit history cascaded away with the row — so a deleted expense
+ * left no way to say what it had been.
+ */
 export async function removeExpense(
   db: SupabaseClient,
   id: string,
+  actor: string,
 ): Promise<void> {
-  await deleteCashMovementsBySource(db, "expense", id);
-  return deleteExpense(db, id);
+  return deleteExpenseWithAudit(db, id, actor);
 }
 
 // ---------- Cash movements --------------------------------------------------
@@ -240,51 +250,23 @@ export async function transferToBank(
   db: SupabaseClient,
   input: CashTransferInput,
   createdBy: string,
-): Promise<void> {
-  const amountFils = bhdToFils(input.amountBhd);
-
-  // Both legs share one transfer id, so the pair is linked: the Cash Log can
-  // refuse to delete either on its own, a stray leg is findable rather than
-  // invisible, and the whole transfer can be reversed as one thing. Previously
-  // the legs were untagged, so deleting one left the register and the bank
-  // permanently disagreeing with no record that they should match.
-  const transferId = crypto.randomUUID();
-
-  const leg = (
-    direction: "in" | "out",
-    account: "register" | "bank",
-    reason: string,
-    method: string,
-  ) =>
-    insertCashMovement(db, {
-      direction,
-      reason,
-      amountFils,
-      method,
-      occurredOn: input.occurredOn,
-      affectsPl: false,
-      account,
-      sourceType: TRANSFER_SOURCE_TYPE,
-      sourceId: transferId,
-      note: input.note,
-      createdBy,
-    });
-
-  const out = await leg("out", "register", "Deposit to bank", "Cash");
-
-  try {
-    await leg("in", "bank", "Deposit from register", "Bank transfer");
-  } catch (err) {
-    // Compensating action: a half-applied transfer would silently destroy money
-    // (out of the register, never into the bank), which is worse than no
-    // transfer at all. This is NOT a database transaction — a crash between the
-    // two statements still leaves a single leg — but that leg now carries the
-    // transfer id, so it can be found and repaired. Replacing this with a
-    // single atomic Postgres function is tracked as B0 and needs a migration
-    // exercised in an isolated environment first.
-    await deleteCashMovement(db, out.id).catch(() => {});
-    throw err;
-  }
+): Promise<string> {
+  // One database transaction, not two inserts. A deposit that half-applied put
+  // the money out of the till and never into the bank — destroyed, as far as
+  // every report is concerned, with the two accounts permanently disagreeing.
+  //
+  // This replaced a compensating delete, which only tidied up after an error it
+  // actually saw: a crash between the two statements still left a single leg.
+  // Both legs now commit together or not at all.
+  //
+  // They share one transfer id, so the Cash Log can refuse to delete either on
+  // its own and `removeCashTransfer` can reverse the pair as one thing.
+  return transferRegisterToBank(db, {
+    amountFils: bhdToFils(input.amountBhd),
+    occurredOn: input.occurredOn,
+    note: input.note,
+    actor: createdBy,
+  });
 }
 
 /** Marks both legs of a register-to-bank transfer as one operation. */

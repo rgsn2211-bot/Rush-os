@@ -42,6 +42,33 @@ export async function insertCashMovement(
   return toCashMovement(data);
 }
 
+/**
+ * Post both legs of a register-to-bank deposit in one database transaction.
+ *
+ * Goes through a plpgsql function, not two inserts, because two inserts can
+ * half-apply: money out of the till and never into the bank. Returns the shared
+ * transfer id both legs carry.
+ */
+export async function transferRegisterToBank(
+  db: SupabaseClient,
+  input: {
+    amountFils: number;
+    occurredOn: string;
+    note?: string | null;
+    actor: string;
+  },
+): Promise<string> {
+  const { data, error } = await db.rpc("transfer_register_to_bank", {
+    p_amount_fils: input.amountFils,
+    p_occurred_on: input.occurredOn,
+    p_note: input.note ?? null,
+    p_actor: input.actor,
+  });
+
+  if (error) throw error;
+  return data as string;
+}
+
 /** One movement by id, or null when it does not exist. */
 export async function getCashMovement(
   db: SupabaseClient,
