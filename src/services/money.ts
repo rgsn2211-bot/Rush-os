@@ -9,6 +9,7 @@ import type {
 import type { Purchase } from "@/types/inventory";
 import type {
   ExpenseCreateInput,
+  ExpenseUpdateInput,
   CashMovementCreateInput,
   CashTransferInput,
   SettlementCreateInput,
@@ -34,6 +35,8 @@ import {
   listExpenses,
   deleteExpense,
   sumExpensesBetween,
+  updateExpenseWithMovement,
+  getExpense,
 } from "@/repositories/expenses";
 import {
   insertCashMovement,
@@ -116,7 +119,7 @@ export async function recordExpense(
   if (totalFils > 0) {
     await insertCashMovement(db, {
       direction: "out",
-      reason: `Expense — ${input.method}`,
+      reason: expenseMovementReason(input.method),
       amountFils: totalFils,
       method: input.method,
       occurredOn: input.spentOn,
@@ -129,6 +132,54 @@ export async function recordExpense(
   }
 
   return expense;
+}
+
+/** The reason text a movement carries, so create and edit never diverge. */
+export function expenseMovementReason(method: string): string {
+  return `Expense — ${method}`;
+}
+
+/**
+ * Correct an expense in place, moving its money to the right account.
+ *
+ * Before this existed the only way to fix a wrong payment method was to delete
+ * the expense and record it again, which lost the record's identity and its
+ * history — 0 of the 40 expenses ever recorded had been modified. The
+ * 2026-09-26 electricity bill, saved as "Cash" and taken out of the till,
+ * could not be put right at all.
+ *
+ * The expense keeps its id. Changing the method from Cash to Bank transfer
+ * reverses the register debit and re-posts it against the bank, in one
+ * transaction, and the before/after state is kept in `expense_edits`.
+ */
+export async function updateExpense(
+  db: SupabaseClient,
+  id: string,
+  input: ExpenseUpdateInput,
+  actor: string,
+): Promise<ExpenseWithLines> {
+  const lines = input.lines.map((l) => ({
+    category: l.category,
+    amountFils: bhdToFils(l.amountBhd),
+    description: l.description,
+  }));
+  const totalFils = lines.reduce((sum, l) => sum + l.amountFils, 0);
+  const account = expenseMethodToAccount(input.method);
+
+  await updateExpenseWithMovement(db, id, {
+    spentOn: input.spentOn,
+    method: input.method,
+    account,
+    note: input.note,
+    totalFils,
+    movementReason: expenseMovementReason(input.method),
+    lines,
+    actor,
+  });
+
+  const updated = await getExpense(db, id);
+  if (!updated) throw new Error("Expense not found after the edit");
+  return updated;
 }
 
 export async function getAllExpenses(

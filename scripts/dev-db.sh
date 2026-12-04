@@ -30,6 +30,7 @@
 #   scripts/dev-db.sh reset     # drop, recreate, replay shim + all migrations
 #   scripts/dev-db.sh psql      # open a shell on the dev database
 #   scripts/dev-db.sh rls       # demonstrate that worker/owner RLS is enforced
+#   scripts/dev-db.sh test      # run supabase/tests/*.sql (atomicity, RLS)
 #   scripts/dev-db.sh stop      # stop the server
 #   scripts/dev-db.sh url       # print the connection string
 #
@@ -126,6 +127,21 @@ reset role;
 SQL
 }
 
+# The SQL-level tests: atomicity under a real transaction, and RLS under a real
+# role switch. Neither can be proved from application code.
+cmd_test() {
+  cmd_reset >/dev/null
+  local failed=0
+  for f in "$REPO"/supabase/tests/*.sql; do
+    [ -e "$f" ] || { echo "No SQL tests found."; return 0; }
+    echo "--- $(basename "$f")"
+    if ! psql_db -v ON_ERROR_STOP=1 -f "$f" 2>&1 | grep -Ev '^(DO|SET|RESET)$'; then
+      failed=1
+    fi
+  done
+  [ $failed -eq 0 ] || { echo "SQL tests FAILED" >&2; exit 1; }
+}
+
 cmd_url() { echo "postgresql://postgres@localhost:$PORT/$DB?host=$BASE"; }
 
 case "${1:-}" in
@@ -134,6 +150,7 @@ case "${1:-}" in
   reset) cmd_reset ;;
   psql) cmd_start >/dev/null; psql_db ;;
   rls) cmd_rls ;;
+  test) cmd_test ;;
   url) cmd_url ;;
   *) sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

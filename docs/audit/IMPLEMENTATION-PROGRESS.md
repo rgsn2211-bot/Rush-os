@@ -17,7 +17,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 |---|---|---|
 | 1 | Pagination (historical COGS) | **Complete** |
 | 2 | Payment-method safety (B2-2, B2-3) | **Complete** |
-| 3 | Expense correctness (B2-1, B2-4, B2-5) | Not started — **next** |
+| 3 | Expense correctness (B2-1 done; B2-4, B2-5 next) | **In progress** |
 | 4 | Cash counting (B2-6) | Not started |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | Not started |
@@ -25,6 +25,44 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 8 | Delivery platform accounting (B4) | Not started |
 | 9 | Liabilities & reporting (B5) | Not started |
 | 10 | Remainder (B6) | Not started |
+
+## Isolated environment — now available, with limits
+
+`supabase start` needs Docker and no daemon exists in the cloud dev container,
+which is why migrations were first reported as blocked. Docker is only needed for
+the **full** stack: a plain Postgres server takes real DDL, constraints,
+triggers, RLS policies and transactions, and one is installed.
+
+`scripts/dev-db.sh` (`start` / `reset` / `psql` / `rls` / `test` / `stop` / `url`)
+plus `supabase/dev-shim.sql` stand one up and replay every migration.
+SQL-level tests live in `supabase/tests/`.
+
+**What it proves**, which nothing could before: migrations apply in order from
+scratch; a Postgres function's writes are all-or-nothing under an injected
+mid-operation failure; and RLS really stops a worker reading `cash_movements`
+while the owner reads it.
+
+**What it does not prove**, and must not be mistaken for the real thing:
+
+- **No PostgREST**, so the 1,000-row API cap behind the Profit Report truncation
+  is **not** reproduced. Pagination stays covered by unit tests.
+- **No Auth and no JWT.** RLS is driven by setting `request.jwt.claim.sub` by
+  hand, so it tests the policies' logic, not token handling.
+- **Postgres 16 locally against production's 17.6.** Check before relying on
+  version-specific behaviour.
+- No Storage, Realtime or Edge Functions.
+
+Prefer `supabase start` wherever Docker exists.
+
+### A defect this found immediately
+
+The migration history **could not be replayed from scratch**.
+`20260621110000_inventory_unit_and_costing` makes `inventory_items.stock_unit`
+NOT NULL; the later `20260625_seed_and_complimentary` inserted ten items without
+it. Production never noticed, because the seed ran before the constraint existed
+— but it meant nobody could build a fresh environment from this repo at all. The
+seed now supplies `stock_unit` from `base_unit`, exactly as the earlier
+migration's own backfill does, so production is unaffected. Fixed in `96ca3fd`.
 
 ## Standing constraints
 
@@ -311,39 +349,121 @@ needs one.
 
 ---
 
+## Phase 3 — Expense correctness · IN PROGRESS
+
+### B2-1 — expense editing · COMPLETE (commit below)
+
+**Problem.** No edit path existed: only `removeExpense` and
+`DELETE /api/money/expenses/[id]`. Correcting a wrong payment method meant
+deleting the expense and recording it again, losing its identity and history —
+**0 of the 40 expenses ever recorded had been modified**, and the 2026-09-26
+electricity bill could not be put right at all.
+
+**Migration** — `supabase/migrations/20260727_expense_edit.sql`, **written and
+tested locally, NOT applied to production**:
+
+- `expense_edits` — audit table, owner-only RLS, full before/after JSONB
+  snapshots of the expense, its lines and its movements.
+- `expenses.method` loses its database-level `'Cash'` **default**. The form's
+  default is what mis-routed September's bill; the same trap sat one layer down,
+  where any future insert that omitted the column would repeat it silently. Every
+  caller supplies it, so this breaks nothing and turns a silent wrong answer into
+  a loud one.
+- `update_expense_with_movement(...)` — one `SECURITY INVOKER` plpgsql function
+  doing all four writes: the expense row, its lines, the old cash movement, the
+  new one.
+
+**Application** — `src/repositories/expenses.ts`
+(`updateExpenseWithMovement` via `db.rpc`, plus `getExpense`),
+`src/services/money.ts` (`updateExpense`, `expenseMovementReason` now shared with
+`recordExpense` so create and edit cannot drift),
+`src/lib/validators/money.ts` (`expenseUpdateSchema`),
+`src/app/api/money/expenses/[id]/route.ts` (`PATCH`),
+`src/features/money/expense-form.tsx` (edit mode),
+`src/features/money/money-dashboard.tsx` (edit button; delete failures surfaced).
+
+### Technical decisions
+
+1. **B0 atomicity delivered properly here, not deferred.** The operation is a
+   Postgres function called through one `db.rpc`, so the four writes cannot
+   half-apply. **Measured, not assumed:** the identical mid-operation failure run
+   as separate statements — which is what chained PostgREST calls do — leaves a
+   50.000 BHD expense with **zero lines** and its money moved to the wrong
+   account. Inside the function the same failure changes nothing.
+2. **Deviation from the plan, stated plainly.** B2-1 said "reversal + replacement
+   entries" for the cash movement. The movement is **replaced**, and the history
+   goes to `expense_edits` instead. A reversing pair puts three rows in the Cash
+   Log for every correction, and the owner reads that log daily; worse, a reversal
+   dated today would leave every historical daily balance wrong, while a reversal
+   dated to the original would be indistinguishable from the replacement anyway.
+   Full before/after snapshots preserve more than an offsetting pair would, and
+   keep the ledger readable. The no-in-place-rewrite requirement still holds.
+3. **Editing adjusts the projected balance for the expense's own movement.** The
+   shown balances already include it, so projecting the new total against them
+   unchanged would count the expense twice. The old amount is added back first,
+   against the account it currently sits on — which may not be the account it is
+   moving to.
+4. **The test stub's `rpc` is a recorder, not an implementation.**
+   Re-implementing the function in TypeScript would mean tests passing against a
+   second copy of logic production never runs. So unit tests assert what the
+   service **decided** (account, total, reason, line shape) and the SQL tests
+   assert what the database **did**.
+5. **Lines are replaced wholesale.** The owner corrects a whole receipt; matching
+   old lines to new ones would be guesswork.
+6. **`npm run db:types` deliberately not run.** It reads the *linked production*
+   project, where this migration is not applied, so it would emit types missing
+   the new table. Run it immediately after the migration is approved and applied.
+
+### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings)
+  · **237 tests pass** in 33 files (229 before, +8 new).
+- `scripts/dev-db.sh test` — all 38 migrations replay from scratch, then
+  `supabase/tests/expense_edit.sql` passes seven cases: a Cash→Bank correction
+  moving both the expense and its movement; the expense keeping its id with the
+  edit on record; lines replaced and the movement following the new total; a zero
+  total posting no movement; **four rejected edits leaving zero partial state**;
+  a missing expense reported rather than silently created; and **a worker unable
+  to edit an expense**, because the function is SECURITY INVOKER and RLS still
+  applies.
+
+### Outstanding gaps
+
+- **The migration is not applied to production** and must not be without
+  separate approval. Until then the PATCH route will fail against production:
+  the function does not exist there. The UI edit button is live in code but
+  depends on it.
+- No browser-level check of the edit form; no app credentials here.
+- `expense_edits` has no UI yet. The data is captured; an owner-facing history
+  panel is worth a small follow-up.
+
+---
+
 ## Next step
 
-Begin **Phase 3 — expense correctness** (B2-1, B2-4, B2-5), with B0 atomicity
-built into each operation per the roadmap's B0 table.
+Continue **Phase 3** with the two remaining items. Both need migrations, which
+can now be exercised locally (`scripts/dev-db.sh test`) but still must not be
+applied to production without approval.
 
-- **B2-1 — expense editing.** No edit path exists today: only `removeExpense`
-  (`src/services/money.ts`) and `DELETE /api/money/expenses/[id]`, and **0 of 40
-  expenses have ever been modified**. Add `updateExpense` + a `PATCH` route so
-  amount, date, lines, note and **payment method** can change while the expense
-  keeps its id. Changing the method from Cash to Bank transfer must reverse the
-  linked movement and re-post it to the correct account — the September case,
-  fixable rather than only preventable. Reversal + replacement entries, never an
-  in-place movement rewrite, since `removeCashMovement` now refuses
-  source-linked movements by design.
-- **B2-4 — duplicate protection by reference, not by value.** An optional
-  `reference` / `external_id` on `settlement_payments` plus a client-generated
-  idempotency key on the submit paths, unique-indexed server-side. **Amount +
-  date + channel matching must not be used**: the owner verified both 24.565 BHD
-  card payouts of 2026-11-24 as genuine, so value matching would reject real
-  money. `transferToBank`'s per-transfer id already follows this rule and has a
-  test.
-- **B2-5 — three dates.** `recognised_on` (P&L period), `due_on` (ageing),
-  `paid_on` (when money actually moved) on expenses. The P&L keys on
-  `recognised_on`, the cash movement on `paid_on`. **Do not backdate a cash
-  payment into the expense period** — paying arrears on 2026-11-09 means the cash
-  left on 2026-11-09. `markRecurringPaid` already dates its cash-out with
-  `todayInBahrain()`; the remaining UTC-date form defaults still need the same
-  treatment.
+- **B2-4 — duplicate protection by reference, not by value.** Add an optional
+  `reference` / `external_id` to `settlement_payments`, and a client-generated
+  idempotency key on the submit paths (expenses, purchase payments, cash-outs,
+  settlement payouts), unique-indexed server-side. **Do not match on amount +
+  date + channel**: the owner verified both 24.565 BHD card payouts of 2026-11-24
+  as genuine, so value matching would reject real money. `transferToBank`'s
+  per-transfer id already follows this rule and has a test.
+- **B2-5 — separate recognition, due and payment dates.** `recognised_on`,
+  `due_on`, `paid_on` on expenses; the P&L keys on `recognised_on`, the cash
+  movement on `paid_on`, ageing on `due_on`. **Do not backdate a cash payment
+  into the expense period** — paying arrears on 2026-11-09 means the cash left on
+  2026-11-09. `markRecurringPaid` and two form defaults already use
+  `todayInBahrain()`; the remaining UTC-date form defaults still need it.
+  `update_expense_with_movement` will need its date arguments widened, and its
+  SQL test extended.
 
-B2-4 and B2-5 both need **migrations**, so they are blocked on an isolated
-environment (no Docker daemon here). B2-1 is pure application code and can be
-completed now; do it first, and leave the schema work staged with its migration
-written but unapplied.
+Then Phase 4 (B2-6 cash counting), Phase 6, 7, 8, 9, 10 in roadmap order.
+**Phase 5 (Part A historical corrections) stays skipped** pending separate
+approval.
 
 Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
 before touching routes or components — this Next.js version differs from

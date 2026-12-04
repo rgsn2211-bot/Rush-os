@@ -48,6 +48,71 @@ export async function insertExpense(
   return { ...toExpense(expense), lines: lines.map(toExpenseLine) };
 }
 
+export interface UpdateExpenseInput {
+  spentOn: string;
+  method: string;
+  account: "register" | "bank";
+  note?: string;
+  totalFils: number;
+  movementReason: string;
+  lines: { category: string; amountFils: number; description?: string }[];
+  actor: string;
+}
+
+/**
+ * Edit an expense and rebuild the cash movement it posted, atomically.
+ *
+ * This goes through a Postgres function rather than a chain of PostgREST calls
+ * because the four writes involved (the expense, its lines, the old movement,
+ * the new one) must not half-apply. Proved in `supabase/tests/expense_edit.sql`:
+ * the same mid-operation failure run as separate statements leaves a 50.000 BHD
+ * expense with no lines and its money on the wrong account, while inside the
+ * function nothing moves at all.
+ *
+ * The function is SECURITY INVOKER, so RLS still decides who may do this.
+ */
+export async function updateExpenseWithMovement(
+  db: SupabaseClient,
+  id: string,
+  input: UpdateExpenseInput,
+): Promise<void> {
+  const { error } = await db.rpc("update_expense_with_movement", {
+    p_expense_id: id,
+    p_spent_on: input.spentOn,
+    p_method: input.method,
+    p_account: input.account,
+    p_note: input.note ?? null,
+    p_total_fils: input.totalFils,
+    p_lines: input.lines.map((l) => ({
+      category: l.category,
+      amount_fils: l.amountFils,
+      description: l.description ?? null,
+    })),
+    p_movement_reason: input.movementReason,
+    p_actor: input.actor,
+  });
+
+  if (error) throw error;
+}
+
+export async function getExpense(
+  db: SupabaseClient,
+  id: string,
+): Promise<ExpenseWithLines | null> {
+  const { data: expense, error } = await db
+    .from("expenses")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw error;
+  if (!expense) return null;
+
+  const lines = await fetchAllPaged<DbRow>(() =>
+    orderedById(db.from("expense_lines").select("*").eq("expense_id", id)),
+  );
+  return { ...toExpense(expense), lines: lines.map(toExpenseLine) };
+}
+
 export async function listExpenses(
   db: SupabaseClient,
 ): Promise<ExpenseWithLines[]> {

@@ -19,6 +19,17 @@ export const expenseCreateSchema = z.object({
 });
 export type ExpenseCreateInput = z.infer<typeof expenseCreateSchema>;
 
+/**
+ * Editing an expense. Same shape as creating one: the owner corrects the whole
+ * receipt, so lines are replaced rather than patched line by line.
+ *
+ * Changing `method` is the important case — it moves the money between the
+ * register and the bank automatically, which is the correction that was
+ * impossible before this existed.
+ */
+export const expenseUpdateSchema = expenseCreateSchema;
+export type ExpenseUpdateInput = z.infer<typeof expenseUpdateSchema>;
+
 export const recurringCostCreateSchema = z.object({
   name: z.string().min(1, "Name required"),
   costType: z.string().min(1),

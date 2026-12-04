@@ -33,6 +33,7 @@ import {
   ArrowUpRight,
   Plus,
   Trash2,
+  Pencil,
 } from "lucide-react";
 
 interface Props {
@@ -77,13 +78,21 @@ export function MoneyDashboard({
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("overview");
   const [form, setForm] = useState<FormKind>(null);
+  // Set when the owner is correcting an existing expense rather than adding one.
+  const [editingExpense, setEditingExpense] = useState<ExpenseWithLines | null>(
+    null,
+  );
 
   if (form === "expense")
     return (
       <ExpenseForm
-        onDone={() => setForm(null)}
+        onDone={() => {
+          setForm(null);
+          setEditingExpense(null);
+        }}
         registerBalanceFils={summary.registerBalanceFils}
         bankBalanceFils={summary.bankBalanceFils}
+        expense={editingExpense ?? undefined}
       />
     );
   if (form === "movement")
@@ -142,7 +151,14 @@ export function MoneyDashboard({
           purchases={purchases}
           expenses={expenses}
           payables={payables}
-          onNewExpense={() => setForm("expense")}
+          onNewExpense={() => {
+            setEditingExpense(null);
+            setForm("expense");
+          }}
+          onEditExpense={(expense) => {
+            setEditingExpense(expense);
+            setForm("expense");
+          }}
           onRefresh={() => router.refresh()}
         />
       )}
@@ -300,12 +316,14 @@ function MoneyOut({
   expenses,
   payables,
   onNewExpense,
+  onEditExpense,
   onRefresh,
 }: {
   purchases: PurchaseRow[];
   expenses: ExpenseWithLines[];
   payables: PurchaseRow[];
   onNewExpense: () => void;
+  onEditExpense: (expense: ExpenseWithLines) => void;
   onRefresh: () => void;
 }) {
   const [sub, setSub] = useState<MoneyOutSub>("purchases");
@@ -358,7 +376,9 @@ function MoneyOut({
           showStage
         />
       )}
-      {sub === "expenses" && <ExpenseListView expenses={expenses} />}
+      {sub === "expenses" && (
+        <ExpenseListView expenses={expenses} onEdit={onEditExpense} />
+      )}
     </div>
   );
 }
@@ -465,14 +485,29 @@ function PurchaseTable({
   );
 }
 
-function ExpenseListView({ expenses }: { expenses: ExpenseWithLines[] }) {
+function ExpenseListView({
+  expenses,
+  onEdit,
+}: {
+  expenses: ExpenseWithLines[];
+  onEdit: (expense: ExpenseWithLines) => void;
+}) {
   const router = useRouter();
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   async function remove(id: string) {
     setDeletingId(id);
-    await fetch(`/api/money/expenses/${id}`, { method: "DELETE" });
+    setError(null);
+    const res = await fetch(`/api/money/expenses/${id}`, { method: "DELETE" });
     setDeletingId(null);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setError(
+        typeof data.error === "string" ? data.error : "Could not delete.",
+      );
+      return;
+    }
     router.refresh();
   }
 
@@ -481,6 +516,11 @@ function ExpenseListView({ expenses }: { expenses: ExpenseWithLines[] }) {
 
   return (
     <div className="flex flex-col gap-3">
+      {error && (
+        <div className="bg-rush-red-bg text-rush-red rounded-xl px-4 py-3 text-sm">
+          {error}
+        </div>
+      )}
       {expenses.map((e) => (
         <Card key={e.id} className="p-0">
           <div className="border-line-2 flex items-center justify-between border-b px-5 py-3.5">
@@ -497,6 +537,14 @@ function ExpenseListView({ expenses }: { expenses: ExpenseWithLines[] }) {
               <span className="text-ink font-mono text-sm font-bold">
                 {formatFils(e.totalFils)} BHD
               </span>
+              <button
+                onClick={() => onEdit(e)}
+                className="text-ink-3 hover:text-navy"
+                aria-label="Edit expense"
+                title="Edit — changing the method moves the money"
+              >
+                <Pencil size={15} />
+              </button>
               <button
                 onClick={() => remove(e.id)}
                 disabled={deletingId === e.id}

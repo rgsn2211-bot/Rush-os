@@ -217,19 +217,53 @@ function clone<T>(v: T): T {
   return v === null || v === undefined ? v : JSON.parse(JSON.stringify(v));
 }
 
+export interface RpcCall {
+  fn: string;
+  args: Row;
+}
+
 export interface FakeDb {
   from(table: string): Builder;
   tables: Record<string, Row[]>;
+  /**
+   * Postgres functions called through `db.rpc`.
+   *
+   * Deliberately a recorder, not an implementation. Operations that must be
+   * atomic live in SQL, and re-implementing them here in TypeScript would mean
+   * the tests passed against a second copy of the logic that production never
+   * runs — the worst kind of green. So these tests assert what the service
+   * DECIDED (which account, what total, which reason), and the SQL tests under
+   * `supabase/tests/` assert what the database DID.
+   */
+  rpcCalls: RpcCall[];
+  rpc(fn: string, args?: Row): Promise<{ data: unknown; error: unknown }>;
+  /** Make the next call to `fn` fail, to check the service surfaces it. */
+  failRpc(fn: string, message: string): void;
 }
 
 export function makeFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed))
     tables[k] = v.map((r) => ({ ...r }));
+  const rpcCalls: RpcCall[] = [];
+  const rpcFailures = new Map<string, string>();
   return {
     tables,
+    rpcCalls,
     from(table: string) {
       return new Builder(tables, table);
+    },
+    async rpc(fn: string, args: Row = {}) {
+      rpcCalls.push({ fn, args });
+      const failure = rpcFailures.get(fn);
+      if (failure !== undefined) {
+        rpcFailures.delete(fn);
+        return { data: null, error: { message: failure } };
+      }
+      return { data: null, error: null };
+    },
+    failRpc(fn: string, message: string) {
+      rpcFailures.set(fn, message);
     },
   };
 }

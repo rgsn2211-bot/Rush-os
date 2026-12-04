@@ -3,9 +3,18 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { EXPENSE_CATEGORIES } from "@/types/money";
-import { formatBhd, bhdToFils, formatFils } from "@/lib/calculations/currency";
+import type { ExpenseWithLines } from "@/types/money";
+import {
+  formatBhd,
+  bhdToFils,
+  formatFils,
+  filsToBhd,
+} from "@/lib/calculations/currency";
 import { todayInBahrain } from "@/lib/dates";
-import { wouldOverdrawRegister } from "@/lib/calculations/payment-accounts";
+import {
+  wouldOverdrawRegister,
+  methodToAccount,
+} from "@/lib/calculations/payment-accounts";
 import {
   PaymentMethodField,
   NO_METHOD,
@@ -29,37 +38,76 @@ function blankLine(): Line {
   return { id: nextId++, category: EXPENSE_CATEGORIES[0], amount: "", description: "" };
 }
 
+/**
+ * Fils as a plain decimal for a number input. `formatFils` cannot be used:
+ * it groups thousands, and "1,234.500" is not a valid number input value.
+ */
+function filsToBhdInput(fils: number): string {
+  return filsToBhd(fils).toFixed(3);
+}
+
+/** An existing expense's lines, as editable strings. */
+function linesFrom(expense: ExpenseWithLines): Line[] {
+  return expense.lines.map((l) => ({
+    id: nextId++,
+    category: l.category,
+    amount: filsToBhdInput(l.amountFils),
+    description: l.description ?? "",
+  }));
+}
+
 export function ExpenseForm({
   onDone,
   registerBalanceFils,
   bankBalanceFils,
+  expense,
 }: {
   onDone: () => void;
   registerBalanceFils: number;
   bankBalanceFils: number;
+  /**
+   * Given, the form edits that expense in place instead of creating one. The
+   * expense keeps its id and its history: correcting a wrong payment method
+   * used to mean deleting the record and typing it again.
+   */
+  expense?: ExpenseWithLines;
 }) {
+  const editing = expense !== undefined;
   const router = useRouter();
   // The shop's own date, not the server's UTC date. Before 03:00 Bahrain time
   // UTC is still on yesterday, so `new Date().toISOString()` dated an expense a
   // day early.
-  const [spentOn, setSpentOn] = useState(todayInBahrain);
+  const [spentOn, setSpentOn] = useState(
+    expense ? expense.spentOn : todayInBahrain,
+  );
   // No default: the owner must choose. It used to open on "Cash", which was
   // wrong for 39 of the 40 expenses ever recorded and put a 99.500 BHD bank
   // payment through the till on 2026-09-26.
-  const [method, setMethod] = useState<string>(NO_METHOD);
-  const [note, setNote] = useState("");
-  const [lines, setLines] = useState<Line[]>([blankLine(), blankLine()]);
+  // Editing starts from what was recorded; creating starts from nothing chosen.
+  const [method, setMethod] = useState<string>(expense?.method ?? NO_METHOD);
+  const [note, setNote] = useState(expense?.note ?? "");
+  const [lines, setLines] = useState<Line[]>(
+    expense ? linesFrom(expense) : [blankLine(), blankLine()],
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmOverdraw, setConfirmOverdraw] = useState(false);
 
   const total = lines.reduce((s, l) => s + (Number(l.amount) || 0), 0);
   const totalFils = bhdToFils(total);
-  const overdrawn = wouldOverdrawRegister(
-    method,
-    totalFils,
-    registerBalanceFils,
-  );
+
+  // When editing, the expense's existing movement is already inside the shown
+  // balances. Projecting the new total against them unchanged would count this
+  // expense twice, so the old movement is added back first — against the
+  // account it is currently on, which may not be the account it is moving to.
+  const priorFils = expense ? expense.totalFils : 0;
+  const priorAccount = expense ? methodToAccount(expense.method) : null;
+  const registerBase =
+    priorAccount === "register" ? registerBalanceFils + priorFils : registerBalanceFils;
+  const bankBase =
+    priorAccount === "bank" ? bankBalanceFils + priorFils : bankBalanceFils;
+
+  const overdrawn = wouldOverdrawRegister(method, totalFils, registerBase);
 
   function updateLine(id: number, patch: Partial<Line>) {
     setLines((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
@@ -94,16 +142,19 @@ export function ExpenseForm({
     }
 
     setLoading(true);
-    const res = await fetch("/api/money/expenses", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        spentOn,
-        method,
-        note: note.trim() || undefined,
-        lines: validLines,
-      }),
-    });
+    const res = await fetch(
+      editing ? `/api/money/expenses/${expense.id}` : "/api/money/expenses",
+      {
+        method: editing ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          spentOn,
+          method,
+          note: note.trim() || undefined,
+          lines: validLines,
+        }),
+      },
+    );
     setLoading(false);
 
     if (!res.ok) {
@@ -124,10 +175,13 @@ export function ExpenseForm({
       >
         ← Back to Money
       </button>
-      <h1 className="text-ink mb-1 text-2xl font-bold">New Expense</h1>
+      <h1 className="text-ink mb-1 text-2xl font-bold">
+        {editing ? "Edit Expense" : "New Expense"}
+      </h1>
       <p className="text-ink-2 mb-5 text-sm">
-        Normal expenses hit both cash flow and the P&amp;L. One receipt can split
-        across categories.
+        {editing
+          ? "The expense keeps its record. Changing the payment method moves the money to the right account for you."
+          : "Normal expenses hit both cash flow and the P&L. One receipt can split across categories."}
       </p>
 
       <Card className="mb-4">
@@ -149,8 +203,8 @@ export function ExpenseForm({
                 setConfirmOverdraw(false);
               }}
               amountFils={totalFils}
-              registerBalanceFils={registerBalanceFils}
-              bankBalanceFils={bankBalanceFils}
+              registerBalanceFils={registerBase}
+              bankBalanceFils={bankBase}
             />
             <div>
               <Label htmlFor="note">Notes</Label>
@@ -254,13 +308,11 @@ export function ExpenseForm({
           </p>
           <p className="text-ink-2 mt-1">
             The register holds{" "}
-            <span className="tabular-nums">
-              {formatFils(registerBalanceFils)}
-            </span>{" "}
+            <span className="tabular-nums">{formatFils(registerBase)}</span>{" "}
             BHD. Paying <span className="tabular-nums">{formatBhd(total)}</span>{" "}
             BHD in cash leaves it at{" "}
             <span className="tabular-nums font-semibold">
-              {formatFils(registerBalanceFils - totalFils)}
+              {formatFils(registerBase - totalFils)}
             </span>{" "}
             BHD. A till cannot really hold less than nothing, so this usually
             means the payment came from the bank. Save it anyway only if the cash
@@ -277,7 +329,9 @@ export function ExpenseForm({
             ? "Saving..."
             : confirmOverdraw && overdrawn
               ? "Save anyway"
-              : "Save Expense"}
+              : editing
+                ? "Save Changes"
+                : "Save Expense"}
         </Button>
         <Button variant="ghost" size="lg" onClick={onDone} disabled={loading}>
           Cancel
