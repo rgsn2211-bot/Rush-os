@@ -53,63 +53,63 @@ BEGIN
   VALUES (gen_random_uuid(), 'Daily Bake', 1, 'Fresh bakery items', 'approved')
   RETURNING id INTO v_supplier_bake;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), 'Fresh Milk', 'Dairy', 'L', 'case', 12,
+  VALUES (gen_random_uuid(), 'Fresh Milk', 'Dairy', 'L', 'L', 'case', 12,
     'required', 3, 12, 18, 9000, v_supplier_awal, 'approved')
   RETURNING id INTO v_item_fresh_milk;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), 'Oat Milk', 'Dairy Alt', 'L', 'case', 6,
+  VALUES (gen_random_uuid(), 'Oat Milk', 'Dairy Alt', 'L', 'L', 'case', 6,
     'required', 4, 6, 2, 4400, v_supplier_barista, 'approved')
   RETURNING id INTO v_item_oat_milk;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), 'Ethiopia Beans', 'Coffee', 'g', 'kg', 1000,
+  VALUES (gen_random_uuid(), 'Ethiopia Beans', 'Coffee', 'g', 'g', 'kg', 1000,
     'optional', 7, 3000, 4200, 71400, v_supplier_origin, 'approved')
   RETURNING id INTO v_item_ethiopia;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), 'House Espresso Blend', 'Coffee', 'g', 'kg', 1000,
+  VALUES (gen_random_uuid(), 'House Espresso Blend', 'Coffee', 'g', 'g', 'kg', 1000,
     'optional', 7, 4000, 5600, 89600, v_supplier_origin, 'approved')
   RETURNING id INTO v_item_espresso_blend;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), '12oz Cups', 'Packaging', 'pc', 'box', 1000,
+  VALUES (gen_random_uuid(), '12oz Cups', 'Packaging', 'pc', 'pc', 'box', 1000,
     'not_needed', 10, 200, 50, 1500, v_supplier_packpro, 'approved')
   RETURNING id INTO v_item_cups;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), '12oz Lids', 'Packaging', 'pc', 'box', 1000,
+  VALUES (gen_random_uuid(), '12oz Lids', 'Packaging', 'pc', 'pc', 'box', 1000,
     'not_needed', 10, 200, 900, 18000, v_supplier_packpro, 'approved')
   RETURNING id INTO v_item_lids;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), 'Vanilla Syrup', 'Syrups', 'ml', 'case', 4500,
+  VALUES (gen_random_uuid(), 'Vanilla Syrup', 'Syrups', 'ml', 'ml', 'case', 4500,
     'optional', 5, 3000, 2250, 7500, v_supplier_barista, 'approved')
   RETURNING id INTO v_item_vanilla;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), 'Chocolate Cookies', 'Bakery', 'pc', 'tray', 24,
+  VALUES (gen_random_uuid(), 'Chocolate Cookies', 'Bakery', 'pc', 'pc', 'tray', 24,
     'required', 1, 12, 24, 4800, v_supplier_bake, 'approved')
   RETURNING id INTO v_item_cookies;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), 'Matcha Powder', 'Tea', 'g', 'tin', 500,
+  VALUES (gen_random_uuid(), 'Matcha Powder', 'Tea', 'g', 'g', 'tin', 500,
     'optional', 7, 300, 800, 24000, v_supplier_origin, 'approved')
   RETURNING id INTO v_item_matcha;
 
-  INSERT INTO inventory_items (id, name, category, base_unit, purchase_unit, units_per_purchase,
+  INSERT INTO inventory_items (id, name, category, base_unit, stock_unit, purchase_unit, units_per_purchase,
     expiry, safety_days, min_base_qty, stock_base_qty, stock_value_fils, supplier_id, status)
-  VALUES (gen_random_uuid(), 'Paper Bags', 'Packaging', 'pc', 'pack', 250,
+  VALUES (gen_random_uuid(), 'Paper Bags', 'Packaging', 'pc', 'pc', 'pack', 250,
     'not_needed', 10, 150, 320, 6400, v_supplier_packpro, 'approved')
   RETURNING id INTO v_item_paper_bags;
 

@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+#
+# Stand up a local Postgres and replay every migration into it, so schema
+# changes and SQL-level financial operations can be exercised before anything is
+# proposed for production.
+#
+# WHY THIS EXISTS, AND WHAT IT IS NOT
+# -----------------------------------
+# `supabase start` is the proper isolated environment, but it needs Docker. Where
+# Docker is unavailable (CI sandboxes, this project's cloud dev sessions), there
+# was previously no way to test a migration at all. A plain Postgres server plus
+# `supabase/dev-shim.sql` gets most of the way there.
+#
+# It gives you: real DDL, real constraints, real triggers, real RLS policies,
+# real transactions. It does NOT give you:
+#
+#   - PostgREST, so the 1,000-row API cap that truncated the Profit Report is
+#     NOT reproduced here. Pagination is covered by unit tests instead.
+#   - Supabase Auth or real JWTs. RLS is exercised by setting
+#     `request.jwt.claim.sub` by hand (see the `rls` command below).
+#   - Storage, Realtime, or Edge Functions.
+#   - The production server version. Production runs Postgres 17.6; this uses
+#     whichever major version is installed locally. Check before relying on
+#     version-specific behaviour.
+#
+# Prefer `supabase start` whenever Docker is available.
+#
+# Usage:
+#   scripts/dev-db.sh start     # init (if needed) and start the server
+#   scripts/dev-db.sh reset     # drop, recreate, replay shim + all migrations
+#   scripts/dev-db.sh psql      # open a shell on the dev database
+#   scripts/dev-db.sh rls       # demonstrate that worker/owner RLS is enforced
+#   scripts/dev-db.sh stop      # stop the server
+#   scripts/dev-db.sh url       # print the connection string
+#
+set -euo pipefail
+
+PORT="${RUSHOS_DEV_PG_PORT:-55432}"
+BASE="${RUSHOS_DEV_PG_BASE:-/var/lib/postgresql/rushos-dev}"
+DB="${RUSHOS_DEV_PG_DB:-rushos}"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+find_pgbin() {
+  if command -v pg_ctl >/dev/null 2>&1; then
+    dirname "$(command -v pg_ctl)"
+    return
+  fi
+  # Debian/Ubuntu keep the server binaries out of PATH; take the highest major.
+  local dir
+  dir="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1 || true)"
+  if [ -n "$dir" ]; then echo "$dir"; return; fi
+  echo "No Postgres server binaries found (looked for pg_ctl and /usr/lib/postgresql/*/bin)." >&2
+  exit 1
+}
+PGBIN="$(find_pgbin)"
+
+# initdb and the server refuse to run as root, so the work is done as a
+# non-root user that owns the data directory.
+RUNAS="${RUSHOS_DEV_PG_USER:-postgres}"
+as_pg() {
+  if [ "$(id -un)" = "$RUNAS" ]; then
+    bash -c "$1"
+  else
+    su "$RUNAS" -s /bin/bash -c "$1"
+  fi
+}
+
+psql_db() { psql -h "$BASE" -p "$PORT" -U postgres -d "$DB" "$@"; }
+
+cmd_start() {
+  if [ ! -d "$BASE/data" ]; then
+    mkdir -p "$BASE"
+    chown -R "$RUNAS" "$BASE" 2>/dev/null || true
+    as_pg "$PGBIN/initdb -D $BASE/data -U postgres --auth=trust -E UTF8" >/dev/null
+    echo "Initialised a cluster at $BASE/data"
+  fi
+  if as_pg "$PGBIN/pg_ctl -D $BASE/data status" >/dev/null 2>&1; then
+    echo "Already running on port $PORT"
+  else
+    as_pg "$PGBIN/pg_ctl -D $BASE/data -l $BASE/server.log -o '-p $PORT -k $BASE' start" >/dev/null
+    echo "Started on port $PORT (log: $BASE/server.log)"
+  fi
+}
+
+cmd_stop() { as_pg "$PGBIN/pg_ctl -D $BASE/data stop" >/dev/null && echo "Stopped"; }
+
+cmd_reset() {
+  cmd_start
+  psql -h "$BASE" -p "$PORT" -U postgres -q \
+    -c "drop database if exists $DB;" -c "create database $DB;"
+  psql_db -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/dev-shim.sql"
+  local count=0
+  for f in "$REPO"/supabase/migrations/*.sql; do
+    if ! out=$(psql_db -v ON_ERROR_STOP=1 -q -f "$f" 2>&1); then
+      echo "MIGRATION FAILED: $(basename "$f")" >&2
+      echo "$out" >&2
+      exit 1
+    fi
+    count=$((count + 1))
+  done
+  echo "Replayed $count migrations into $DB"
+  psql_db -tAc "select count(*) || ' tables in public' from information_schema.tables
+                where table_schema='public' and table_type='BASE TABLE';"
+}
+
+# The rule that matters most: a worker must never reach financial data.
+cmd_rls() {
+  psql_db -tA <<'SQL'
+insert into auth.users (id, email) values
+  ('11111111-1111-1111-1111-111111111111','worker@example.test'),
+  ('22222222-2222-2222-2222-222222222222','owner@example.test')
+on conflict (id) do nothing;
+update profiles set role='worker' where id='11111111-1111-1111-1111-111111111111';
+update profiles set role='owner'  where id='22222222-2222-2222-2222-222222222222';
+insert into cash_movements
+  (direction, reason, amount_fils, method, occurred_on, affects_pl, account, created_by)
+  values ('in','rls probe',100000,'Cash','2026-07-01',false,'register',
+          '22222222-2222-2222-2222-222222222222');
+
+set role authenticated;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select 'worker sees cash_movements: ' || count(*) || '  (must be 0)' from cash_movements;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select 'owner  sees cash_movements: ' || count(*) || '  (must be > 0)' from cash_movements;
+reset role;
+SQL
+}
+
+cmd_url() { echo "postgresql://postgres@localhost:$PORT/$DB?host=$BASE"; }
+
+case "${1:-}" in
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  reset) cmd_reset ;;
+  psql) cmd_start >/dev/null; psql_db ;;
+  rls) cmd_rls ;;
+  url) cmd_url ;;
+  *) sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
