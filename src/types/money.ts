@@ -99,6 +99,30 @@ export interface BalanceAdjustment {
   createdAt: string;
 }
 
+/**
+ * What an account held before the ledger began: a register float, a bank
+ * account that already had money in it, the start of a new set of books.
+ *
+ * One per account. A second one would double-count, because in a continuous
+ * ledger the new period's opening figure is the old period's closing figure,
+ * already present as the movements that produced it.
+ *
+ * Neither account has one today, and none was invented: the register
+ * reconciles to the fil from its recorded movements alone.
+ */
+export interface OpeningBalance {
+  id: string;
+  account: CashAccount;
+  /** The date the account held this amount — the ledger's starting point. */
+  effectiveOn: string;
+  /** Signed: a bank account can open overdrawn. */
+  amountFils: number;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type RecurringFrequency =
   | "Monthly"
   | "Weekly"

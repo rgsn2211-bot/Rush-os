@@ -1,5 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  deleteOpeningBalance,
+  listOpeningBalances,
+  recordOpeningBalance,
+} from "@/repositories/opening-balances";
+import {
   allocateSettlementPayment,
   deleteSettlementAtomic,
   deleteSettlementPaymentAtomic,
@@ -12,6 +17,7 @@ import type {
   CashFlowProjection,
   PlatformInvoice,
   PlatformInvoiceRow,
+  OpeningBalance,
 } from "@/types/money";
 import type { Purchase } from "@/types/inventory";
 import type {
@@ -25,6 +31,7 @@ import type {
   PlatformInvoiceCreateInput,
   RecurringCostCreateInput,
   PurchasePayInput,
+  OpeningBalanceInput,
 } from "@/lib/validators/money";
 import type {
   RecurringCost,
@@ -431,9 +438,12 @@ function describeSource(sourceType: string): string {
     daily_closing: "daily closing",
     settlement: "settlement",
     settlement_payout: "settlement payout",
+    // No row in production carries this and the path that made one is deleted
+    // (B4-1), but the guard should still name it in words if one ever turns up.
     settlement_reconcile: "settlement reconciliation",
     balance_adjustment: "balance check",
     cash_transfer: "register-to-bank transfer",
+    opening_balance: "opening balance",
   };
   return names[sourceType] ?? sourceType.replace(/_/g, " ");
 }
@@ -990,6 +1000,54 @@ export async function getCashFlowProjection(
     projectedFils:
       availableNowFils + expectedIncomingFils - upcomingOutgoingFils,
   };
+}
+
+// ---------- Opening balances ------------------------------------------------
+
+/**
+ * What each account held before the ledger began.
+ *
+ * Returned for both accounts whether or not one is recorded, so the UI can say
+ * "no opening balance" as a fact rather than rendering an empty list that could
+ * equally mean the query failed.
+ */
+export async function getOpeningBalances(
+  db: SupabaseClient,
+): Promise<{ register: OpeningBalance | null; bank: OpeningBalance | null }> {
+  const all = await listOpeningBalances(db);
+  return {
+    register: all.find((o) => o.account === "register") ?? null,
+    bank: all.find((o) => o.account === "bank") ?? null,
+  };
+}
+
+/**
+ * Set or replace an account's opening balance.
+ *
+ * The amount is signed and may be zero. Zero is meaningful and not the same as
+ * no opening balance: it records that the owner checked and the account started
+ * empty — the same distinction B2-6 preserves for a legitimate zero cash count.
+ */
+export async function setOpeningBalance(
+  db: SupabaseClient,
+  input: OpeningBalanceInput,
+  createdBy: string,
+): Promise<string> {
+  return recordOpeningBalance(db, {
+    account: input.account,
+    effectiveOn: input.effectiveOn,
+    amountFils: bhdToFils(input.amountBhd),
+    note: input.note ?? null,
+    actor: createdBy,
+  });
+}
+
+/** Remove an opening balance and reverse the movement it posted. */
+export async function removeOpeningBalance(
+  db: SupabaseClient,
+  id: string,
+): Promise<void> {
+  return deleteOpeningBalance(db, id);
 }
 
 // ---------- Overview summary ------------------------------------------------

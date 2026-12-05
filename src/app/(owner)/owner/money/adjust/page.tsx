@@ -1,9 +1,14 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { requireOwner } from "@/lib/auth";
-import { getAccountBalance, getAllBalanceAdjustments } from "@/services/money";
+import {
+  getAccountBalance,
+  getAllBalanceAdjustments,
+  getOpeningBalances,
+} from "@/services/money";
 import { PageHeader } from "@/components/ui/page-header";
 import { BalanceAdjust } from "@/features/money/balance-adjust";
+import { OpeningBalancePanel } from "@/features/money/opening-balance-panel";
 import type { CashAccount } from "@/types/money";
 
 /**
@@ -38,11 +43,13 @@ export default async function AdjustBalancePage({
     note: q.note?.slice(0, 200),
   };
 
-  const [registerBalanceFils, bankBalanceFils, adjustments] = await Promise.all([
-    getAccountBalance(db, "register"),
-    getAccountBalance(db, "bank"),
-    getAllBalanceAdjustments(db),
-  ]);
+  const [registerBalanceFils, bankBalanceFils, adjustments, opening] =
+    await Promise.all([
+      getAccountBalance(db, "register"),
+      getAccountBalance(db, "bank"),
+      getAllBalanceAdjustments(db),
+      getOpeningBalances(db),
+    ]);
 
   return (
     <div>
@@ -62,6 +69,7 @@ export default async function AdjustBalancePage({
         adjustments={adjustments}
         initial={initial}
       />
+      <OpeningBalancePanel opening={opening} />
     </div>
   );
 }

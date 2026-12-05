@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 37 tables, 4 views, 3 enums, 21 functions.
+ * 38 tables, 4 views, 3 enums, 23 functions.
  */
 
 export type Json =
@@ -21,6 +21,38 @@ export type Json =
 export interface Database {
   public: {
     Tables: {
+      account_opening_balances: {
+        Row: {
+          id: string;
+          account: string;
+          effective_on: string;
+          amount_fils: number;
+          note: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          account: string;
+          effective_on: string;
+          amount_fils: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          account?: string;
+          effective_on?: string;
+          amount_fils?: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+      };
       balance_adjustments: {
         Row: {
           id: string;
@@ -1679,6 +1711,11 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_id uuid) returns void */
+      delete_opening_balance: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_settlement_id uuid) returns void */
       delete_settlement: {
         Args: Record<string, unknown>;
@@ -1716,6 +1753,11 @@ export interface Database {
       };
       /** (p_account text, p_occurred_on date, p_actual_fils bigint, p_affects_pl boolean, p_note text, p_actor uuid) returns uuid */
       record_balance_check: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_account text, p_effective_on date, p_amount_fils bigint, p_note text, p_actor uuid) returns uuid */
+      record_opening_balance: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

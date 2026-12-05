@@ -115,6 +115,22 @@ export type SettlementCreateInput = z.infer<typeof settlementCreateSchema>;
 
 
 /**
+ * Set or replace an account's opening balance.
+ *
+ * `amountBhd` is signed here, unlike every other money field in this file: a
+ * bank account can open overdrawn, and an opening balance is a position rather
+ * than a transaction, so refusing a negative would be a rule about reality
+ * rather than about accounting.
+ */
+export const openingBalanceSchema = z.object({
+  account: z.enum(["register", "bank"]),
+  effectiveOn: dateStr,
+  amountBhd: z.number().finite(),
+  note: z.string().trim().max(500).optional(),
+});
+export type OpeningBalanceInput = z.infer<typeof openingBalanceSchema>;
+
+/**
  * Record a settlement payout received.
  *
  * `settlementIds` is optional and names the accrued days this payment covers,
