@@ -149,6 +149,20 @@ export const settlementCommissionSchema = z
     periodFrom: dateStr,
     periodTo: dateStr,
     feeType: z.string().trim().optional(),
+    /**
+     * What kind of charge it is. Required: this is what decides whether the fee
+     * reduces profit, and defaulting it would put a subscription back in the
+     * one bucket that is deliberately not deducted.
+     */
+    feeKind: z.enum([
+      "order_commission",
+      "subscription",
+      "processing",
+      "marketing",
+      "promo_funded",
+      "other",
+    ]),
+    invoiceId: z.string().uuid().optional(),
     note: z.string().trim().optional(),
     reference: paymentReference,
     idempotencyKey,
@@ -193,3 +207,27 @@ export const balanceAdjustmentSchema = z.object({
   note: z.string().trim().optional(),
 });
 export type BalanceAdjustmentInput = z.infer<typeof balanceAdjustmentSchema>;
+
+/** Record a platform's statement for a period. */
+export const platformInvoiceCreateSchema = z
+  .object({
+    channel: z.enum(["card", "delivery", "benefitpay"]),
+    platform: z.string().trim().min(1).optional(),
+    platformId: z.string().uuid().optional(),
+    periodFrom: dateStr,
+    periodTo: dateStr,
+    reference: paymentReference,
+    totalBhd: moneyBhd.refine((v) => v > 0, "Enter the invoice total"),
+    note: z.string().trim().max(500).optional(),
+  })
+  .refine((v) => v.periodTo >= v.periodFrom, {
+    message: "The end date must be on or after the start date",
+    path: ["periodTo"],
+  })
+  .refine((v) => v.channel !== "delivery" || !!v.platform, {
+    message: "Pick the platform this invoice is from",
+    path: ["platform"],
+  });
+export type PlatformInvoiceCreateInput = z.infer<
+  typeof platformInvoiceCreateSchema
+>;

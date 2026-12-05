@@ -5,6 +5,8 @@ import type {
   MoneySummary,
   Settlement,
   CashFlowProjection,
+  PlatformInvoice,
+  PlatformInvoiceRow,
 } from "@/types/money";
 import type { Purchase } from "@/types/inventory";
 import type {
@@ -16,6 +18,7 @@ import type {
   SettlementConfirmInput,
   SettlementPayoutInput,
   SettlementCommissionInput,
+  PlatformInvoiceCreateInput,
   RecurringCostCreateInput,
   PurchasePayInput,
 } from "@/lib/validators/money";
@@ -81,6 +84,12 @@ import {
   updateRecurringCost,
   deleteRecurringCost,
 } from "@/repositories/recurring-costs";
+import {
+  listPlatformInvoices,
+  insertPlatformInvoice,
+  deletePlatformInvoice,
+} from "@/repositories/platform-invoices";
+import { invoiceStatus } from "@/lib/calculations/settlement-fees";
 import {
   insertSettlementPayment,
   listSettlementPaymentsThrough,
@@ -832,6 +841,8 @@ export async function recordCommission(
     periodFrom: input.periodFrom,
     periodTo: input.periodTo,
     feeType: input.feeType ?? null,
+    feeKind: input.feeKind,
+    invoiceId: input.invoiceId ?? null,
     note: input.note ?? null,
     reference: input.reference ?? null,
     idempotencyKey: input.idempotencyKey ?? null,
@@ -1079,4 +1090,76 @@ export async function getMoneySummary(
     expensesMonthFils,
     inventoryPurchasesMonthFils,
   };
+}
+
+// ---------- Platform invoices -----------------------------------------------
+
+/**
+ * The platform statements, each with what has been recorded against it.
+ *
+ * `recordedFils` and `status` are summed from the fee entries pointing at the
+ * invoice rather than stored, so they cannot drift from the entries they
+ * describe. The question this answers had no answer before: "Talabat billed
+ * 180.000 and I have recorded 155.000 — what is the other 25.000?"
+ */
+export async function getPlatformInvoices(
+  db: SupabaseClient,
+): Promise<PlatformInvoice[]> {
+  const [invoices, payments] = await Promise.all([
+    listPlatformInvoices(db),
+    listSettlementPaymentsThrough(db, todayInBahrain()),
+  ]);
+
+  const byInvoice = new Map<string, SettlementPayment[]>();
+  for (const p of payments) {
+    if (!p.invoiceId) continue;
+    const list = byInvoice.get(p.invoiceId) ?? [];
+    list.push(p);
+    byInvoice.set(p.invoiceId, list);
+  }
+
+  return invoices.map((inv) => {
+    const entries = byInvoice.get(inv.id) ?? [];
+    const recordedFils = entries.reduce((sum, e) => sum + e.amountFils, 0);
+    return {
+      ...inv,
+      entries,
+      recordedFils,
+      outstandingFils: inv.totalFils - recordedFils,
+      status: invoiceStatus(inv.totalFils, recordedFils),
+    };
+  });
+}
+
+export async function recordPlatformInvoice(
+  db: SupabaseClient,
+  input: PlatformInvoiceCreateInput,
+  createdBy: string,
+): Promise<PlatformInvoiceRow> {
+  return insertPlatformInvoice(db, {
+    channel: input.channel,
+    platform: input.platform ?? null,
+    platformId: input.platformId ?? null,
+    periodFrom: input.periodFrom,
+    periodTo: input.periodTo,
+    reference: input.reference ?? null,
+    totalFils: bhdToFils(input.totalBhd),
+    note: input.note ?? null,
+    createdBy,
+  });
+}
+
+/**
+ * Delete an invoice.
+ *
+ * The fee entries recorded against it survive, with their link cleared: those
+ * are real charges the platform made, and deleting a mistyped statement must
+ * not delete them. They go back to being untied charges, which is what they
+ * were before invoices existed.
+ */
+export async function removePlatformInvoice(
+  db: SupabaseClient,
+  id: string,
+): Promise<void> {
+  return deletePlatformInvoice(db, id);
 }

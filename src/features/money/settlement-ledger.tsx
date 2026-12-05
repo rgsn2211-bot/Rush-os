@@ -10,7 +10,13 @@ import type {
 import { formatFils } from "@/lib/calculations/currency";
 import { todayInBahrain } from "@/lib/dates";
 import { newIdempotencyKey } from "@/lib/idempotency";
-import { FEE_TYPE_OPTIONS } from "@/lib/settlement-fees";
+import {
+  FEE_KINDS_FOR_CHANNEL,
+  FEE_KIND_HINTS,
+  FEE_KIND_LABELS,
+  feeReachesPl,
+  type FeeKind,
+} from "@/lib/calculations/settlement-fees";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -396,11 +402,13 @@ function CommissionForm({
   // The shop's own date. `new Date().toISOString()` is UTC, so between
   // midnight and 03:00 Bahrain time it offered yesterday.
   const today = todayInBahrain();
-  const options = FEE_TYPE_OPTIONS[channel];
+  const kinds = FEE_KINDS_FOR_CHANNEL[channel];
   const [amount, setAmount] = useState("");
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
-  const [feeType, setFeeType] = useState(options[0]);
+  const [feeKind, setFeeKind] = useState<FeeKind>(kinds[0]);
+  const [feeType, setFeeType] = useState("");
+  const reducesProfit = feeReachesPl(channel, feeKind);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // One key per attempt. No reference field: a commission entry is the owner's
@@ -420,7 +428,8 @@ function CommissionForm({
         amountBhd: Number(amount) || 0,
         periodFrom: from,
         periodTo: to,
-        feeType,
+        feeKind,
+        feeType: feeType.trim() || undefined,
         idempotencyKey: submitKey,
       }),
     });
@@ -439,8 +448,8 @@ function CommissionForm({
     <Card>
       <CardContent>
         <p className="text-ink-3 mb-3 text-sm">
-          The fee the provider kept over a date range. It lowers what&apos;s still
-          owed (money that never arrives) — no cash moves.
+          A charge the provider kept or billed over a date range. It lowers
+          what&apos;s still owed (money that never arrives) — no cash moves.
         </p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
@@ -457,19 +466,20 @@ function CommissionForm({
             />
           </div>
           <div>
-            <Label htmlFor="comm-type">Fee type</Label>
+            <Label htmlFor="comm-kind">What kind of charge</Label>
             <select
-              id="comm-type"
-              value={feeType}
-              onChange={(e) => setFeeType(e.target.value)}
+              id="comm-kind"
+              value={feeKind}
+              onChange={(e) => setFeeKind(e.target.value as FeeKind)}
               className="border-line bg-card text-ink focus:border-navy h-10 w-full rounded-xl border px-3 text-sm outline-none"
             >
-              {options.map((o) => (
-                <option key={o} value={o}>
-                  {o}
+              {kinds.map((k) => (
+                <option key={k} value={k}>
+                  {FEE_KIND_LABELS[k]}
                 </option>
               ))}
             </select>
+            <p className="text-ink-3 mt-1 text-xs">{FEE_KIND_HINTS[feeKind]}</p>
           </div>
           <div>
             <Label htmlFor="comm-from">From</Label>
@@ -490,6 +500,29 @@ function CommissionForm({
             />
           </div>
         </div>
+        <div className="mt-3">
+          <Label htmlFor="comm-note">Their wording (optional)</Label>
+          <Input
+            id="comm-note"
+            value={feeType}
+            onChange={(e) => setFeeType(e.target.value)}
+            placeholder="e.g. Talabat monthly service charge"
+          />
+        </div>
+
+        {/* The one kind that is deliberately not deducted. Saying so here is
+            the difference between a figure the owner trusts and one they
+            re-add by hand. */}
+        <p
+          className={`mt-3 text-xs ${
+            reducesProfit ? "text-ink-3" : "text-rush-amber"
+          }`}
+        >
+          {reducesProfit
+            ? "This will reduce profit for the days it covers."
+            : "This will NOT reduce profit again — the commission on orders is already counted from your rates at end-of-day. Recording it here is for checking against their statement."}
+        </p>
+
         <div className="mt-3 flex justify-end">
           <Button onClick={submit} disabled={loading}>
             {loading ? "Saving..." : "Save"}
@@ -537,6 +570,9 @@ function History({ payments }: { payments: SettlementPayment[] }) {
                 <Badge variant="green">Payout</Badge>
               ) : (
                 <Badge variant="amber">Commission</Badge>
+              )}
+              {p.kind === "commission" && p.feeKind && (
+                <Badge variant="default">{FEE_KIND_LABELS[p.feeKind]}</Badge>
               )}
               {p.kind === "commission" && p.feeType && (
                 <span className="text-ink text-sm font-semibold">

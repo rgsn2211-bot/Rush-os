@@ -18,11 +18,16 @@ import { listApprovedComplimentaryBetween } from "@/repositories/complimentary";
 import { listExpensesBetween } from "@/repositories/expenses";
 import { listAutoSettlementsBetween } from "@/repositories/settlements";
 import { listCommissionEntriesOverlapping } from "@/repositories/settlement-payments";
+import type { SettlementPayment } from "@/types/money";
 import { listPlMovementsBetween } from "@/repositories/cash-movements";
 import {
   apportionToPeriod,
   paymentWindow,
 } from "@/lib/calculations/fee-apportionment";
+import {
+  feeReachesPl,
+  type FeeKind,
+} from "@/lib/calculations/settlement-fees";
 import {
   costingVarianceFils,
   effectiveCogsFils,
@@ -286,20 +291,50 @@ export async function getProfitReport(
       .filter((s) => s.channel === "delivery")
       .map((s) => s.accruedFeeFils ?? 0),
   );
-  // Each recorded fee is apportioned over the days of its invoice period, so
-  // the part of it that belongs to THIS period is what the period carries. The
-  // read before this one filtered on the invoice's end date alone: a card fee
-  // billed 25 Oct – 5 Nov reduced November's profit by the whole amount and
-  // October's by nothing, and a fee recorded with no dates at all reduced no
-  // month's profit ever.
-  const recordedFeesFils = sum(
-    commissionEntries
-      .filter((c) => c.channel !== "delivery")
-      .map((c) => apportionToPeriod(c.amountFils, paymentWindow(c), period)),
+  // A recorded fee reaches the P&L unless it is a per-order commission on a
+  // delivery platform, where the accrual above already carries the same money.
+  // The rule used to be about the CHANNEL — every delivery entry was dropped —
+  // so a Talabat subscription, a marketing fee or a discount the shop funded
+  // reduced profit by nothing. 236,392 fils of recorded Talabat and Beanz
+  // charges were invisible for exactly that reason.
+  //
+  // Each surviving fee is then apportioned over the days of its invoice period,
+  // so the part belonging to THIS period is what the period carries.
+  const plFees = commissionEntries.filter((c) =>
+    feeReachesPl(c.channel, c.feeKind),
   );
+  const inPeriod = (c: SettlementPayment) =>
+    apportionToPeriod(c.amountFils, paymentWindow(c), period);
+
+  const recordedFeesFils = sum(plFees.map(inPeriod));
+
+  // Broken out so the owner can see WHICH charges these are. The same figure,
+  // grouped — not an extra deduction.
+  const byKind = new Map<FeeKind, number>();
+  for (const c of plFees) {
+    if (!c.feeKind) continue;
+    const share = inPeriod(c);
+    if (share === 0) continue;
+    byKind.set(c.feeKind, (byKind.get(c.feeKind) ?? 0) + share);
+  }
+  const recordedFeesByKind = [...byKind.entries()]
+    .map(([kind, amountFils]) => ({ kind, amountFils }))
+    .sort((a, b) => b.amountFils - a.amountFils);
+
+  // What was recorded but deliberately not deducted, because the accrual has
+  // it. Shown so a reader who adds the platform's statement up by hand can see
+  // where the difference went, instead of concluding a charge was missed.
+  const reconcilingOnlyFils = sum(
+    commissionEntries
+      .filter((c) => !feeReachesPl(c.channel, c.feeKind))
+      .map(inPeriod),
+  );
+
   const fees = {
     deliveryCommissionFils,
     recordedFeesFils,
+    recordedFeesByKind,
+    reconcilingOnlyFils,
     totalFils: deliveryCommissionFils + recordedFeesFils,
   };
 

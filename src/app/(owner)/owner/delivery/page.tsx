@@ -7,7 +7,11 @@ import {
   getCommissionRecomputes,
 } from "@/services/delivery";
 import type { DeliveryPlatformRate } from "@/types/delivery";
-import { getAllSettlements, getSettlementLedgers } from "@/services/money";
+import {
+  getAllSettlements,
+  getSettlementLedgers,
+  getPlatformInvoices,
+} from "@/services/money";
 import { PeriodPicker } from "@/components/ui/period-picker";
 import { DeliveryDashboard } from "@/features/delivery/delivery-dashboard";
 
@@ -26,12 +30,14 @@ export default async function DeliveryPage({
   // still owed in December, and hiding it would make the receivable look
   // settled. The ledger tiles carry the dates instead — position as at the
   // period end, activity inside it.
-  const [platforms, settlements, ledgers, recomputes] = await Promise.all([
-    getPlatforms(db),
-    getAllSettlements(db),
-    getSettlementLedgers(db, period),
-    getCommissionRecomputes(db),
-  ]);
+  const [platforms, settlements, ledgers, recomputes, invoices] =
+    await Promise.all([
+      getPlatforms(db),
+      getAllSettlements(db),
+      getSettlementLedgers(db, period),
+      getCommissionRecomputes(db),
+      getPlatformInvoices(db),
+    ]);
 
   // One read per platform: there are four, and the rate history is small.
   const rateLists = await Promise.all(
@@ -57,6 +63,7 @@ export default async function DeliveryPage({
       toExclusive={period.toExclusive}
       ratesByPlatform={ratesByPlatform}
       recomputes={recomputes}
+      invoices={invoices}
       periodPicker={
         <PeriodPicker
           fromInclusive={period.fromInclusive}

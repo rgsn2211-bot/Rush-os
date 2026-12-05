@@ -1,3 +1,4 @@
+import type { FeeKind } from "@/lib/calculations/settlement-fees";
 /**
  * Shapes for the owner Profit / COGS / Losses reports. All money is integer
  * fils; every report covers one period [fromInclusive, toExclusive).
@@ -92,10 +93,22 @@ export interface ExpenseCategoryLine {
 }
 
 export interface FeeReport {
-  /** Delivery commission accrued per day from the owner-configured rates. */
+  /** Delivery commission accrued per day from the dated platform rates. */
   deliveryCommissionFils: number;
-  /** Recorded card/BenefitPay fee entries whose period ends in the range. */
+  /**
+   * Recorded fee entries that reduce profit, apportioned to this period.
+   * Everything except a per-order commission on a delivery platform, where the
+   * accrual above already carries the same money.
+   */
   recordedFeesFils: number;
+  /** The same figure grouped by kind, so the owner can see what they were. */
+  recordedFeesByKind: { kind: FeeKind; amountFils: number }[];
+  /**
+   * Recorded fees deliberately NOT deducted, because the accrual has them.
+   * Shown so adding the platform's statement up by hand reconciles, instead of
+   * looking like a charge was missed.
+   */
+  reconcilingOnlyFils: number;
   totalFils: number;
 }
 

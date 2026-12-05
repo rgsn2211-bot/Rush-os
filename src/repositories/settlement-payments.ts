@@ -12,6 +12,8 @@ export interface InsertSettlementPaymentInput {
   periodFrom?: string | null;
   periodTo?: string | null;
   feeType?: string | null;
+  feeKind?: string | null;
+  invoiceId?: string | null;
   note?: string | null;
   /** The bank's or platform's own reference for this payment. Advisory. */
   reference?: string | null;
@@ -39,6 +41,8 @@ export async function insertSettlementPayment(
       period_from: input.periodFrom ?? null,
       period_to: input.periodTo ?? null,
       fee_type: input.feeType ?? null,
+      fee_kind: input.feeKind ?? null,
+      invoice_id: input.invoiceId ?? null,
       note: input.note ?? null,
       reference: input.reference ?? null,
       created_by: input.createdBy,
@@ -177,6 +181,8 @@ function toSettlementPayment(row: any): SettlementPayment {
     periodFrom: row.period_from ?? null,
     periodTo: row.period_to ?? null,
     feeType: row.fee_type ?? null,
+    feeKind: row.fee_kind ?? null,
+    invoiceId: row.invoice_id ?? null,
     note: row.note ?? null,
     reference: row.reference ?? null,
     createdBy: row.created_by ?? null,

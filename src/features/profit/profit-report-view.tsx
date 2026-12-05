@@ -1,4 +1,5 @@
 import type { ProfitReport } from "@/types/reports";
+import { FEE_KIND_LABELS } from "@/lib/calculations/settlement-fees";
 import { formatFils } from "@/lib/calculations/currency";
 import { Card } from "@/components/ui/card";
 import { MetricCard } from "@/components/ui/metric-card";
@@ -442,18 +443,53 @@ export function ProfitReportView({ report }: { report: ProfitReport }) {
                   {money(fees.deliveryCommissionFils)} BHD
                 </span>
               </div>
-              <div className="border-line-2 flex items-center justify-between border-b px-5 py-3">
-                <span className="text-ink-2">
-                  Recorded card / BenefitPay fees
-                </span>
-                <span className="font-mono font-semibold">
-                  {money(fees.recordedFeesFils)} BHD
-                </span>
-              </div>
+              {/* Broken out by kind. A subscription, a marketing fee and a
+                  discount the shop funded used to be recorded as delivery
+                  "commission" and dropped from the P&L entirely, because the
+                  rule excluded the whole channel rather than the one kind the
+                  accrual already covers. */}
+              {fees.recordedFeesByKind.length > 0 ? (
+                fees.recordedFeesByKind.map((f) => (
+                  <div
+                    key={f.kind}
+                    className="border-line-2 flex items-center justify-between border-b px-5 py-3"
+                  >
+                    <span className="text-ink-2">{FEE_KIND_LABELS[f.kind]}</span>
+                    <span className="font-mono font-semibold">
+                      {money(f.amountFils)} BHD
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <div className="border-line-2 flex items-center justify-between border-b px-5 py-3">
+                  <span className="text-ink-2">Other recorded fees</span>
+                  <span className="font-mono font-semibold">
+                    {money(fees.recordedFeesFils)} BHD
+                  </span>
+                </div>
+              )}
               <div className="bg-bg flex items-center justify-between px-5 py-3 font-bold">
                 <span>Total fees</span>
                 <span className="font-mono">{money(fees.totalFils)} BHD</span>
               </div>
+              {fees.reconcilingOnlyFils > 0 && (
+                <div className="border-line-2 border-t px-5 py-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-ink-3">
+                      Recorded commission on orders, not counted again
+                    </span>
+                    <span className="text-ink-3 font-mono">
+                      {money(fees.reconcilingOnlyFils)} BHD
+                    </span>
+                  </div>
+                  <p className="text-ink-3 mt-1">
+                    Already inside the delivery commission above, which comes
+                    from your rates. It is listed so adding up a
+                    platform&apos;s statement by hand reconciles, not as a
+                    second deduction.
+                  </p>
+                </div>
+              )}
             </div>
           </SectionCard>
 

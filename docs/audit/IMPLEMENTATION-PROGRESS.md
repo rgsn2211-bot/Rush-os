@@ -1555,7 +1555,7 @@ corrections) stays skipped** pending separate approval.
 
 ### Migrations awaiting the owner's approval
 
-Nine new, plus one edited, all tested on the isolated cluster. **None is
+**Fourteen** new, plus one edited, all tested on the isolated cluster. **None is
 applied to production** (requirement 10).
 
 | Migration | What it adds |
@@ -1570,6 +1570,10 @@ applied to production** (requirement 10).
 | `20260803_dated_balance_check.sql` | `record_balance_check` (dated expectation), `delete_balance_check` |
 | `20260804_inventory_cost_history.sql` | `inventory_cost_history` + the three-step backfill |
 | `20260805_atomic_purchase_edit.sql` | `update_purchase_with_effects`, internal `apply_stock_delta` |
+| `20260806_cost_restatement.sql` | `cost_restatements`, `restatement_rows`, the three additive `inventory_usage` columns, apply/reverse functions |
+| `20260807_settlement_dates.sql` | `settlements.sales_date` NOT NULL, dated commission periods and payout dates, the `settlement_payments_dated` CHECK |
+| `20260808_delivery_rate_history.sql` | `fee_fils` split into `accrued_fee_fils` / `received_fee_fils`, `delivery_platform_rates`, `platform_rate_on`, rate snapshots on closing lines, `recompute_platform_commission` + reversal |
+| `20260809_platform_fee_kinds.sql` | `settlement_payments.fee_kind` + backfill, `platform_invoices`, `invoice_id` |
 
 `20260625_seed_and_complimentary.sql` is **modified**, not new (commit `96ca3fd`,
 to make the chain replayable from empty). It is idempotent and a no-op against a
@@ -1579,8 +1583,14 @@ and should be reviewed as one.
 Until they are applied, the features that depend on them cannot work against
 production: the PATCH route, the three-date expense form, the idempotency
 columns, atomic transfers, the audited delete, an uncounted drawer, atomic EOD
-approval, the dated balance check, the cost breakdown panel and atomic purchase
-editing.
+approval, the dated balance check, the cost breakdown panel, atomic purchase
+editing, cost restatement, dated settlement reports, rate history and the
+commission correction, and typed fee kinds with platform invoices.
+
+Three of them **rename or retype a column** (`spent_on` → `recognised_on`,
+`fee_fils` → `accrued_fee_fils`, `cash_counted_fils` made nullable) and so must
+be applied together with the application code that reads them; the rest are
+additive and can land independently.
 
 Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
 before touching routes or components — this Next.js version differs from
@@ -1774,7 +1784,144 @@ a Reverse action.
   restores both figures to the fil; a reversed recompute cannot be reversed
   twice; the per-order fee is charged per order.
 
+### B4-2 — the charges that were invisible to profit
+
+#### The problem
+
+The platform model could represent exactly one kind of deduction: a percentage
+plus a fixed fee, per order. Everything else a platform actually charges — the
+owner's 25 BHD/month Talabat subscription, marketing fees, merchant-funded
+discounts, a card processor's cut — had nowhere to go, so it was entered as a
+delivery "commission" entry.
+
+That made it **invisible**. `profit.ts` excluded every commission entry on the
+delivery channel from the P&L, and correctly so: the per-order commission is
+already inside `expected_fils`, and counting the entry too would deduct the same
+money twice. But the exclusion was by **channel**, and a subscription is not a
+per-order commission. **236,392 fils** of recorded Talabat and Beanz charges
+reduced no month's profit.
+
+The channel was never the right question. The question is what the charge *is*.
+
+#### `fee_kind`, and the rule that replaced the channel test
+
+`settlement_payments.fee_kind` types every charge: `order_commission`,
+`subscription`, `processing`, `marketing`, `promo_funded`, `other`. The P&L rule
+is now one predicate, in `src/lib/calculations/settlement-fees.ts`:
+
+```ts
+export function feeReachesPl(channel: LedgerChannel, kind: FeeKind | null) {
+  if (kind === null) return false;
+  return !(channel === "delivery" && kind === "order_commission");
+}
+```
+
+Only a *per-order delivery commission* is still excluded, because only that one
+is already in the accrual. A delivery subscription reduces profit. A card
+processing fee reduces profit, as it always did. Nothing else changed shape, so
+no closed month moves except by the charges that should have been in it.
+
+**The untyped row returns `false`.** A charge whose kind is unknown is not
+guessed at — guessing is what booked Keeta and Beanz at 0% commission. New rows
+cannot be untyped (`fee_kind` is required by the validator and by a CHECK), so
+this only governs anything the backfill could not classify.
+
+#### The backfill reads the owner's own wording, and refuses to invent
+
+`fee_type` was free text. The backfill matches it case-insensitively onto the
+preset labels and the words the owner actually typed, then:
+
+- a **non-delivery** charge with no recognisable label becomes `processing` — a
+  card or BenefitPay deduction is the processor's cut, and it already reduced
+  profit, so this changes no figure;
+- a **delivery** charge with no recognisable label becomes `order_commission` —
+  the status quo. It stays out of the P&L, so **no closed month moves on a
+  guess**. The owner can retype it, and then it counts.
+
+The alternative — defaulting unlabelled delivery charges to `other` so they
+count — would have silently re-opened months on an assumption. The backfill
+leaves the ambiguous ones where they were and the UI makes them visible.
+
+#### A CHECK constraint treats NULL as satisfied
+
+The constraint was written
+
+```sql
+CASE kind WHEN 'commission' THEN fee_kind IN ('order_commission', …) ELSE … END
+```
+
+and accepted an untyped commission. `NULL IN (…)` is NULL, not false, and
+Postgres accepts a row whose CHECK evaluates to NULL — so the single case the
+constraint existed to catch was the one case it let through. It now reads
+`fee_kind IS NOT NULL AND fee_kind IN (…)`.
+
+This is the **third** appearance of the same trap in this remediation: `<>`
+versus `IS DISTINCT FROM` in plpgsql assertions (106 comparisons), `IF NULL
+THEN` being false, and now a NULL CHECK passing. Each was caught by a negative
+test that asserted a write would be *refused*; none would have been caught by a
+test that only asserted correct writes succeed. The backfill test found this one:
+`ERROR: an untyped charge was accepted`.
+
+#### `platform_invoices`, with a derived status
+
+A light invoice entity — channel, platform, period, reference, total, note — so
+a statement can be reconciled against the charges entered from it. Charges link
+to it through `settlement_payments.invoice_id`.
+
+**Deviation from the plan, deliberate.** The plan said "pending/partial/settled
+status". It is **derived**, not stored: `invoiceStatus(totalFils, recordedFils)`
+reads the linked lines. A stored status is a second copy of a sum, and this
+codebase has already been bitten twice by two columns that mean the same thing
+drifting apart (`fee_fils` serving both accrual and receipt; `spent_on` versus
+the movement date). A derived status cannot say "settled" while the lines say
+otherwise.
+
+#### Changes
+
+- **`supabase/migrations/20260809_platform_fee_kinds.sql`** — `fee_kind` with the
+  wording-based backfill and the CHECK above; `platform_invoices` (RLS
+  owner-only); `settlement_payments.invoice_id`.
+- **`src/lib/calculations/settlement-fees.ts`** (new, replaces
+  `src/lib/settlement-fees.ts`) — `feeReachesPl`, `invoiceStatus`, the kind
+  vocabulary with labels, hints and per-channel subsets. 14 tests.
+- **`src/services/profit.ts`** — fees filtered by `feeReachesPl`, apportioned by
+  day through B4-4's `apportionToPeriod`, broken out per kind, with the excluded
+  per-order commissions totalled separately as `reconcilingOnlyFils`.
+- **`src/services/money.ts`** — `getPlatformInvoices`, `recordPlatformInvoice`,
+  `removePlatformInvoice`.
+- **`src/repositories/platform-invoices.ts`** (new);
+  `src/repositories/settlement-payments.ts` maps the two new columns.
+- **`src/lib/validators/money.ts`** — `feeKind` **required** on a commission
+  entry, optional `invoiceId`; `platformInvoiceCreateSchema`.
+- **`src/app/api/money/invoices/route.ts`** (new).
+- **UI** — the commission form picks a kind, shows a hint, and states in words
+  whether the charge **will** or **will NOT** reduce profit before it is saved;
+  a free-text "Their wording" field keeps the statement's own language.
+  `src/features/delivery/invoice-panel.tsx` (new) shows billed versus recorded
+  versus unaccounted per invoice. The Profit page lists fees by kind with a
+  reconciliation footer naming what is not counted again.
+- **`src/types/reports.ts`**, **`src/types/money.ts`** — the new shapes.
+
+#### Verification of B4-2
+
+- Typecheck clean, lint 0 errors (3 pre-existing warnings), **473 tests in 48
+  files** (14 new fee-rule tests, 6 new profit cases), **11 SQL files** green,
+  **4 backfill files** green including the new `fee_kinds.sql`, types regenerated
+  from the isolated cluster (36 tables), `next build` compiles.
+- **The double-counting guard holds both ways.** "lowers net profit by the newly
+  visible charges, once" asserts a subscription reduces profit by its own amount
+  and no more; "still does not count a recorded per-order commission twice"
+  asserts the accrual is not joined by the entry. Reverting `feeReachesPl` to the
+  old channel test fails the first; making it return `true` for everything fails
+  the second.
+- The backfill test proves the preset labels and the owner's own wording are both
+  read, that an ambiguous delivery charge is left where it was, that payouts stay
+  untyped, and — three negative cases — that an untyped charge, a payout carrying
+  a kind, and an unknown kind are all refused.
+
 ### Remaining in Phase 8
 
-B4-2 (typed fee kinds that reach the P&L, `platform_invoices`), then B4-1
-(payouts retire accruals, real receivables, +B0 atomicity).
+B4-1: payouts retire accruals, real receivables per channel and platform,
+`removeSettlement` reversing its bank cash-in, `source_id` on
+`settlement_reconcile` movements, the BenefitPay investigation note, +B0
+atomicity for reconciliation.

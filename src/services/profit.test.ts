@@ -236,6 +236,7 @@ function seedDb(): FakeDb {
         period_from: "2026-07-01",
         period_to: "2026-07-15",
         fee_type: "Processing fee",
+        fee_kind: "processing",
       },
       // Delivery recorded commission must NOT double-count with the accrual.
       {
@@ -247,6 +248,7 @@ function seedDb(): FakeDb {
         period_from: "2026-07-01",
         period_to: "2026-07-15",
         fee_type: "Commission",
+        fee_kind: "order_commission",
       },
     ],
     cash_movements: [
@@ -507,6 +509,7 @@ describe("recorded fees are apportioned across the months they cover", () => {
           period_from: "2026-10-25",
           period_to: "2026-11-05",
           fee_type: "Processing fee",
+          fee_kind: "processing",
         },
       ],
     });
@@ -559,10 +562,171 @@ describe("recorded fees are apportioned across the months they cover", () => {
       period_from: "2026-10-01",
       period_to: "2026-10-31",
       fee_type: "Commission",
+      fee_kind: "order_commission",
       created_at: "2026-11-01T00:00:00Z",
       updated_at: "2026-11-01T00:00:00Z",
     });
     const oct = await getProfitReport(asClient(f), OCT);
     expect(oct.fees.recordedFeesFils).toBe(7000);
+  });
+});
+
+/**
+ * A platform charge that is not a per-order commission must reduce profit.
+ *
+ * Before B4-2 the P&L dropped EVERY recorded delivery commission entry, because
+ * the per-order commission is already accrued at EOD. That was right for the
+ * commission and wrong for everything else: with nowhere else to put them, a
+ * Talabat subscription, a marketing fee and merchant-funded discounts were all
+ * recorded as delivery "commission" — and 236,392 fils of recorded Talabat and
+ * Beanz charges reduced profit by nothing at all.
+ */
+describe("typed platform fees reach the P&L — except the one that is accrued", () => {
+  const PERIOD_OCT = resolvePeriod("2026-10-01", "2026-10-31");
+
+  function seedFees(entries: Record<string, unknown>[]) {
+    return makeFakeDb({
+      daily_closings: [
+        {
+          id: "c1",
+          report_date: "2026-10-15",
+          status: "approved",
+          total_orders: 10,
+          discount_fils: 0,
+          cash_sales_fils: 0,
+          cash_orders: 0,
+          card_sales_fils: 0,
+          card_orders: 0,
+          benefitpay_sales_fils: 0,
+          benefitpay_orders: 0,
+          delivery_sales_fils: 100000,
+          gross_sales_fils: 100000,
+        },
+      ],
+      settlements: [
+        {
+          id: "s1",
+          channel: "delivery",
+          platform: "Talabat",
+          period_label: "2026-10-15",
+          sales_date: "2026-10-15",
+          expected_fils: 75000,
+          accrued_fee_fils: 25000,
+          received_fee_fils: null,
+          actual_fils: null,
+          received_on: null,
+          gross_fils: 100000,
+          source_closing_id: "c1",
+          auto_created: true,
+          status: "pending",
+        },
+      ],
+      settlement_payments: entries,
+    });
+  }
+
+  const feeRow = (over: Record<string, unknown>) => ({
+    id: `f-${Math.random().toString(36).slice(2)}`,
+    channel: "delivery",
+    platform: "Talabat",
+    kind: "commission",
+    period_from: "2026-10-01",
+    period_to: "2026-10-31",
+    created_at: "2026-11-01T00:00:00Z",
+    updated_at: "2026-11-01T00:00:00Z",
+    ...over,
+  });
+
+  it("counts a monthly subscription", async () => {
+    // The owner's real Talabat charge: 25.000 BHD a month, previously invisible.
+    const report = await getProfitReport(
+      asClient(
+        seedFees([feeRow({ amount_fils: 25000, fee_kind: "subscription" })]),
+      ),
+      PERIOD_OCT,
+    );
+    expect(report.fees.recordedFeesFils).toBe(25000);
+    expect(report.fees.totalFils).toBe(25000 + 25000);
+  });
+
+  it("counts marketing and merchant-funded discounts", async () => {
+    const report = await getProfitReport(
+      asClient(
+        seedFees([
+          feeRow({ amount_fils: 8000, fee_kind: "marketing" }),
+          feeRow({ amount_fils: 3000, fee_kind: "promo_funded" }),
+        ]),
+      ),
+      PERIOD_OCT,
+    );
+    expect(report.fees.recordedFeesFils).toBe(11000);
+  });
+
+  it("still does not count a recorded per-order commission twice", async () => {
+    // The accrual is 25 000. Recording the platform's own commission line as
+    // well must not make it 50 000 — requirement 7.
+    const report = await getProfitReport(
+      asClient(
+        seedFees([feeRow({ amount_fils: 25000, fee_kind: "order_commission" })]),
+      ),
+      PERIOD_OCT,
+    );
+    expect(report.fees.deliveryCommissionFils).toBe(25000);
+    expect(report.fees.recordedFeesFils).toBe(0);
+    expect(report.fees.totalFils).toBe(25000);
+    // And it is shown, so adding the statement up by hand reconciles.
+    expect(report.fees.reconcilingOnlyFils).toBe(25000);
+  });
+
+  it("breaks the fees out by kind, summing to the recorded total", async () => {
+    const report = await getProfitReport(
+      asClient(
+        seedFees([
+          feeRow({ amount_fils: 25000, fee_kind: "subscription" }),
+          feeRow({ amount_fils: 8000, fee_kind: "marketing" }),
+          feeRow({ amount_fils: 25000, fee_kind: "order_commission" }),
+        ]),
+      ),
+      PERIOD_OCT,
+    );
+    expect(report.fees.recordedFeesByKind).toEqual([
+      { kind: "subscription", amountFils: 25000 },
+      { kind: "marketing", amountFils: 8000 },
+    ]);
+    const summed = report.fees.recordedFeesByKind.reduce(
+      (a, b) => a + b.amountFils,
+      0,
+    );
+    expect(summed).toBe(report.fees.recordedFeesFils);
+  });
+
+  it("lowers net profit by the newly visible charges, once", async () => {
+    const without = await getProfitReport(asClient(seedFees([])), PERIOD_OCT);
+    const withFee = await getProfitReport(
+      asClient(
+        seedFees([feeRow({ amount_fils: 25000, fee_kind: "subscription" })]),
+      ),
+      PERIOD_OCT,
+    );
+    expect(without.summary.netProfitFils - withFee.summary.netProfitFils).toBe(
+      25000,
+    );
+  });
+
+  it("counts a card processing fee as it always did", async () => {
+    const report = await getProfitReport(
+      asClient(
+        seedFees([
+          feeRow({
+            channel: "card",
+            platform: null,
+            amount_fils: 4000,
+            fee_kind: "processing",
+          }),
+        ]),
+      ),
+      PERIOD_OCT,
+    );
+    expect(report.fees.recordedFeesFils).toBe(4000);
   });
 });

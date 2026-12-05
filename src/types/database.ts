@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 35 tables, 4 views, 3 enums, 16 functions.
+ * 36 tables, 4 views, 3 enums, 16 functions.
  */
 
 export type Json =
@@ -858,6 +858,50 @@ export interface Database {
           restatement_id?: string | null;
         };
       };
+      platform_invoices: {
+        Row: {
+          id: string;
+          platform_id: string | null;
+          channel: string;
+          platform: string | null;
+          period_from: string;
+          period_to: string;
+          reference: string | null;
+          total_fils: number;
+          note: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          platform_id?: string | null;
+          channel: string;
+          platform?: string | null;
+          period_from: string;
+          period_to: string;
+          reference?: string | null;
+          total_fils: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          platform_id?: string | null;
+          channel?: string;
+          platform?: string | null;
+          period_from?: string;
+          period_to?: string;
+          reference?: string | null;
+          total_fils?: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+      };
       pos_imports: {
         Row: {
           id: string;
@@ -1330,6 +1374,8 @@ export interface Database {
           updated_at: string;
           reference: string | null;
           idempotency_key: string | null;
+          fee_kind: string | null;
+          invoice_id: string | null;
         };
         Insert: {
           id?: string;
@@ -1347,6 +1393,8 @@ export interface Database {
           updated_at?: string;
           reference?: string | null;
           idempotency_key?: string | null;
+          fee_kind?: string | null;
+          invoice_id?: string | null;
         };
         Update: {
           id?: string;
@@ -1364,6 +1412,8 @@ export interface Database {
           updated_at?: string;
           reference?: string | null;
           idempotency_key?: string | null;
+          fee_kind?: string | null;
+          invoice_id?: string | null;
         };
       };
       settlements: {

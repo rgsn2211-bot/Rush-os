@@ -96,6 +96,7 @@ describe("settlement ledger — running total", () => {
         periodFrom: "2026-07-01",
         periodTo: "2026-07-10",
         feeType: "Processing fee",
+        feeKind: "processing",
       },
       OWNER,
     );
@@ -299,6 +300,7 @@ describe("settlement ledger — dated", () => {
         periodFrom: "2026-10-25",
         periodTo: "2026-11-05",
         feeType: "Commission",
+        feeKind: "order_commission",
       },
       OWNER,
     );
@@ -327,6 +329,7 @@ describe("settlement ledger — dated", () => {
         periodFrom: "2026-10-25",
         periodTo: "2026-11-05",
         feeType: "Commission",
+        feeKind: "order_commission",
       },
       OWNER,
     );

@@ -72,14 +72,18 @@ BEGIN
   -- problem this migration avoids.
   -- The commission carries an invoice period, which 20260807_settlement_dates
   -- now requires of every commission entry: a fee with no dates belongs to no
-  -- reporting period and so reduces no month's profit.
+  -- reporting period and so reduces no month's profit. It also carries a
+  -- fee_kind, required by 20260809_platform_fee_kinds: an untyped charge cannot
+  -- be told from a per-order commission, and the two are treated differently by
+  -- the P&L. A card charge is the processor's cut.
   INSERT INTO settlement_payments
     (channel, kind, amount_fils, received_on, reference, created_by)
   VALUES ('card', 'payout', 5000, '2026-11-26', 'BNK-0001', v_owner);
   INSERT INTO settlement_payments
-    (channel, kind, amount_fils, period_from, period_to, reference, created_by)
-  VALUES ('card', 'commission', 400, '2026-11-01', '2026-11-26', 'BNK-0001',
-          v_owner);
+    (channel, kind, fee_kind, amount_fils, period_from, period_to, reference,
+     created_by)
+  VALUES ('card', 'commission', 'processing', 400, '2026-11-01', '2026-11-26',
+          'BNK-0001', v_owner);
   SELECT count(*) INTO v_n FROM settlement_payments WHERE reference = 'BNK-0001';
   IF v_n IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'reference is being enforced as unique; it must only advise';

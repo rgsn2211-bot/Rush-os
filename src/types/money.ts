@@ -1,3 +1,7 @@
+import type {
+  FeeKind,
+  InvoiceStatus,
+} from "@/lib/calculations/settlement-fees";
 /** Owner-only financial domain types (Money module). All money is integer fils. */
 
 export type PaymentMethod = "Cash" | "Card" | "Bank transfer" | "BenefitPay";
@@ -192,8 +196,15 @@ export interface SettlementPayment {
   /** commission: date range the fee applies to. */
   periodFrom: string | null;
   periodTo: string | null;
-  /** commission: owner-picked label for the fee. */
+  /** commission: owner-picked label for the fee. Descriptive only. */
   feeType: string | null;
+  /**
+   * commission: what kind of charge it is. This, not the channel, decides
+   * whether it reduces profit — see `feeReachesPl`. Null on payouts.
+   */
+  feeKind: FeeKind | null;
+  /** The platform statement this charge came on, if the owner recorded one. */
+  invoiceId: string | null;
   note: string | null;
   /**
    * The bank's or platform's own reference for this payment, if the owner typed
@@ -260,4 +271,33 @@ export interface MoneySummary {
   expensesMonthFils: number;
   /** Inventory purchases recorded this calendar month. */
   inventoryPurchasesMonthFils: number;
+}
+
+/** A platform statement as stored. */
+export interface PlatformInvoiceRow {
+  id: string;
+  platformId: string | null;
+  channel: LedgerChannel;
+  platform: string | null;
+  periodFrom: string;
+  periodTo: string;
+  /** The platform's own invoice number. Advisory, never unique. */
+  reference: string | null;
+  totalFils: number;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/**
+ * A statement with what has been recorded against it.
+ *
+ * `status` and `recordedFils` are derived from the fee entries pointing at the
+ * invoice, never stored — a stored status is a second copy of a sum.
+ */
+export interface PlatformInvoice extends PlatformInvoiceRow {
+  recordedFils: number;
+  outstandingFils: number;
+  status: InvoiceStatus;
+  entries: SettlementPayment[];
 }

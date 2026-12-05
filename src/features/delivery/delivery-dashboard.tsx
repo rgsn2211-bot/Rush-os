@@ -7,10 +7,15 @@ import type {
   DeliveryPlatformRate,
 } from "@/types/delivery";
 import type { ReactNode } from "react";
-import type { Settlement, SettlementLedger } from "@/types/money";
+import type {
+  PlatformInvoice,
+  Settlement,
+  SettlementLedger,
+} from "@/types/money";
 import { formatFils } from "@/lib/calculations/currency";
 import { PageHeader } from "@/components/ui/page-header";
 import { RateHistoryPanel } from "@/features/delivery/rate-history-panel";
+import { InvoicePanel } from "@/features/delivery/invoice-panel";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -29,6 +34,7 @@ interface Props {
   toExclusive: string;
   ratesByPlatform: Record<string, DeliveryPlatformRate[]>;
   recomputes: CommissionRecompute[];
+  invoices: PlatformInvoice[];
 }
 
 type Tab = "settings" | "report" | "settlement";
@@ -48,6 +54,7 @@ export function DeliveryDashboard({
   toExclusive,
   ratesByPlatform,
   recomputes,
+  invoices,
 }: Props) {
   const [tab, setTab] = useState<Tab>("settings");
   const [editing, setEditing] = useState<DeliveryPlatform | null>(null);
@@ -109,6 +116,7 @@ export function DeliveryDashboard({
         <>
           <div className="mb-4">{periodPicker}</div>
           <SettlementLedgerView channel="delivery" ledgers={ledgers} />
+          <InvoicePanel platforms={platforms} invoices={invoices} />
         </>
       )}
     </div>
