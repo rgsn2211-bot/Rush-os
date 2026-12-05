@@ -1532,31 +1532,6 @@ basis is the default, and the original stays readable — is met.
 
 ---
 
-## Next step
-
-**Phase 9 — liabilities and reporting (B5-1, B5-2, B5-3).**
-
-- **B5-1** dated opening balances per account (`account_opening_balances`), as a
-  general accounting feature: a new financial year, a new account, a register
-  float. **Explicitly not** for the current discrepancy — A1 showed the register
-  reconciles without one, and none is to be invented.
-- **B5-2** expense payment states and real A/P (expenses have no paid flag at
-  all today, so an unpaid bill either is invisible or debits cash immediately);
-  typed owner contribution and withdrawal (517.060 BHD of injections are
-  free-text movements and a 20 BHD draw sits in `register_cash_outs` as "sent
-  boss benefit"); bank reconciliation as a first-class feature with as-of
-  balances; period close and lock.
-- **B5-3** rename "Gross sales" (it sums tendered amounts — it is net revenue);
-  decide and document `revenue.discountFils` (681.291 BHD captured) and
-  `cashVarianceFils`, both displayed but absent from the rollup; missing-COGS
-  and incomplete-closing warnings; packaging cost (only 4 packaging items appear
-  in any recipe across 151 products); one expense-category vocabulary; and the
-  `timestamptz`-versus-naive-date comparisons in `complimentary.ts` and
-  `waste.ts` that shift their window by 3 hours.
-
-Then **Phase 10 (B6)**. **Phase 5 (Part A historical corrections) stays skipped**
-pending separate explicit approval.
-
 ## Phase 8 — Delivery platform accounting (B4) · COMPLETE
 
 Roadmap order: B4-4 → B4-3 → B4-2 → B4-1 (+B0 for reconciliation). Dates first,
@@ -2091,3 +2066,162 @@ and settlement accounting now has: a date on every row a report filters on, the
 rate that applied on the day, a type on every charge that decides one way
 whether it is additional to the accrual, and a receivable that names the days
 behind it.
+
+## Phase 9 — Liabilities and reporting (B5) · IN PROGRESS
+
+### B5-1 — a dated opening balance per account · COMPLETE
+
+A general accounting feature: onboarding an account that already held
+something, recording the float the register started with, opening a new set of
+books. A ledger that starts at zero can only describe money it has watched move.
+
+**It seeds nothing, and that is the point.** The audit established that the
+register reconciles to the fil from its recorded movements alone
+(558,200 + 517,060 − 99,500 − 526,165 − 491,024 = −41,429), and the roadmap is
+unambiguous that no opening balance or plug figure is to be invented to make the
+numbers agree. Both accounts begin with none. The panel says in as many words
+that an opening balance is not for closing a gap — a balance check is, and it
+records what the difference was — because an invented opening figure is one no
+later count can tell apart from real cash.
+
+#### It posts a cash movement, and that is why it is correct everywhere
+
+Every account balance in this codebase derives from `cash_movements`:
+`getCashPosition`, `getRegisterBalance`, `getBankBalance`, `getBalanceAsOf`, the
+drawer reconciliation and the closing's expected cash all sum that one table. An
+opening balance held only in a table of its own would have to be added to each
+by hand, and the first reader that forgot it would report a different balance for
+the same account than its neighbour — the exact divergence under remediation.
+
+So the declaration lives in `account_opening_balances` with its author, date and
+note, and posts one tagged `opening_balance` movement. Every balance path picks
+it up with no change at all. That is the shape `balance_adjustments` already
+uses and the pattern the roadmap asks to be reused. The movement carries
+`affects_pl = false`: writing down what was already in the till is not a month's
+income.
+
+#### One per account, not one per period — a deviation, with a reason
+
+The roadmap described a dated opening balance "for starting a new financial
+year". In a continuous ledger a second one **double-counts**: the new year's
+opening figure *is* the old year's closing figure, already present as the
+movements that produced it, so adding it again overstates the account by a whole
+year's trading.
+
+`UNIQUE (account)` makes that impossible rather than merely discouraged, and
+`record_opening_balance` upserts — a change replaces the declaration and
+rewrites its single movement. What a year boundary actually needs is a period
+close and lock, which is B5-2's job. The date is kept and load-bearing: a
+balance as at a day before the float existed must not include it.
+
+Replacing rewrites rather than posting a reversal pair, for the same reason as
+the expense edit in B2-1: a reversal dated today would leave every historical
+balance between the two dates wrong, and three ledger rows to say "the till
+started with 50" is unreadable for a daily user.
+
+#### Zero is an answer
+
+`amount_fils = 0` is recorded as a declaration and posts no movement. It means
+the owner checked and the account started empty, which is not the same as never
+having set one — the same distinction B2-6 preserves for a legitimate zero cash
+count (requirement 4). A negative is accepted on either account, because a bank
+account can genuinely open overdrawn and refusing it would be a rule about
+reality rather than about accounting.
+
+#### Changes
+
+- **`supabase/migrations/20260811_opening_balances.sql`** (new) —
+  `account_opening_balances` (RLS owner-only, `UNIQUE (account)`),
+  `record_opening_balance` (upsert + movement rewrite, one transaction),
+  `delete_opening_balance` (reverses the movement).
+- **`src/repositories/opening-balances.ts`** (new).
+- **`src/services/money.ts`** — `getOpeningBalances` (answers for both accounts
+  whether or not either has one), `setOpeningBalance`, `removeOpeningBalance`;
+  `opening_balance` added to `describeSource` so B2-3's refusal names it.
+- **`src/lib/validators/money.ts`** — `openingBalanceSchema`, the one money
+  field in the file that is deliberately signed.
+- **`src/app/api/money/opening-balance/route.ts`** (new) — PUT and DELETE.
+- **`src/features/money/opening-balance-panel.tsx`** (new) — on the existing
+  Adjust Balances page, beside the balance check, because the two answer
+  neighbouring questions. No new route or nav (requirement 5).
+
+#### Verification of B5-1
+
+- Typecheck clean, lint 0 errors (4 warnings, 3 pre-existing), **494 tests in 49
+  files**, **13 SQL files** green including the new `opening_balance.sql` (11
+  cases), 5 backfill files green, types regenerated from the isolated cluster
+  (38 tables, 23 functions), `next build` compiles.
+- The SQL cases prove: the migration invents none; one posts exactly one tagged
+  movement and moves the balance by the ledger route; it never affects profit; a
+  float is invisible to a balance as at a date before it existed; **a second
+  entry replaces rather than stacks**, leaving one movement and the balance up by
+  the new figure only; zero is recorded and posts nothing; a negative posts an
+  `out`; an unknown account is refused; removing it returns the account to
+  exactly its earlier figure; deleting a missing one says so; and a worker is
+  blocked under a real role switch with the functions granted rather than public.
+
+### Remaining in Phase 9
+
+B5-2 (expense payment states and real A/P, typed owner capital, bank
+reconciliation, period close and lock), then B5-3 (reporting corrections).
+
+### Migrations awaiting the owner's approval
+
+**Sixteen** new, plus one edited, all tested on the isolated cluster. **None is
+applied to production** (requirement 10).
+
+| Migration | What it adds |
+|---|---|
+| `20260727_expense_edit.sql` | `expense_edits`, the atomic edit function, drops the `method` default |
+| `20260728_expense_three_dates.sql` | `recognised_on` / `due_on` / `paid_on` + backfill |
+| `20260729_idempotency_and_references.sql` | idempotency keys and payment references |
+| `20260730_atomic_cash_transfer.sql` | `transfer_register_to_bank` |
+| `20260731_expense_audit_integrity.sql` | append-only audit trail, audited delete |
+| `20260801_optional_cash_count.sql` | `cash_counted_fils` nullable + the variance-needs-a-count CHECK |
+| `20260802_atomic_closing_approval.sql` | `approve_daily_closing`, `update_daily_closing_with_effects`, internal `post_closing_effects` |
+| `20260803_dated_balance_check.sql` | `record_balance_check` (dated expectation), `delete_balance_check` |
+| `20260804_inventory_cost_history.sql` | `inventory_cost_history` + the three-step backfill |
+| `20260805_atomic_purchase_edit.sql` | `update_purchase_with_effects`, internal `apply_stock_delta` |
+| `20260806_cost_restatement.sql` | `cost_restatements`, `restatement_rows`, the three additive `inventory_usage` columns, apply/reverse functions |
+| `20260807_settlement_dates.sql` | `settlements.sales_date` NOT NULL, dated commission periods and payout dates, the `settlement_payments_dated` CHECK |
+| `20260808_delivery_rate_history.sql` | `fee_fils` split into `accrued_fee_fils` / `received_fee_fils`, `delivery_platform_rates`, `platform_rate_on`, rate snapshots on closing lines, `recompute_platform_commission` + reversal |
+| `20260809_platform_fee_kinds.sql` | `settlement_payments.fee_kind` + backfill, `platform_invoices`, `invoice_id` |
+| `20260810_settlement_allocations.sql` | `actual_fils` → `retired_fils` + the status CHECK, `settlement_allocations`, `fee_is_additional_to_accrual`, allocate / unallocate / delete functions, historical replay |
+| `20260811_opening_balances.sql` | `account_opening_balances` (one per account), `record_opening_balance`, `delete_opening_balance`. **Seeds nothing.** |
+
+`20260625_seed_and_complimentary.sql` is **modified**, not new (commit `96ca3fd`,
+to make the chain replayable from empty). It is idempotent and a no-op against a
+database that already has it applied, but it is a change to an applied migration
+and should be reviewed as one.
+
+Until they are applied, the features that depend on them cannot work against
+production: the PATCH route, the three-date expense form, the idempotency
+columns, atomic transfers, the audited delete, an uncounted drawer, atomic EOD
+approval, the dated balance check, the cost breakdown panel, atomic purchase
+editing, cost restatement, dated settlement reports, rate history and the
+commission correction, typed fee kinds with platform invoices, receipts
+retiring accrued days, and opening balances.
+
+Four of them **rename or retype a column** (`spent_on` → `recognised_on`,
+`fee_fils` → `accrued_fee_fils`, `actual_fils` → `retired_fils`,
+`cash_counted_fils` made nullable) and so must
+be applied together with the application code that reads them; the rest are
+additive and can land independently.
+
+Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
+before touching routes or components — this Next.js version differs from
+training data.
+
+---
+
+## Next step
+
+**Phase 9 / B5-2** — expense payment states and real accounts payable (expenses
+have no paid flag at all today, so an unpaid bill either is invisible or debits
+cash immediately); typed owner contribution and withdrawal (517.060 BHD of
+injections are free-text movements and a 20 BHD draw sits in
+`register_cash_outs` as "sent boss benefit"); bank reconciliation as a
+first-class feature with as-of balances; period close and lock.
+
+Then **B5-3** (reporting corrections) and **Phase 10 (B6)**. **Phase 5 (Part A
+historical corrections) stays skipped** pending separate explicit approval.
