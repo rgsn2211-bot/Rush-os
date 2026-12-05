@@ -3,7 +3,11 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { requireOwner } from "@/lib/auth";
 import { getItem, getItemDeletionImpact } from "@/services/inventory";
-import { getItemCostBreakdown } from "@/services/inventory-costing";
+import {
+  getHighestPurchaseRateFils,
+  getItemCostBreakdown,
+} from "@/services/inventory-costing";
+import { getRestatementsForItem } from "@/services/cost-restatement";
 import { formatFils, formatFilsRate } from "@/lib/calculations/currency";
 import { effectiveUnitCostFils } from "@/lib/calculations/costing";
 import { PageHeader } from "@/components/ui/page-header";
@@ -12,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DeleteItemButton } from "@/features/inventory/delete-item-button";
 import { CostBreakdown } from "@/features/inventory/cost-breakdown";
+import { RestatementPanel } from "@/features/profit/restatement-panel";
 
 export default async function InventoryItemPage({
   params,
@@ -25,10 +30,13 @@ export default async function InventoryItemPage({
   const item = await getItem(db, id);
   if (!item) notFound();
 
-  const [impact, breakdown] = await Promise.all([
-    getItemDeletionImpact(db, id),
-    getItemCostBreakdown(db, id),
-  ]);
+  const [impact, breakdown, highestPurchaseFils, restatements] =
+    await Promise.all([
+      getItemDeletionImpact(db, id),
+      getItemCostBreakdown(db, id),
+      getHighestPurchaseRateFils(db, id),
+      getRestatementsForItem(db, id),
+    ]);
 
   const unitCost = effectiveUnitCostFils(
     { baseQty: item.stockBaseQty, valueFils: item.stockValueFils },
@@ -271,6 +279,20 @@ export default async function InventoryItemPage({
           />
         </div>
       )}
+
+      {/* Re-cost the past. Below the breakdown, because the breakdown is what
+          shows the average is wrong in the first place. */}
+      <div className="mt-5">
+        <RestatementPanel
+          itemId={item.id}
+          itemName={item.name}
+          baseUnit={item.baseUnit}
+          currentRateFils={unitCost}
+          costingMethod={item.costingMethod}
+          highestPurchaseFils={highestPurchaseFils}
+          history={restatements}
+        />
+      </div>
 
       {impact && (
         <Card className="mt-5">

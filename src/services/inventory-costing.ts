@@ -119,6 +119,33 @@ export async function getItemCostBreakdown(
   };
 }
 
+/**
+ * The highest price per base unit ever paid for an item, from its cost history.
+ *
+ * The one figure that makes a wrong average self-evident: a weighted average
+ * cannot exceed the highest price ever paid, so an average above this came from
+ * a count revaluing stock in place or from seeded opening stock — and every
+ * past sale of the item is mis-costed. Three items are in that state.
+ *
+ * Null when no purchase in the history carries a usable rate.
+ */
+export async function getHighestPurchaseRateFils(
+  db: SupabaseClient,
+  itemId: string,
+): Promise<number | null> {
+  const item = await getInventoryItem(db, itemId);
+  if (!item) return null;
+  const rows = annotateCostHistory(await listCostHistory(db, itemId), {
+    unitsPerPurchase: item.unitsPerPurchase,
+    basePerStock: item.basePerStock,
+  });
+  return rows.reduce<number | null>((max, r) => {
+    if (r.sourceType !== "purchase" || r.perBaseFils === null) return max;
+    if (r.perBaseFils <= 0) return max;
+    return max === null || r.perBaseFils > max ? r.perBaseFils : max;
+  }, null);
+}
+
 /** Quantities are numeric, so compare them with a tolerance, not with ===. */
 function closeTo(a: number, b: number): boolean {
   if (a === b) return true;

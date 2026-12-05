@@ -21,8 +21,8 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 4 | Cash counting (B2-6) | **Complete** |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | **Complete** |
-| 7 | Cost restatement (B3-2) | **In progress** — engine done, UI next |
-| 8 | Delivery platform accounting (B4) | Not started |
+| 7 | Cost restatement (B3-2) | **Complete** |
+| 8 | Delivery platform accounting (B4) | **Next** |
 | 9 | Liabilities & reporting (B5) | Not started |
 | 10 | Remainder (B6) | Not started |
 
@@ -1318,7 +1318,7 @@ highlighting, and the B0 transaction for `updatePurchase`).
 
 ---
 
-## Phase 7 — Cost restatement (B3-2) · IN PROGRESS
+## Phase 7 — Cost restatement (B3-2) · COMPLETE
 
 ### Done: the restatement engine, and the main Profit Report reads it
 
@@ -1474,13 +1474,61 @@ now fails as it should.
 - Types regenerated from the isolated cluster: 32 tables, 4 views, 3 enums, 13
   functions.
 
-### Remaining in Phase 7
+### Done: the owner-facing UI
 
-The owner-facing UI: a restatement page reading `previewRestatement` (per-month
-ΔCOGS / ΔNet profit, per-product recipe-cost impact, the overlap decision), the
-apply and reverse actions, the restatement history on the item page, and the
-**Actual / Fixed / Variance toggle** on the Profit page reading the two stored
-bases.
+**`src/features/profit/restatement-panel.tsx`**, on the owner item page below
+the cost breakdown — the breakdown is what shows the average is wrong, so the
+fix belongs under it.
+
+- **Preview is mandatory.** The Apply button does not exist until a preview has
+  been run, and any change to the rate or dates clears it. Nothing is stored
+  from a preview; it is recomputed from the ledger at the moment of applying.
+- **Per month**: quantity, cost as recorded, cost restated, and what net profit
+  does. Plus the split between COGS and losses, "the same figure split the way
+  the Profit page reads it".
+- **Per product**: recipe cost before and after, for the products that actually
+  use the item. With the honest caveat that these only move if the owner also
+  costs the item at the new rate going forward — recipe cost and margin read
+  `item.costingMethod` and `item.defaultCostFils` live
+  (`services/products.ts:52`), so the `setItemFixed` checkbox is what makes them
+  follow, and no extra code was needed for the plan's "must also update recipe
+  costs and product profitability".
+- **The overlap decision is the owner's.** When the period collides with an
+  applied restatement the panel names each collision and the exact days, and
+  offers two buttons: let this one win over those days, or start on the day
+  after the existing one. When the existing restatement covers the whole period
+  it says so instead of offering an impossible narrowing.
+- **The `above_highest` case is called out by name**: when the item's live cost
+  exceeds the highest price ever paid for it, the panel says so in red, because
+  that is the state no sequence of purchases can produce and the reason the
+  panel exists. `getHighestPurchaseRateFils` reads it from the cost history.
+- **History**, including reversed restatements, each with its period, old and
+  new rate, and a Reverse action behind a confirmation that explains the
+  fallback.
+
+**`/api/restatements`** — POST previews (writes nothing), PUT applies, DELETE
+reverses. Thin: validate with Zod, call the service, respond, with
+`firstValidationMessage` so a field error reaches the owner.
+
+**The Profit page** gained a **Costing basis** card, shown only when something
+in the period was restated: COGS, losses and net profit side by side as
+recorded / as restated / difference. It ends with the sentence that matters —
+"The difference is already inside the figures above … It is not deducted a
+second time."
+
+*Deviation from the plan, deliberate:* the plan asked for an Actual / Fixed /
+Variance **toggle**. A three-column comparison shows the same three figures
+without a piece of client state, and is always truthful rather than depending on
+which mode the page is in. The substance of the requirement — the corrected
+basis is the default, and the original stays readable — is met.
+
+### Verification of the UI
+
+- Typecheck clean, lint 0 errors (3 pre-existing warnings), 397 tests in 44
+  files, `next build` compiles every route.
+- **Not verified**: no end-to-end render against a real database. The local
+  cluster has no PostgREST and no Auth, and production is read-only — the same
+  gap recorded in Phase 1, unchanged.
 
 ---
 

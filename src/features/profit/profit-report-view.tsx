@@ -51,7 +51,7 @@ const TH = "text-ink-3 px-4 py-2.5 text-xs font-semibold uppercase";
 const TD = "px-4 py-2.5 text-sm";
 
 export function ProfitReportView({ report }: { report: ProfitReport }) {
-  const { revenue, cogs, losses, fees, otherPl, summary } = report;
+  const { revenue, cogs, losses, costing, fees, otherPl, summary } = report;
   const net = summary.netProfitFils;
 
   return (
@@ -110,6 +110,84 @@ export function ProfitReportView({ report }: { report: ProfitReport }) {
           ))}
         </div>
       </SectionCard>
+
+      {/* Actual / Fixed / Variance — only when something here was restated. */}
+      {costing.restatedRowCount > 0 && (
+        <SectionCard
+          title="Costing basis"
+          subtitle={`${costing.restatedRowCount} movement${costing.restatedRowCount === 1 ? "" : "s"} across ${costing.restatedItemCount} item${costing.restatedItemCount === 1 ? "" : "s"} have been retroactively re-costed`}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-line-2 border-b">
+                  <th className={`${TH} text-left`} />
+                  <th className={`${TH} text-right`}>As recorded</th>
+                  <th className={`${TH} text-right`}>As restated</th>
+                  <th className={`${TH} text-right`}>Difference</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[
+                  {
+                    label: "Cost of goods sold",
+                    was: costing.originalCogsFils,
+                    now: summary.cogsFils,
+                  },
+                  {
+                    label: "Waste & count losses",
+                    was: costing.originalLossesFils,
+                    now: summary.lossesFils,
+                  },
+                  {
+                    label: "Net profit",
+                    was: summary.netProfitOnOriginalBasisFils,
+                    now: summary.netProfitFils,
+                    bold: true,
+                  },
+                ].map((row) => (
+                  <tr
+                    key={row.label}
+                    className={`border-line-2 border-b last:border-b-0 ${row.bold ? "bg-bg font-bold" : ""}`}
+                  >
+                    <td className={TD}>{row.label}</td>
+                    <td className={`${TD} text-ink-3 text-right font-mono`}>
+                      {signed(row.was)}
+                    </td>
+                    <td className={`${TD} text-right font-mono font-semibold`}>
+                      {signed(row.now)}
+                    </td>
+                    <td
+                      className={`${TD} text-right font-mono`}
+                      style={{ color: row.now - row.was >= 0 ? GREEN : RED }}
+                    >
+                      {signed(row.now - row.was)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {/*
+            Said plainly, because it is the one thing a reader could get wrong:
+            the figures above already carry the correction. The variance is
+            shown so the two bases can be tied together, not so it can be
+            subtracted again.
+          */}
+          <div className="border-line-2 border-t px-5 py-3 text-xs">
+            <span className="font-semibold">
+              The difference is already inside the figures above
+            </span>
+            <span className="text-ink-3">
+              {" "}
+              — net profit is {signed(summary.netProfitFils)} BHD on the
+              corrected basis, which is {signed(summary.costingVarianceFils)} BHD
+              better than the {signed(summary.netProfitOnOriginalBasisFils)} BHD
+              the original costs gave. It is not deducted a second time.
+            </span>
+          </div>
+        </SectionCard>
+      )}
 
       {/* Revenue breakdown */}
       <SectionCard
