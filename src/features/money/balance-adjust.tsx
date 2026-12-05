@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { BalanceAdjustment, CashAccount } from "@/types/money";
 import { formatFils, bhdToFils } from "@/lib/calculations/currency";
@@ -20,29 +20,84 @@ interface Props {
   registerBalanceFils: number;
   bankBalanceFils: number;
   adjustments: BalanceAdjustment[];
+  /** Prefill, e.g. from a day's drawer count on the closing review page. */
+  initial?: {
+    account?: CashAccount;
+    occurredOn?: string;
+    actualBhd?: string;
+    note?: string;
+  };
 }
 
 export function BalanceAdjust({
   registerBalanceFils,
   bankBalanceFils,
   adjustments,
+  initial,
 }: Props) {
   const router = useRouter();
-  const [account, setAccount] = useState<CashAccount>("bank");
-  const [actualBhd, setActualBhd] = useState("");
-  const [occurredOn, setOccurredOn] = useState(todayInBahrain());
+  const [account, setAccount] = useState<CashAccount>(
+    initial?.account ?? "bank",
+  );
+  const [actualBhd, setActualBhd] = useState(initial?.actualBhd ?? "");
+  const [occurredOn, setOccurredOn] = useState(
+    initial?.occurredOn ?? todayInBahrain(),
+  );
   const [affectsPl, setAffectsPl] = useState(true);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(initial?.note ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const expectedFils =
+  /**
+   * The books as of the chosen date, not as of today.
+   *
+   * A count taken last Tuesday has to be compared with Tuesday's figure.
+   * Showing today's all-time balance made every movement since look like a
+   * discrepancy — and the saved check posted it as one.
+   */
+  // Carries the date it was read for, so a figure can never be shown against a
+  // date it does not belong to — including while a newer one is in flight.
+  const [asOf, setAsOf] = useState<{
+    date: string;
+    registerFils: number;
+    bankFils: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!occurredOn) return;
+    let live = true;
+    fetch(`/api/money/balances?date=${occurredOn}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!live || !d) return;
+        setAsOf({
+          date: occurredOn,
+          registerFils: d.registerFils,
+          bankFils: d.bankFils,
+        });
+      })
+      .catch(() => {
+        // Leave it unknown rather than showing a figure for the wrong date.
+      });
+    return () => {
+      live = false;
+    };
+  }, [occurredOn]);
+
+  const dated = asOf?.date === occurredOn ? asOf : null;
+  const todayFils =
     account === "register" ? registerBalanceFils : bankBalanceFils;
+  const expectedFils = dated
+    ? account === "register"
+      ? dated.registerFils
+      : dated.bankFils
+    : null;
   const actual = actualBhd === "" ? null : Number(actualBhd);
   const diffFils =
-    actual === null || Number.isNaN(actual)
+    actual === null || Number.isNaN(actual) || expectedFils === null
       ? null
       : bhdToFils(actual) - expectedFils;
+  const backdated = expectedFils !== null && expectedFils !== todayFils;
 
   const submit = async () => {
     if (actual === null || Number.isNaN(actual) || actual < 0) {
@@ -130,11 +185,26 @@ export function BalanceAdjust({
           </div>
 
           <div className="text-ink-2 text-sm">
-            The books say{" "}
-            <span className="font-mono font-bold">
-              {formatFils(expectedFils)} BHD
-            </span>{" "}
-            should be in the {account === "register" ? "register" : "bank"}.
+            {expectedFils === null ? (
+              "Reading the books for that date..."
+            ) : (
+              <>
+                On {occurredOn} the books say{" "}
+                <span className="font-mono font-bold">
+                  {formatFils(expectedFils)} BHD
+                </span>{" "}
+                should have been in the{" "}
+                {account === "register" ? "register" : "bank"}.
+                {backdated && (
+                  <>
+                    {" "}
+                    Today it is{" "}
+                    <span className="font-mono">{formatFils(todayFils)} BHD</span>
+                    ; the check is measured against the date you counted.
+                  </>
+                )}
+              </>
+            )}
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -199,7 +269,12 @@ export function BalanceAdjust({
           {error && <p className="text-rush-red text-sm">{error}</p>}
 
           <div>
-            <Button onClick={submit} disabled={saving || actualBhd === ""}>
+            {/* Also waits for the dated figure, so the owner never confirms a
+                difference they were never shown. */}
+            <Button
+              onClick={submit}
+              disabled={saving || actualBhd === "" || expectedFils === null}
+            >
               {saving ? "Saving…" : "Confirm adjustment"}
             </Button>
           </div>

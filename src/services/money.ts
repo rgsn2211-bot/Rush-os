@@ -46,6 +46,7 @@ import {
   getCashPosition,
   getRegisterBalance,
   getBankBalance,
+  getBalanceAsOf,
   findCashMovementsBySource,
   deleteCashMovementsBySource,
   transferRegisterToBank,
@@ -77,10 +78,10 @@ import {
   deleteSettlementPayment,
 } from "@/repositories/settlement-payments";
 import {
-  insertBalanceAdjustment,
+  recordBalanceCheck,
+  deleteBalanceCheck,
   listBalanceAdjustments,
   getBalanceAdjustment,
-  deleteBalanceAdjustment,
 } from "@/repositories/balance-adjustments";
 import { methodToAccount } from "@/lib/calculations/payment-accounts";
 
@@ -305,44 +306,30 @@ export async function getAllCashMovements(
  * "verified correct" audit point); a non-zero diff additionally posts one cash
  * movement that brings the account to exactly the counted amount.
  */
+/**
+ * Record what an account actually held, and post the difference.
+ *
+ * One transaction, and the expectation is the account's balance **on the date
+ * of the count** — previously it was today's all-time balance whatever date the
+ * owner gave, so reconciling a past day turned every movement since into a
+ * discrepancy and then posted it as one.
+ */
 export async function recordBalanceAdjustment(
   db: SupabaseClient,
   input: BalanceAdjustmentInput,
   createdBy: string,
 ): Promise<BalanceAdjustment> {
-  const expectedFils =
-    input.account === "register"
-      ? await getRegisterBalance(db)
-      : await getBankBalance(db);
-  const actualFils = bhdToFils(input.actualBhd);
-  const diffFils = actualFils - expectedFils;
-
-  const adjustment = await insertBalanceAdjustment(db, {
+  const id = await recordBalanceCheck(db, {
     account: input.account,
-    expectedFils,
-    actualFils,
-    diffFils,
-    note: input.note,
     occurredOn: input.occurredOn,
-    createdBy,
+    actualFils: bhdToFils(input.actualBhd),
+    affectsPl: input.affectsPl,
+    note: input.note,
+    actor: createdBy,
   });
 
-  if (diffFils !== 0) {
-    await insertCashMovement(db, {
-      direction: diffFils > 0 ? "in" : "out",
-      reason: `Balance adjustment — ${input.account === "register" ? "Register" : "Bank"}`,
-      amountFils: Math.abs(diffFils),
-      method: input.account === "register" ? "Cash" : "Bank transfer",
-      occurredOn: input.occurredOn,
-      affectsPl: input.affectsPl,
-      account: input.account,
-      sourceType: "balance_adjustment",
-      sourceId: adjustment.id,
-      note: input.note,
-      createdBy,
-    });
-  }
-
+  const adjustment = await getBalanceAdjustment(db, id);
+  if (!adjustment) throw new Error("Adjustment not found after recording");
   return adjustment;
 }
 
@@ -352,25 +339,33 @@ export async function getAllBalanceAdjustments(
   return listBalanceAdjustments(db);
 }
 
-/** Delete a balance check and reverse its posted movement, if any. */
+/**
+ * Delete a balance check and reverse its posted movement, together.
+ *
+ * Was two calls: a failure between them left the movement reversed with the
+ * check still claiming it, or the other way round.
+ */
 export async function removeBalanceAdjustment(
   db: SupabaseClient,
   id: string,
 ): Promise<void> {
-  const adjustment = await getBalanceAdjustment(db, id);
-  if (!adjustment) throw new Error("Adjustment not found");
-  await deleteCashMovementsBySource(db, "balance_adjustment", id);
-  await deleteBalanceAdjustment(db, id);
+  await deleteBalanceCheck(db, id);
 }
 
-/** Current computed balance of one account, for the adjust form preview. */
+/**
+ * Balance of one account for the adjust form's preview, as of a date.
+ *
+ * The form shows the figure the check will actually be measured against, so a
+ * backdated count is compared with what the books said then. Without a date it
+ * gives today's balance.
+ */
 export async function getAccountBalance(
   db: SupabaseClient,
   account: CashAccount,
+  asOf?: string,
 ): Promise<number> {
-  return account === "register"
-    ? getRegisterBalance(db)
-    : getBankBalance(db);
+  if (asOf) return getBalanceAsOf(db, account, asOf);
+  return account === "register" ? getRegisterBalance(db) : getBankBalance(db);
 }
 
 /**

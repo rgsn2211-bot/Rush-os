@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 29 tables, 4 views, 3 enums, 7 functions.
+ * 29 tables, 4 views, 3 enums, 9 functions.
  */
 
 export type Json =
@@ -1317,6 +1317,11 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_id uuid) returns uuid */
+      delete_balance_check: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_expense_id uuid, p_actor uuid) returns uuid */
       delete_expense_with_audit: {
         Args: Record<string, unknown>;
@@ -1329,6 +1334,11 @@ export interface Database {
       };
       /** () returns boolean */
       is_pos_manager: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_account text, p_occurred_on date, p_actual_fils bigint, p_affects_pl boolean, p_note text, p_actor uuid) returns uuid */
+      record_balance_check: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

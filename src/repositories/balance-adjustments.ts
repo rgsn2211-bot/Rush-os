@@ -2,36 +2,45 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { BalanceAdjustment, CashAccount } from "@/types/money";
 
-export interface InsertBalanceAdjustmentInput {
-  account: CashAccount;
-  expectedFils: number;
-  actualFils: number;
-  diffFils: number;
-  note?: string;
-  occurredOn: string;
-  createdBy: string;
+/**
+ * Record a counted balance and post its difference, in one transaction.
+ *
+ * The expectation is computed inside the function, as the account's ledger
+ * balance on `occurredOn` — not today's all-time balance, which is what a
+ * backdated check used to be measured against. Computing it there also means it
+ * is read in the same transaction that writes it, so a movement posted
+ * meanwhile cannot leave a stored expectation that was never true.
+ */
+export async function recordBalanceCheck(
+  db: SupabaseClient,
+  input: {
+    account: CashAccount;
+    occurredOn: string;
+    actualFils: number;
+    affectsPl: boolean;
+    note?: string;
+    actor: string;
+  },
+): Promise<string> {
+  const { data, error } = await db.rpc("record_balance_check", {
+    p_account: input.account,
+    p_occurred_on: input.occurredOn,
+    p_actual_fils: input.actualFils,
+    p_affects_pl: input.affectsPl,
+    p_note: input.note ?? null,
+    p_actor: input.actor,
+  });
+  if (error) throw error;
+  return data as string;
 }
 
-export async function insertBalanceAdjustment(
+/** Delete a balance check and reverse its movement, together. */
+export async function deleteBalanceCheck(
   db: SupabaseClient,
-  input: InsertBalanceAdjustmentInput,
-): Promise<BalanceAdjustment> {
-  const { data, error } = await db
-    .from("balance_adjustments")
-    .insert({
-      account: input.account,
-      expected_fils: input.expectedFils,
-      actual_fils: input.actualFils,
-      diff_fils: input.diffFils,
-      note: input.note ?? null,
-      occurred_on: input.occurredOn,
-      created_by: input.createdBy,
-    })
-    .select("*")
-    .single();
-
+  id: string,
+): Promise<void> {
+  const { error } = await db.rpc("delete_balance_check", { p_id: id });
   if (error) throw error;
-  return toBalanceAdjustment(data);
 }
 
 export async function listBalanceAdjustments(
@@ -64,13 +73,6 @@ export async function getBalanceAdjustment(
   return toBalanceAdjustment(data);
 }
 
-export async function deleteBalanceAdjustment(
-  db: SupabaseClient,
-  id: string,
-): Promise<void> {
-  const { error } = await db.from("balance_adjustments").delete().eq("id", id);
-  if (error) throw error;
-}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function toBalanceAdjustment(row: any): BalanceAdjustment {

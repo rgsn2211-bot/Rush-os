@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type {
   DailyClosingWithSubmitter,
@@ -485,6 +486,28 @@ function ClosingDetails({
             ? "—"
             : `${signed(data.cashVarianceFils)} BHD`}
         </Row>
+        {data.cashCountedFils !== null && data.cashVarianceFils !== 0 && (
+          /*
+           * Approving a closing never posts this difference. Reconciling is a
+           * separate, deliberate act with its own record — so the owner is sent
+           * to it with the day and the counted figure filled in, rather than the
+           * day's approval quietly adjusting the till.
+           *
+           * The check will not necessarily show this same difference: the drawer
+           * figure above includes cash out that has left the till but is not in
+           * the cash log yet, while a balance check measures against the log
+           * alone. The reconcile page shows its own figure before anything is
+           * saved.
+           */
+          <div className="mt-1">
+            <Link
+              href={`/owner/money/adjust?account=register&date=${closing.reportDate}&amount=${filsToBhd(data.cashCountedFils)}&note=${encodeURIComponent(`Drawer count ${closing.reportDate}`)}`}
+              className="text-navy hover:text-navy/80 text-xs font-semibold underline"
+            >
+              Reconcile the register to this count &rarr;
+            </Link>
+          </div>
+        )}
       </Section>
 
       {/* Cash that left the register */}

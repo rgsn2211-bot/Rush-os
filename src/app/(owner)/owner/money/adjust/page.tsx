@@ -4,10 +4,39 @@ import { requireOwner } from "@/lib/auth";
 import { getAccountBalance, getAllBalanceAdjustments } from "@/services/money";
 import { PageHeader } from "@/components/ui/page-header";
 import { BalanceAdjust } from "@/features/money/balance-adjust";
+import type { CashAccount } from "@/types/money";
 
-export default async function AdjustBalancePage() {
+/**
+ * Reconcile an account against a physical count.
+ *
+ * Reachable with the day and figure prefilled from a closing's drawer count —
+ * the closing itself never posts the difference, because an adjustment to the
+ * till is a deliberate act and gets its own record.
+ */
+export default async function AdjustBalancePage({
+  searchParams,
+}: {
+  searchParams: Promise<{
+    account?: string;
+    date?: string;
+    amount?: string;
+    note?: string;
+  }>;
+}) {
   const db = await createClient();
   await requireOwner(db);
+
+  const q = await searchParams;
+  // Only shapes the form can actually use. A bad date would otherwise be sent
+  // to the balances endpoint and come back empty with nothing explaining why.
+  const account: CashAccount | undefined =
+    q.account === "register" || q.account === "bank" ? q.account : undefined;
+  const initial = {
+    account,
+    occurredOn: /^\d{4}-\d{2}-\d{2}$/.test(q.date ?? "") ? q.date : undefined,
+    actualBhd: /^\d+(\.\d{1,3})?$/.test(q.amount ?? "") ? q.amount : undefined,
+    note: q.note?.slice(0, 200),
+  };
 
   const [registerBalanceFils, bankBalanceFils, adjustments] = await Promise.all([
     getAccountBalance(db, "register"),
@@ -31,6 +60,7 @@ export default async function AdjustBalancePage() {
         registerBalanceFils={registerBalanceFils}
         bankBalanceFils={bankBalanceFils}
         adjustments={adjustments}
+        initial={initial}
       />
     </div>
   );

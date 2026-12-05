@@ -18,7 +18,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 1 | Pagination (historical COGS) | **Complete** |
 | 2 | Payment-method safety (B2-2, B2-3) | **Complete** |
 | 3 | Expense correctness (B2-1, B2-4, B2-5) | **Complete** |
-| 4 | Cash counting (B2-6) | **In progress** |
+| 4 | Cash counting (B2-6) | **Complete** |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | Not started |
 | 7 | Cost restatement (B3-2) | Not started |
@@ -750,7 +750,7 @@ through PostgREST under Supabase's roles.
 
 ---
 
-## Phase 4 — Cash counting (B2-6) · IN PROGRESS
+## Phase 4 — Cash counting (B2-6) · COMPLETE
 
 ### Done: the expected figure, and a count that may be absent
 
@@ -882,13 +882,79 @@ invitation to bypass it.
 - A service test asserts the whole approval is **one** rpc call, so a future
   change that splits it apart fails here.
 
-### Remaining in Phase 4
+### Done: a balance check is measured against the day it was taken
 
-**Register reconciliation as its own optional feature**, with a **date-scoped**
-expected balance. `getBalanceAsOf` is written and unused so far;
-`balance_adjustments` measures a backdated check against today's all-time
-balance, so every movement since reads as a discrepancy. The register has never
-been reconciled — both balance checks in five months were on the bank.
+The last item of B2-6. Physical counting is a **separate optional
+reconciliation**, not part of closing: approving a day never posts a drawer
+difference. Two defects in the same small operation:
+
+1. **Wrong expectation.** The expected figure was the account's **all-time**
+   balance whatever date the owner said the count was taken on. Counting the
+   register as it stood last Tuesday and entering it today compared Tuesday's
+   cash with today's books, so every movement in between read as a discrepancy —
+   and was then posted as one. Both live checks are dated the day they were
+   entered, so this had not bitten yet; it would the first time a past date was
+   reconciled.
+2. **Not atomic.** The check row and its cash movement were two writes. A
+   failure between them leaves a recorded check that moved no money, or (on
+   delete) a reversed movement with the check still claiming it.
+
+**The expectation is now computed inside the function**, not passed in, so it is
+read in the same transaction that writes it: a movement posted between the app's
+read and the insert can no longer leave a stored expectation that was never
+true. It is a sum of the ledger, not a business rule, so it belongs in SQL —
+unlike settlement commission, which stays in the service.
+
+#### Changes
+
+| File | Change |
+|---|---|
+| `supabase/migrations/20260803_dated_balance_check.sql` | **new** — `record_balance_check(account, occurred_on, actual_fils, affects_pl, note, actor)` and `delete_balance_check(id)`, both SECURITY INVOKER; corrects the stale `expected_fils` column comment |
+| `src/repositories/cash-movements.ts` | `getBalanceAsOf(db, account, date)` — net balance through a date **inclusive** |
+| `src/repositories/balance-adjustments.ts` | `recordBalanceCheck` / `deleteBalanceCheck`; `insertBalanceAdjustment`, `InsertBalanceAdjustmentInput` and `deleteBalanceAdjustment` **removed** so the two-write path cannot come back |
+| `src/services/money.ts` | `recordBalanceAdjustment` calls the rpc then reads the row back; `removeBalanceAdjustment` one call; `getAccountBalance(db, account, asOf?)` |
+| `src/app/api/money/balances/route.ts` | **new** — owner-only `GET ?date=` returning both accounts as of that date |
+| `src/features/money/balance-adjust.tsx` | shows the books **as of the chosen date**, and will not submit while that figure is unknown; `initial` prefill |
+| `src/app/(owner)/owner/money/adjust/page.tsx` | accepts `?account=&date=&amount=&note=`, each validated before it reaches the form |
+| `src/features/closing/closing-list.tsx` | "Reconcile the register to this count →" under a non-zero drawer difference |
+
+#### Technical decisions
+
+1. **The form will not submit while the dated expectation is unknown.** Showing
+   today's figure as a fallback is how the owner would confirm one number and
+   have the ledger record a difference against another.
+2. **The read-back is the stored row.** `recordBalanceAdjustment` returns what
+   the database wrote, not figures computed alongside it — only the database
+   knows which expectation was actually used.
+3. **The drawer difference and a register check are deliberately not the same
+   number.** The drawer figure includes cash that has left the till but is not in
+   the log yet; a balance check measures against the log alone. The link carries
+   the counted amount and the date, and the reconcile page shows its own figure
+   before anything is saved. Saying so in the UI beats quietly reconciling two
+   different questions.
+4. **The effect is asserted in SQL, the decision in TypeScript.** The four old
+   unit tests drove the two-write path and were rewritten — the stub's `rpc` is a
+   recorder, so a TypeScript reimplementation would test a copy of logic
+   production never runs. They now assert the service asks for one atomic check
+   in fils and **passes no expectation of its own** (`expect(args).not.toHaveProperty("p_expected_fils")`).
+
+#### Verification
+
+- **The dated expectation genuinely fails against the old behaviour.** Reverting
+  the function to the all-time sum: `expected_fils is 33000 — the check was
+  measured against the wrong date` (should be 35000).
+- `supabase/tests/balance_check.sql` — **13 cases**: the dated expectation (with
+  the all-time figure computed alongside, so the two cannot silently coincide);
+  the counted day included and the day before excluded; a zero difference
+  recorded but moving nothing; a shortage posting exactly one tagged outflow
+  dated `occurred_on`, not today; **an adjusted account re-counting to zero
+  difference** — the proof the adjustment actually corrects the books; an overage
+  posting an inflow; the two accounts isolated; a negative count and an unknown
+  account refused; delete removing both; a failure part-way leaving **neither**;
+  a reversal that cannot complete changing **nothing**; a worker refused by RLS.
+- `src/services/balance-adjustment.test.ts` — 11 tests (was 4).
+- Full suite: typecheck clean, lint 0 errors (3 pre-existing warnings),
+  **293 tests in 37 files**, **58 SQL cases in 7 files**.
 
 ---
 
@@ -896,15 +962,31 @@ been reconciled — both balance checks in five months were on the bank.
 
 ## Next step
 
-**Phase 4 — B2-6 optional physical cash counting**, plus B0 atomicity for EOD
-approval (cash-in + settlement accrual creation must not half-apply).
+**Phase 6 — costing foundations.** In roadmap order within the phase:
 
-Then Phases 6, 7, 8, 9, 10 in roadmap order. **Phase 5 (Part A historical
+1. **B3-4 first, the two defects that corrupt data on every run:** the
+   `Math.max(0, …)` clamping in `cancelPurchase` / `updatePurchase`
+   (`purchases.ts:484-489,524-529`), which invents inventory value for
+   negative-stock items; and the lost payable in `updatePurchase`
+   (`purchases.ts:570-588`), where a `needs_review` purchase marked paid by bank
+   sets `is_paid = true`, posts no cash movement, and has already had its prior
+   movement deleted at line 533 — permanently "paid", never debiting the bank,
+   and gone from `getPayables`. Both need B0 atomicity (reversing purchase +
+   replacement + stock + cost history).
+2. **Block zero-cost receipts** at validation — protects the three pending
+   2026-12-04 purchases (A4), which would otherwise add 20,400 units at zero
+   value and crash Fresh Milk's weighted average.
+3. **B3-3 `inventory_cost_history`** written by `adjustStock`, the cost
+   breakdown panel on the item page, backfill of what is reconstructible, and
+   suspicious-entry highlighting on the B3-1 rules.
+
+Then Phases 7, 8, 9, 10 in roadmap order. **Phase 5 (Part A historical
 corrections) stays skipped** pending separate approval.
 
 ### Migrations awaiting the owner's approval
 
-Five, all tested on the isolated cluster, **none applied to production**:
+Seven new, plus one edited, all tested on the isolated cluster. **None is
+applied to production** (requirement 10).
 
 | Migration | What it adds |
 |---|---|
@@ -913,10 +995,19 @@ Five, all tested on the isolated cluster, **none applied to production**:
 | `20260729_idempotency_and_references.sql` | idempotency keys and payment references |
 | `20260730_atomic_cash_transfer.sql` | `transfer_register_to_bank` |
 | `20260731_expense_audit_integrity.sql` | append-only audit trail, audited delete |
+| `20260801_optional_cash_count.sql` | `cash_counted_fils` nullable + the variance-needs-a-count CHECK |
+| `20260802_atomic_closing_approval.sql` | `approve_daily_closing`, `update_daily_closing_with_effects`, internal `post_closing_effects` |
+| `20260803_dated_balance_check.sql` | `record_balance_check` (dated expectation), `delete_balance_check` |
+
+`20260625_seed_and_complimentary.sql` is **modified**, not new (commit `96ca3fd`,
+to make the chain replayable from empty). It is idempotent and a no-op against a
+database that already has it applied, but it is a change to an applied migration
+and should be reviewed as one.
 
 Until they are applied, the features that depend on them cannot work against
 production: the PATCH route, the three-date expense form, the idempotency
-columns, atomic transfers and the audited delete.
+columns, atomic transfers, the audited delete, an uncounted drawer, atomic EOD
+approval and the dated balance check.
 
 Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
 before touching routes or components — this Next.js version differs from
