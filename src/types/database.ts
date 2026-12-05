@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 29 tables, 4 views, 3 enums, 9 functions.
+ * 30 tables, 4 views, 3 enums, 10 functions.
  */
 
 export type Json =
@@ -394,6 +394,56 @@ export interface Database {
           paid_on?: string | null;
           reference?: string | null;
           idempotency_key?: string | null;
+        };
+      };
+      inventory_cost_history: {
+        Row: {
+          id: string;
+          seq: number;
+          inventory_item_id: string;
+          occurred_on: string;
+          source_type: string;
+          source_id: string | null;
+          qty_delta: number;
+          value_delta: number;
+          qty_after: number | null;
+          value_after: number | null;
+          avg_after: number | null;
+          unit_cost_fils: number | null;
+          note: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          seq?: number;
+          inventory_item_id: string;
+          occurred_on: string;
+          source_type: string;
+          source_id?: string | null;
+          qty_delta: number;
+          value_delta: number;
+          qty_after?: number | null;
+          value_after?: number | null;
+          avg_after?: number | null;
+          unit_cost_fils?: number | null;
+          note?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          seq?: number;
+          inventory_item_id?: string;
+          occurred_on?: string;
+          source_type?: string;
+          source_id?: string | null;
+          qty_delta?: number;
+          value_delta?: number;
+          qty_after?: number | null;
+          value_after?: number | null;
+          avg_after?: number | null;
+          unit_cost_fils?: number | null;
+          note?: string | null;
+          created_at?: string;
         };
       };
       inventory_count_items: {
@@ -1354,6 +1404,11 @@ export interface Database {
       };
       /** (p_expense_id uuid, p_recognised_on date, p_due_on date, p_paid_on date, p_method text, p_account text, p_note text, p_total_fils bigint, p_lines jsonb, p_movement_reason text, p_actor uuid) returns uuid */
       update_expense_with_movement: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_purchase_id uuid, p_supplier_id uuid, p_purchased_on date, p_is_paid boolean, p_paid_method text, p_paid_on date, p_due_date date, p_total_fils bigint, p_lines jsonb, p_edited_on date, p_actor uuid) returns uuid */
+      update_purchase_with_effects: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

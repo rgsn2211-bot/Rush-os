@@ -20,8 +20,8 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 3 | Expense correctness (B2-1, B2-4, B2-5) | **Complete** |
 | 4 | Cash counting (B2-6) | **Complete** |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
-| 6 | Costing foundations (B3-4, B3-3) | **In progress** |
-| 7 | Cost restatement (B3-2) | Not started |
+| 6 | Costing foundations (B3-4, B3-3) | **Complete** |
+| 7 | Cost restatement (B3-2) | **Next** |
 | 8 | Delivery platform accounting (B4) | Not started |
 | 9 | Liabilities & reporting (B5) | Not started |
 | 10 | Remainder (B6) | Not started |
@@ -958,7 +958,7 @@ unlike settlement commission, which stays in the service.
 
 ---
 
-## Phase 6 — Costing foundations (B3-4, B3-3) · IN PROGRESS
+## Phase 6 — Costing foundations (B3-4, B3-3) · COMPLETE
 
 ### Done: B3-4's three defects that corrupted data on every run
 
@@ -1100,33 +1100,248 @@ and also passes through a plain sentence from a service. All ten forms use it.
 - Typecheck clean, lint 0 errors (3 pre-existing warnings), **326 tests in 40
   files**, 58 SQL cases in 7 files.
 
-### Remaining in Phase 6
+### Done: B3-3 — a cost history that explains every average
 
-**B3-3 — weighted-average purchase breakdown.** No stored cost history exists:
-the average is derived on read as `stock_value_fils / stock_base_qty`, and
-`landStock` mutates stock in place keeping no before/after record, so "average
-before / after" is not reconstructible for counts (which revalue stock in place).
-Needs `inventory_cost_history` written by `adjustStock`, the breakdown panel on
-the owner item page, a backfill of what IS reconstructible from `purchase_items`
-+ `inventory_usage` (the rest marked "pre-history"), and suspicious-entry
-highlighting on the B3-1 rules. The B0 transaction for `updatePurchase` goes in
-with it, since the same function must write both stock and cost history.
+#### The problem
+
+There was no stored cost history. The weighted average was derived on read as
+`stock_value_fils / stock_base_qty`, and every writer — `landStock`,
+`consumeStock`, `reconcileCount` — overwrote both numbers **in place**, keeping
+no record of what they were before. So "average before / average after" was not
+reconstructible for any movement, and a count that revalues stock left no trace
+at all.
+
+That is why the audit found three items whose average sits **above their
+highest-ever purchase price** — Vanila Powder 6.5375 against a 6.1000 ceiling,
+LowFat Milk 0.4787 against 0.4125, cling film 385.667 against 366.667. No
+sequence of purchases can produce those figures; a count revaluation can, and
+nothing recorded that it happened. Four more items carry unit-conversion errors
+(Fairy Dish Soap 400×, Arwa Water 36×, Condensed Milk 5×) that took hand
+re-derivation from purchase lines to find.
+
+#### `inventory_cost_history` (`20260804_inventory_cost_history.sql`)
+
+One row per movement: `inventory_item_id`, `occurred_on`, `source_type`
+(`purchase` / `purchase_reverse` / `count` / `waste` / `pos_import` /
+`opening`), `source_id`, `qty_delta`, `value_delta`, and the position the
+movement left behind — `qty_after`, `value_after`, `avg_after`. RLS: owner and
+pos_manager only, no worker policy.
+
+**It is a positional chain, and that forced three decisions.**
+
+1. **`seq bigserial` is the only order the chain may be read in.** Not
+   `created_at`: inside one transaction `now()` is the transaction's start time,
+   so a reversal and its replacement — which must be written together — get the
+   same timestamp and the order falls through to a random uuid. This was caught
+   by a test returning `['purchase','purchase','purchase_reverse']`, not by
+   review. Not `occurred_on` either: that is the business date, and a backdated
+   movement records the position as it stood when it was **applied**, so sorting
+   by business date would put its `qty_after` before movements it already
+   includes. A backdated row therefore shows visibly out of date order, which is
+   informative rather than wrong.
+2. **There is deliberately no delete-by-source.** Removing a row in the middle
+   would leave every later row's `qty_after` following from a movement that no
+   longer exists. A reversal is **appended**, which is also what actually
+   happened to the stock. (`inventory_usage` does delete by source, and that is
+   correct there: it is a COGS ledger reports filter on, not a running
+   position.)
+3. **`avg_after` is computed from the position, in one place.** Null at zero
+   quantity — there is no average of nothing, and a 0 would read as "this item
+   is free" in the one column the owner uses to judge cost. A **negative**
+   position gets a real quotient: value and quantity are both negative, so it is
+   the rate the shortfall is carried at, which is what a later receipt settles
+   against.
+
+`adjustStock` now takes a **required** `movement` argument (`sourceType`,
+`sourceId`, `occurredOn`, `qtyBefore`, `valueBeforeFils`, `unitCostFils?`,
+`note?`) and writes the history row itself. Required, not optional: the
+compiler now finds any future writer that would move stock without explaining
+it. Nine call sites were threaded through with source attribution and business
+dates — `purchases.ts` (land/unland, from 7 callers), `waste.ts` (×2),
+`inventory-count.ts` (×3), `pos-import.ts` (×2, dated to the import's report
+date).
+
+#### The backfill, and what it refuses to guess
+
+Three steps: approved purchase lines → aggregated `inventory_usage` consumption,
+negated → **one `opening` row per item for whatever gap remains**. Then a
+`row_number()` renumbering so opening rows sort before the movements they
+precede, and a `setval` to keep the sequence ahead.
+
+`qty_after` / `value_after` are left **NULL** on backfilled rows and the panel
+labels them "pre-history". The count revaluations are genuinely unrecoverable,
+so inventing a position would be worse than admitting there isn't one.
+
+The assertions first passed **vacuously** against the empty dev cluster —
+removing the renumbering step still passed. `scripts/dev-db.sh backfill` was
+generalised to a `BACKFILLS` array, a production-shaped fixture written
+(`supabase/tests/fixtures/pre_cost_history.sql`: an item that adds up, one with
+219 fils no purchase can account for, seeded opening stock, a zero-value
+receipt, and a voided purchase that must not be replayed), and only then did
+reverting the renumbering fail: `ERROR: 1 opening row(s) sort after a movement`.
+
+#### The breakdown panel
+
+`getItemCostBreakdown` (`src/services/inventory-costing.ts`) reads the item,
+lists its history, annotates it, enriches purchase rows with supplier name and
+the quantity in purchase units, and reports whether the chain **reconciles**
+with the item's own figures. `src/features/inventory/cost-breakdown.tsx` renders
+it on the owner item page, full width, reusing the existing Card layout.
+
+When it does not reconcile the panel **says so**, with both totals. That is
+expected on an item whose history predates the ledger; a panel that silently
+disagreed with the item it describes would be worse than one that admits it.
+
+#### Suspicious-entry highlighting
+
+`src/lib/calculations/cost-history.ts` — five rules, each tied to a confirmed
+audit finding rather than invented: `unit_mismatch` (base quantity ≠ purchase
+quantity × units per purchase — this is Fairy Dish Soap, where "400ml" from the
+item's name became a piece count), `off_median` (outside `COST_SPREAD_MULTIPLE`
+= 2× the item's median — Arwa Water, Condensed Milk), `avg_jump` (the average
+moving more than `AVG_JUMP_PCT` = 25% on one receipt), `above_highest` (an
+average above the highest-ever purchase price — Vanila Powder, LowFat Milk,
+cling film), `zero_cost`.
+
+Shown as "worth checking", with the sentence "These are prompts to look, not
+errors. A supplier really does change price, and a bulk pack really is cheaper
+per unit."
+
+#### Done: B0 — editing a purchase is one transaction
+
+`20260805_atomic_purchase_edit.sql`. This is the "Purchase correction" row of
+the B0 table, and the reason the cost history had to exist first: the same
+function must write the stock position and the row that explains it, or the
+panel's running average goes out of step with the item the first time an edit
+half-fails.
+
+`updatePurchase` was up to **seventeen separate writes** for a three-line
+purchase, in an order that cannot be reshuffled — the old effects have to come
+off before the new ones go on. The non-atomic sequence was run with a failure
+injected at the replacement insert, and measured leaving:
+
+| | After the failed edit |
+|---|---|
+| Stock | **0 / 0** — 24 000 ml of milk on the shelf the books say is gone |
+| Purchase lines | **none at all** |
+| Header | `is_paid = true`, total 1000 |
+| Payment movement | **none** |
+
+So: permanently paid, never debited, gone from `getPayables` for good, and a
+purchase describing no goods. Under `update_purchase_with_effects` every one of
+those is unchanged (`supabase/tests/purchase_edit.sql` case 6).
+
+**Two technical decisions.**
+
+1. **The resulting stock position is not passed in.** Business logic stays in
+   TypeScript, as with `update_daily_closing_with_effects` — the unit
+   conversion, the line rounding, `assertPayable`. But a weighted-average
+   receipt is a signed **delta** on quantity and value, so `apply_stock_delta`
+   reads each item's position under its own `FOR UPDATE` lock and adds to it.
+   An app-side read-compute-write would be overwritten wholesale by any POS
+   import that landed in between.
+2. **Whether stock moves is decided inside the function, from the locked
+   status** — not from the status the service read. A purchase approved between
+   that read and the call would otherwise have its edit applied with no stock
+   effect at all.
+
+`apply_stock_delta` is the SQL counterpart of `adjustStock` +
+`insertCostHistory`, `REVOKE EXECUTE … FROM PUBLIC` so a worker cannot move
+stock directly (RLS on `inventory_items` would not stop them — they are allowed
+to update it on a receive). It does not appear in `database.ts`, because the
+type generator reads what `authenticated` may call, so the compiler also now
+refuses it.
+
+`deletePurchaseItems` and `updatePurchaseHeader` were **deleted** from the
+repository, not left exported: both existed only for the edit path, and leaving
+them would leave a second, non-atomic way to do the same thing that the next
+caller would reach for without noticing.
+
+#### Changes
+
+| Path | What |
+|---|---|
+| `supabase/migrations/20260804_inventory_cost_history.sql` | new — table, RLS, three-step backfill, renumbering, `setval` |
+| `supabase/migrations/20260805_atomic_purchase_edit.sql` | new — `apply_stock_delta` (internal), `update_purchase_with_effects` |
+| `src/lib/calculations/cost-history.ts` | new — `avgAfterFils`, `annotateCostHistory`, the five rules |
+| `src/repositories/inventory-cost-history.ts` | new — `insertCostHistory`, `listCostHistory` (by `seq`) |
+| `src/features/inventory/cost-breakdown.tsx` | new — the panel |
+| `src/repositories/inventory-items.ts` | `adjustStock` requires `movement`, writes the history row |
+| `src/repositories/purchases.ts` | `updatePurchaseWithEffects`; the two non-atomic helpers removed |
+| `src/services/purchases.ts` | `updatePurchase` is one RPC call |
+| `src/services/inventory-costing.ts` | `getItemCostBreakdown`, `CostBreakdown` |
+| `src/types/inventory.ts` | `CostHistorySource`, `InventoryCostHistory` |
+| `src/app/(owner)/owner/inventory/[id]/page.tsx` | renders the panel full width |
+| `src/services/{waste,inventory-count,pos-import}.ts` | source attribution on 7 stock writes |
+| `src/test-stubs/fake-supabase.ts` | `SERIAL_COLUMNS` for `seq` |
+| `scripts/dev-db.sh` | `cmd_backfill` loops a `BACKFILLS` array |
+
+#### Verification
+
+- **`supabase/tests/purchase_edit.sql`** — 10 cases: the edit replaces stock,
+  lines, header and payment; the history records a reversal and a replacement on
+  one date and the chain reconciles; re-landing from a sold-out position records
+  **only** the correction (the clamp would leave 0 / 0); unpaid removes the
+  payment and keeps the due date; a purchase marked paid before review debits
+  the bank and moves no stock; **a failure part-way leaves nothing changed**; a
+  voided purchase, an empty line set and paid-with-no-method all refused; a
+  worker can neither edit a purchase nor call `apply_stock_delta`.
+- **`supabase/tests/cost_history.sql`** — 8 cases, including the one the stub
+  cannot show: rows written together share `created_at`, and `seq` orders them
+  anyway.
+- **`supabase/tests/backfill/cost_history.sql`** — 9 cases against the
+  production-shaped fixture.
+- **Three unit-test files rewritten**, the same move as `balance-adjustment.test.ts`
+  in Phase 4: the stub's `rpc` is a recorder, not an implementation, so the
+  service tests assert what is **asked for** and the SQL files assert what
+  **happens**. `purchase-edit.test.ts` (4 → 8) now also asserts the service
+  makes **no write of its own** — if any did, part of the edit escaped the
+  transaction.
+- `cost-history.test.ts` (6), `cost-history` calculations (15),
+  `purchase-reversal.test.ts` (14).
+- Typecheck clean, lint 0 errors (3 pre-existing warnings), **351 tests in 42
+  files**, SQL 9 files all passing, backfill 2 files / 15 cases.
+- Types regenerated **from the isolated cluster** (`scripts/dev-db.sh types`):
+  30 tables, 4 views, 3 enums, 10 functions.
+
+#### What B3-3 does not do
+
+The panel reads the ledger; it does not **correct** anything. Restating a wrong
+average over a historical period is B3-2 (Phase 7), which is where the
+`above_highest` items get fixed rather than merely flagged.
+
+### Phase 6 summary
+
+Both items closed: B3-4 (the three data-corrupting defects, zero-cost receipts,
+field-level validation messages) and B3-3 (cost history, backfill, panel,
+highlighting, and the B0 transaction for `updatePurchase`).
 
 ---
 
 ## Next step
 
-**Phase 6's remaining item, B3-3** — see "Remaining in Phase 6" above:
-`inventory_cost_history` written by `adjustStock`, the cost breakdown panel on
-the owner item page, the backfill, suspicious-entry highlighting, and the B0
-transaction for `updatePurchase` that must write stock and cost history together.
+**Phase 7 — B3-2, retroactive fixed-cost restatement.** The `cost_restatements`
+table, the additive `original_cogs_fils` / `restated_cogs_fils` /
+`restatement_id` columns on `inventory_usage`, the mandatory preview, and the
+integration into the **main** Profit Report (requirement 2) — `effectiveCogs =
+COALESCE(restated_cogs_fils, cogs_fils)` as the single source of truth, with
+`costingVariance` surfaced for display only and a test asserting
+`netProfit(restated) − netProfit(original) == costingVariance` so it can never
+be double-applied (requirement 7). Then multiple and overlapping restatements
+(requirement 3): `original_cogs_fils` written once and never overwritten,
+overlap detected rather than silently merged, and a test that applies three
+overlapping restatements, reverses the middle one, and lands back on
+`original_cogs_fils` to the fil. Plus the B0 transaction for apply/reverse.
 
-Then Phases 7, 8, 9, 10 in roadmap order. **Phase 5 (Part A historical
+B3-1's confirmed items are the first subjects: the three averages **above their
+highest-ever purchase price**, which B3-3 now flags but cannot fix.
+
+Then Phases 8, 9, 10 in roadmap order. **Phase 5 (Part A historical
 corrections) stays skipped** pending separate approval.
 
 ### Migrations awaiting the owner's approval
 
-Seven new, plus one edited, all tested on the isolated cluster. **None is
+Nine new, plus one edited, all tested on the isolated cluster. **None is
 applied to production** (requirement 10).
 
 | Migration | What it adds |
@@ -1139,6 +1354,8 @@ applied to production** (requirement 10).
 | `20260801_optional_cash_count.sql` | `cash_counted_fils` nullable + the variance-needs-a-count CHECK |
 | `20260802_atomic_closing_approval.sql` | `approve_daily_closing`, `update_daily_closing_with_effects`, internal `post_closing_effects` |
 | `20260803_dated_balance_check.sql` | `record_balance_check` (dated expectation), `delete_balance_check` |
+| `20260804_inventory_cost_history.sql` | `inventory_cost_history` + the three-step backfill |
+| `20260805_atomic_purchase_edit.sql` | `update_purchase_with_effects`, internal `apply_stock_delta` |
 
 `20260625_seed_and_complimentary.sql` is **modified**, not new (commit `96ca3fd`,
 to make the chain replayable from empty). It is idempotent and a no-op against a
@@ -1148,7 +1365,8 @@ and should be reviewed as one.
 Until they are applied, the features that depend on them cannot work against
 production: the PATCH route, the three-date expense form, the idempotency
 columns, atomic transfers, the audited delete, an uncounted drawer, atomic EOD
-approval and the dated balance check.
+approval, the dated balance check, the cost breakdown panel and atomic purchase
+editing.
 
 Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
 before touching routes or components — this Next.js version differs from

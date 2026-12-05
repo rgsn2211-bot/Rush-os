@@ -203,7 +203,27 @@ async function reconcileCountLine(
     item.defaultCostFils,
   );
 
-  await adjustStock(db, item.id, state.baseQty, state.valueFils);
+  /*
+   * The business date the count's shrinkage belongs to, shared with the usage
+   * row below.
+   *
+   * A count is the one movement that REVALUES stock as well as moving it
+   * (`reconcileCount` re-prices what remains at the current average, or at the
+   * item's default cost when there is nothing to derive one from). That
+   * revaluation left no trace anywhere before this ledger, which is why three
+   * items carry averages above their highest-ever purchase price and the audit
+   * could not explain them. This row is that trace.
+   */
+  const occurredOn = count.effectiveOn ?? todayInBahrain();
+
+  await adjustStock(db, item.id, state.baseQty, state.valueFils, {
+    sourceType: "count",
+    sourceId: count.id,
+    occurredOn,
+    qtyBefore: item.stockBaseQty,
+    valueBeforeFils: item.stockValueFils,
+    note: "reconciled to a physical count",
+  });
   await updateInventoryCountItemValue(db, line.id, varianceFils);
 
   // Ledger convention: shrinkage (stock lost) is positive consumed qty and
@@ -212,7 +232,7 @@ async function reconcileCountLine(
 
   const usageRows: InsertInventoryUsageInput[] = [
     {
-      occurredOn: count.effectiveOn ?? todayInBahrain(),
+      occurredOn,
       sourceType: "count",
       sourceId: count.id,
       inventoryItemId: item.id,
@@ -247,8 +267,20 @@ async function revertCountStock(
       item.id,
       item.stockBaseQty + row.qtyBase,
       item.stockValueFils + row.cogsFils,
+      {
+        sourceType: "count",
+        sourceId: countId,
+        // The row's own business date: reverting a count booked to last month
+        // takes it out of last month, not out of this one.
+        occurredOn: row.occurredOn,
+        qtyBefore: item.stockBaseQty,
+        valueBeforeFils: item.stockValueFils,
+        note: "count reverted",
+      },
     );
   }
+  // Usage rows go (reports must stop counting a reverted count); cost-history
+  // rows stay and the reversal is appended — see inventory-cost-history.ts.
   await deleteUsageBySource(db, "count", countId);
 }
 
@@ -456,6 +488,14 @@ export async function excludeCountLine(
         item.id,
         item.stockBaseQty + row.qtyBase,
         item.stockValueFils + row.cogsFils,
+        {
+          sourceType: "count",
+          sourceId: countId,
+          occurredOn: row.occurredOn,
+          qtyBefore: item.stockBaseQty,
+          valueBeforeFils: item.stockValueFils,
+          note: "count line excluded, stock reverted",
+        },
       );
     }
   }

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { requireOwner } from "@/lib/auth";
 import { getItem, getItemDeletionImpact } from "@/services/inventory";
+import { getItemCostBreakdown } from "@/services/inventory-costing";
 import { formatFils, formatFilsRate } from "@/lib/calculations/currency";
 import { effectiveUnitCostFils } from "@/lib/calculations/costing";
 import { PageHeader } from "@/components/ui/page-header";
@@ -10,6 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DeleteItemButton } from "@/features/inventory/delete-item-button";
+import { CostBreakdown } from "@/features/inventory/cost-breakdown";
 
 export default async function InventoryItemPage({
   params,
@@ -23,7 +25,10 @@ export default async function InventoryItemPage({
   const item = await getItem(db, id);
   if (!item) notFound();
 
-  const impact = await getItemDeletionImpact(db, id);
+  const [impact, breakdown] = await Promise.all([
+    getItemDeletionImpact(db, id),
+    getItemCostBreakdown(db, id),
+  ]);
 
   const unitCost = effectiveUnitCostFils(
     { baseQty: item.stockBaseQty, valueFils: item.stockValueFils },
@@ -255,6 +260,17 @@ export default async function InventoryItemPage({
         </Card>
 
       </div>
+
+      {/* Full width: the chain has eight columns and does not fit a sidebar. */}
+      {breakdown && (
+        <div className="mt-5">
+          <CostBreakdown
+            breakdown={breakdown}
+            baseUnit={item.baseUnit}
+            purchaseUnit={item.purchaseUnit}
+          />
+        </div>
+      )}
 
       {impact && (
         <Card className="mt-5">

@@ -183,15 +183,38 @@ cmd_upto() {
 # migration ran, so these cannot run in the ordinary suite. They live in
 # supabase/tests/backfill/ so the `test` glob does not pick them up, and each
 # needs its own fixture-then-migration sequence.
+# Test the DATA backfills, which the ordinary `test` runner cannot reach.
+#
+# `test` replays every migration first, so by the time it runs there are no
+# pre-migration rows left for a backfill to act on — and against an empty
+# cluster a backfill assertion passes vacuously, proving nothing. Each entry
+# below replays migrations up to (not including) one version, seeds a fixture
+# shaped like production was at that point, runs just that migration, and then
+# asserts what its backfill produced.
+#
+# Fields: <stop-version> <fixture> <migration> <assertions>
+BACKFILLS=(
+  "20260728 pre_three_dates.sql 20260728_expense_three_dates.sql three_dates.sql"
+  "20260804 pre_cost_history.sql 20260804_inventory_cost_history.sql cost_history.sql"
+)
+
 cmd_backfill() {
-  cmd_upto 20260728 >/dev/null
-  psql_db -v ON_ERROR_STOP=1 -q \
-    -f "$REPO/supabase/tests/fixtures/pre_three_dates.sql"
-  psql_db -v ON_ERROR_STOP=1 -q \
-    -f "$REPO/supabase/migrations/20260728_expense_three_dates.sql" >/dev/null
-  psql_db -v ON_ERROR_STOP=1 \
-    -f "$REPO/supabase/tests/backfill/three_dates.sql" 2>&1 \
-    | grep -Ev '^(DO|SET|RESET)$'
+  local failed=0
+  for entry in "${BACKFILLS[@]}"; do
+    read -r stop fixture migration assertions <<<"$entry"
+    echo "--- $assertions (backfill of $migration)"
+    cmd_upto "$stop" >/dev/null
+    psql_db -v ON_ERROR_STOP=1 -q \
+      -f "$REPO/supabase/tests/fixtures/$fixture"
+    psql_db -v ON_ERROR_STOP=1 -q \
+      -f "$REPO/supabase/migrations/$migration" >/dev/null
+    if ! psql_db -v ON_ERROR_STOP=1 \
+      -f "$REPO/supabase/tests/backfill/$assertions" 2>&1 \
+      | grep -Ev '^(DO|SET|RESET|UPDATE [0-9]+|SELECT [0-9]+)$'; then
+      failed=1
+    fi
+  done
+  [ $failed -eq 0 ] || { echo "Backfill tests FAILED" >&2; exit 1; }
 }
 
 cmd_url() { echo "postgresql://postgres@localhost:$PORT/$DB?host=$BASE"; }

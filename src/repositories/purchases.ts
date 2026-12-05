@@ -201,46 +201,74 @@ export async function insertPurchaseItems(
   return data.map(toPurchaseItem);
 }
 
-/** Delete all line items for a purchase (used when re-entering an edited purchase). */
-export async function deletePurchaseItems(
-  db: SupabaseClient,
-  purchaseId: string,
-): Promise<void> {
-  const { error } = await db
-    .from("purchase_items")
-    .delete()
-    .eq("purchase_id", purchaseId);
-  if (error) throw error;
-}
+/*
+ * There is no deletePurchaseItems or updatePurchaseHeader here any more.
+ *
+ * Both existed only for the edit path, which now replaces the lines and the
+ * header inside `update_purchase_with_effects` below. Leaving them exported
+ * would leave a second, non-atomic way to do the same thing — the next caller
+ * would reach for it and lose the transaction without noticing.
+ */
 
-export interface UpdatePurchaseHeaderInput {
-  supplierId: string | null;
-  purchasedOn: string;
-  isPaid: boolean;
-  paidMethod: "cash" | "bank" | null;
-  paidOn: string | null;
-  dueDate: string | null;
-  totalFils: number;
-}
-
-/** Overwrite a purchase's header fields (supplier, date, payment, total). */
-export async function updatePurchaseHeader(
+/**
+ * Edit a purchase and rebuild every effect it has, in one transaction.
+ *
+ * Replaces a sequence of up to seventeen separate writes for a three-line
+ * purchase: un-land each old line (stock + cost history), delete the payment
+ * movement, replace the lines, update the header, land each new line, re-post
+ * the payment. The order is forced — the old effects must come off before the
+ * new ones go on — so a failure in the middle left the goods on the shelf with
+ * the books saying they were not, and the purchase unpaid-but-marked-paid.
+ *
+ * The resulting stock position is deliberately NOT passed in. A weighted-average
+ * receipt is a signed delta, so the function reads each item's position under
+ * its own row lock and adds to it; an app-side read-compute-write would be
+ * overwritten by any POS import that landed in between.
+ */
+export async function updatePurchaseWithEffects(
   db: SupabaseClient,
-  id: string,
-  patch: UpdatePurchaseHeaderInput,
+  input: {
+    purchaseId: string;
+    supplierId: string | null;
+    purchasedOn: string;
+    isPaid: boolean;
+    paidMethod: "cash" | "bank" | null;
+    paidOn: string | null;
+    dueDate: string | null;
+    totalFils: number;
+    lines: {
+      inventoryItemId: string;
+      purchaseQty: number;
+      baseQty: number;
+      unitCostFils: number;
+      lineTotalFils: number;
+      expiryDate: string | null;
+    }[];
+    /** Business date for the reversal and the replacement. See updatePurchase. */
+    editedOn: string;
+    actor: string;
+  },
 ): Promise<void> {
-  const { error } = await db
-    .from("purchases")
-    .update({
-      supplier_id: patch.supplierId,
-      purchased_on: patch.purchasedOn,
-      is_paid: patch.isPaid,
-      paid_method: patch.paidMethod,
-      paid_on: patch.paidOn,
-      due_date: patch.dueDate,
-      total_fils: patch.totalFils,
-    })
-    .eq("id", id);
+  const { error } = await db.rpc("update_purchase_with_effects", {
+    p_purchase_id: input.purchaseId,
+    p_supplier_id: input.supplierId,
+    p_purchased_on: input.purchasedOn,
+    p_is_paid: input.isPaid,
+    p_paid_method: input.paidMethod,
+    p_paid_on: input.paidOn,
+    p_due_date: input.dueDate,
+    p_total_fils: input.totalFils,
+    p_lines: input.lines.map((l) => ({
+      inventory_item_id: l.inventoryItemId,
+      purchase_qty: l.purchaseQty,
+      base_qty: l.baseQty,
+      unit_cost_fils: l.unitCostFils,
+      line_total_fils: l.lineTotalFils,
+      expiry_date: l.expiryDate,
+    })),
+    p_edited_on: input.editedOn,
+    p_actor: input.actor,
+  });
   if (error) throw error;
 }
 

@@ -183,7 +183,17 @@ async function applyWasteConsumption(
     log.baseQty,
     fallbackUnitCostFils(item),
   );
-  await adjustStock(db, item.id, state.baseQty, state.valueFils);
+  // The business date the loss belongs to, shared by the stock movement and
+  // the usage row below so the two never disagree about which month it hit.
+  const occurredOn = log.effectiveOn ?? todayInBahrain();
+
+  await adjustStock(db, item.id, state.baseQty, state.valueFils, {
+    sourceType: "waste",
+    sourceId: log.id,
+    occurredOn,
+    qtyBefore: item.stockBaseQty,
+    valueBeforeFils: item.stockValueFils,
+  });
 
   await updateWasteStatus(
     db,
@@ -199,7 +209,7 @@ async function applyWasteConsumption(
   await insertUsageRows(db, [
     {
       // The business date the loss belongs to, not the day it was approved.
-      occurredOn: log.effectiveOn ?? todayInBahrain(),
+      occurredOn,
       sourceType: "waste",
       sourceId: log.id,
       usageClass,
@@ -234,9 +244,30 @@ async function revertWasteStock(
       item.id,
       item.stockBaseQty + row.qtyBase,
       item.stockValueFils + row.cogsFils,
+      {
+        sourceType: "waste",
+        sourceId: id,
+        // The row's own business date, so reverting a loss booked to last
+        // month removes it from last month rather than crediting this one.
+        occurredOn: row.occurredOn,
+        qtyBefore: item.stockBaseQty,
+        valueBeforeFils: item.stockValueFils,
+        note: "waste reversed",
+      },
     );
   }
 
+  /*
+   * The usage rows go; the cost-history rows do NOT.
+   *
+   * Different contracts. `inventory_usage` is a COGS ledger keyed by source,
+   * and reports filter on it, so a reversed loss must stop appearing. Cost
+   * history is a positional CHAIN: each row records the position it left, so
+   * deleting a row in the middle would leave every later row's `qty_after`
+   * following from a movement that is no longer there, and the running average
+   * would never reconcile again. The reversal is appended above instead, which
+   * is also the truthful account — the stock really did move twice.
+   */
   await deleteUsageBySource(db, "waste", id);
 }
 

@@ -279,6 +279,53 @@ export interface InventoryCountItemWithDetails extends InventoryCountItem {
   basePerStock: number;
 }
 
+/**
+ * What moved an item's stock, for `inventory_cost_history`.
+ *
+ * Wider than `InventoryUsageSource`, which only covers consumption: cost
+ * history also records stock arriving and purchases being taken back, because
+ * those are what move the weighted average.
+ */
+export type CostHistorySource =
+  | "purchase"
+  | "purchase_reverse"
+  | "count"
+  | "waste"
+  | "pos_import"
+  | "opening";
+
+/**
+ * One stock movement and the position it left behind — the audit trail behind
+ * an item's weighted-average cost.
+ *
+ * `qtyAfter` / `valueAfter` / `avgAfter` are null only on rows backfilled from
+ * before this ledger existed, where the running position is not reconstructible
+ * (counts revalued stock in place without recording what they wrote). The
+ * breakdown panel labels those "pre-history" rather than computing a figure
+ * nobody can verify.
+ */
+export interface InventoryCostHistory {
+  id: string;
+  /** Insertion order — the order the movements were applied, and the chain's order. */
+  seq: number;
+  inventoryItemId: string;
+  /** Business date of the movement (count/waste effective date, POS report date). */
+  occurredOn: string;
+  sourceType: CostHistorySource;
+  sourceId: string | null;
+  /** Signed: positive = stock in, negative = stock out. */
+  qtyDelta: number;
+  valueDeltaFils: number;
+  qtyAfter: number | null;
+  valueAfterFils: number | null;
+  /** Weighted average after the movement, fils per base unit (may be fractional). */
+  avgAfterFils: number | null;
+  /** Per-purchase-unit cost as entered. Purchases only. */
+  unitCostFils: number | null;
+  note: string | null;
+  createdAt: string;
+}
+
 export type InventoryUsageSource = "pos_import" | "waste" | "count";
 
 /**

@@ -123,7 +123,7 @@ describe("reversing a purchase does not invent inventory", () => {
     expect(item.stock_value_fils / item.stock_base_qty).toBeCloseTo(1000 / 24000, 10);
   });
 
-  it("re-lands an edited purchase from a negative position", async () => {
+  it("asks for an edit that re-lands from a negative position", async () => {
     const f = makeFakeDb({ inventory_items: [baseItem()] });
     const { purchase } = await recordPurchase(
       db(f),
@@ -134,6 +134,7 @@ describe("reversing a purchase does not invent inventory", () => {
     // All of it sold, then the owner notices the cost was wrong.
     f.tables.inventory_items[0].stock_base_qty = 0;
     f.tables.inventory_items[0].stock_value_fils = 0;
+    const before = f.rpcCalls.length;
 
     await updatePurchase(
       db(f),
@@ -142,12 +143,24 @@ describe("reversing a purchase does not invent inventory", () => {
       OWNER,
     );
 
-    const item = f.tables.inventory_items[0];
-    // Reversed to -24 000 / -1000, re-landed +24 000 / +1200: the correction
-    // is exactly the 200 fils of under-recorded cost, and nothing else moved.
-    expect(item.stock_base_qty).toBe(0);
-    expect(item.stock_value_fils).toBe(200);
-    expect(f.tables.purchases[0].total_fils).toBe(1200);
+    // The service sends the corrected line and nothing else; the function
+    // reverses −24 000 / −1000 and re-lands +24 000 / +1200 under its own row
+    // lock, so the item ends at 0 / +200 — exactly the under-recorded cost.
+    // That outcome is asserted in `supabase/tests/purchase_edit.sql`, where the
+    // arithmetic actually runs; the clamp it replaces would have left 0 / 0.
+    expect(f.rpcCalls.slice(before)[0].args).toMatchObject({
+      p_total_fils: 1200,
+      p_lines: [
+        {
+          inventory_item_id: "item-1",
+          base_qty: 24000,
+          line_total_fils: 1200,
+        },
+      ],
+    });
+    // And the service did not touch stock itself on the way.
+    expect(f.tables.inventory_items[0].stock_base_qty).toBe(0);
+    expect(f.tables.inventory_items[0].stock_value_fils).toBe(0);
   });
 });
 
@@ -180,16 +193,27 @@ describe("a purchase marked paid always debits an account", () => {
       OWNER,
     );
 
-    // It leaves the payables list, so the money MUST have left the bank.
-    expect(await getPayables(db(f))).toHaveLength(0);
-    expect(await getBankBalance(db(f))).toBe(-1000);
-    const posted = f.tables.cash_movements.find(
-      (m) => m.source_type === "purchase_payment",
-    )!;
-    expect(posted.account).toBe("bank");
-    expect(posted.amount_fils).toBe(1000);
-    expect(posted.occurred_on).toBe("2026-07-09");
-    expect(f.tables.purchases[0].paid_on).toBe("2026-07-09");
+    /*
+     * The edit asks for is_paid with a method, a date and a non-zero total, so
+     * `update_purchase_with_effects` has everything it needs to post the bank
+     * debit — and it refuses the call outright if any of the three is missing.
+     * That the debit lands, and that the purchase leaves the payables list only
+     * because it did, is asserted in `supabase/tests/purchase_edit.sql`.
+     *
+     * Before this, `updatePurchase` gated the movement on the purchase's
+     * STATUS, so a needs_review purchase marked paid by bank set is_paid = true
+     * and posted nothing: permanently paid, never debited, and gone from
+     * getPayables for good, since that lists only unpaid purchases.
+     */
+    expect(f.rpcCalls.at(-1)).toMatchObject({
+      fn: "update_purchase_with_effects",
+      args: {
+        p_is_paid: true,
+        p_paid_method: "bank",
+        p_paid_on: "2026-07-09",
+        p_total_fils: 1000,
+      },
+    });
   });
 
   it("posts the payment when the purchase is created paid but unreviewed", async () => {
@@ -241,12 +265,14 @@ describe("a purchase marked paid always debits an account", () => {
       OWNER,
     );
 
-    const posted = f.tables.cash_movements.find(
-      (m) => m.source_type === "purchase_payment",
-    )!;
-    expect(posted.occurred_on).toBe("2026-11-09");
-    expect(f.tables.purchases[0].purchased_on).toBe("2026-08-16");
-    expect(f.tables.purchases[0].paid_on).toBe("2026-11-09");
+    // One value for the header and the movement, so the two cannot disagree
+    // about when the money left. The movement itself is posted inside the
+    // transaction; `supabase/tests/purchase_edit.sql` checks it carries this
+    // date and not the delivery date.
+    expect(f.rpcCalls.at(-1)!.args).toMatchObject({
+      p_purchased_on: "2026-08-16",
+      p_paid_on: "2026-11-09",
+    });
   });
 
   it("refuses to mark it paid without saying how", async () => {

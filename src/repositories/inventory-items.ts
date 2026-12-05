@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllPaged, orderedById, type DbRow } from "./paged";
-import type { InventoryItem } from "@/types/inventory";
+import type { CostHistorySource, InventoryItem } from "@/types/inventory";
+import { insertCostHistory } from "./inventory-cost-history";
 import type { InventoryItemCreateInput } from "@/lib/validators/inventory";
 
 export async function listInventoryItems(
@@ -111,11 +112,34 @@ export async function updateInventoryItem(
   return toInventoryItem(data);
 }
 
+/**
+ * What moved the stock, so the movement can be recorded as it happens.
+ *
+ * Required, not optional: an item's average cost had no history at all because
+ * every writer overwrote `stock_value_fils` in place, and three items now carry
+ * averages nobody can explain. Making this an argument means the compiler finds
+ * any new writer that would do the same.
+ */
+export interface StockMovement {
+  sourceType: CostHistorySource;
+  /** The record that caused it. Null only for an opening position. */
+  sourceId: string | null;
+  /** BUSINESS date of the movement, not when the row is written. */
+  occurredOn: string;
+  /** The position before, which the caller has already read. */
+  qtyBefore: number;
+  valueBeforeFils: number;
+  /** Per-purchase-unit cost as entered. Purchases only. */
+  unitCostFils?: number | null;
+  note?: string | null;
+}
+
 export async function adjustStock(
   db: SupabaseClient,
   id: string,
   newBaseQty: number,
   newValueFils: number,
+  movement: StockMovement,
   /**
    * When the caller knows the current unit cost (e.g. it just consumed at a
    * positive-stock average), persist it as the fallback for future
@@ -137,6 +161,31 @@ export async function adjustStock(
     .eq("id", id);
 
   if (error) throw error;
+
+  /*
+   * The history row goes in after the stock write, so a failed update never
+   * leaves a movement claiming stock moved when it did not. The other order —
+   * history first — would be worse: the ledger would gain an entry for
+   * something that never happened, and the panel's running average would stop
+   * reconciling with the item for good.
+   *
+   * A failure BETWEEN them leaves the stock changed with no history row, which
+   * the panel shows as an unexplained gap rather than a wrong figure. Closing
+   * that needs both writes in one transaction; see the B0 entry for
+   * `updatePurchase`.
+   */
+  await insertCostHistory(db, {
+    inventoryItemId: id,
+    occurredOn: movement.occurredOn,
+    sourceType: movement.sourceType,
+    sourceId: movement.sourceId,
+    qtyDelta: newBaseQty - movement.qtyBefore,
+    valueDeltaFils: newValueFils - movement.valueBeforeFils,
+    qtyAfter: newBaseQty,
+    valueAfterFils: newValueFils,
+    unitCostFils: movement.unitCostFils ?? null,
+    note: movement.note ?? null,
+  });
 }
 
 export async function voidInventoryItem(

@@ -27,6 +27,19 @@ type Filter = { kind: string; col: string; val: any };
  * All are `WHERE <col> IS NOT NULL`, so a null never collides — which is why an
  * action submitted with no key at all is never deduplicated.
  */
+/**
+ * Columns the real database fills with a `bigserial`, so insertion order is
+ * exercised here rather than assumed.
+ *
+ * `inventory_cost_history.seq` is the order its running position chain is read
+ * in. Without this the stub left `seq` undefined, every row compared equal, and
+ * an ordering test passed only because the rows happened to come back in
+ * insertion order — i.e. it proved nothing.
+ */
+const SERIAL_COLUMNS: Record<string, string> = {
+  inventory_cost_history: "seq",
+};
+
 const UNIQUE_NOT_NULL: Record<string, string[]> = {
   expenses: ["idempotency_key"],
   settlement_payments: ["idempotency_key"],
@@ -158,10 +171,18 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
   private exec(): { data: any; error: any } {
     const rows = this.rows();
     if (this.op === "insert") {
+      const serial = SERIAL_COLUMNS[this.table];
+      // Continues from the highest value present, as a sequence does, so a
+      // seeded fixture and a fresh insert cannot collide.
+      let next = serial
+        ? rows.reduce((max, r) => Math.max(max, Number(r[serial]) || 0), 0) + 1
+        : 0;
+
       const inserted: Row[] = this.payload.map((p) => ({
         id: p.id ?? crypto.randomUUID(),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
+        ...(serial ? { [serial]: next++ } : {}),
         ...p,
       }));
 

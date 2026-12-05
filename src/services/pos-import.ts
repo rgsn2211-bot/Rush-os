@@ -263,6 +263,15 @@ export async function processImportInventory(
       inventoryItemId,
       result.state.baseQty,
       result.state.valueFils,
+      {
+        sourceType: "pos_import",
+        sourceId: posImport.id,
+        // The import's own report date, which is already the business date the
+        // usage rows below use.
+        occurredOn: posImport.reportDate,
+        qtyBefore: item.stockBaseQty,
+        valueBeforeFils: item.stockValueFils,
+      },
       preAvgFils,
     );
 
@@ -351,6 +360,16 @@ export async function voidImport(
           d.inventoryItemId,
           item.stockBaseQty + d.baseQtyDeducted,
           item.stockValueFils + d.cogsFils,
+          {
+            sourceType: "pos_import",
+            sourceId: importId,
+            // The import's report date, so voiding an import takes its
+            // consumption out of the day it was reported on.
+            occurredOn: posImport.reportDate,
+            qtyBefore: item.stockBaseQty,
+            valueBeforeFils: item.stockValueFils,
+            note: "import voided",
+          },
         );
       }
     }

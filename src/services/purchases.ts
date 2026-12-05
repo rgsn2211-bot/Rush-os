@@ -24,8 +24,7 @@ import {
   updatePurchaseItemCost,
   updatePurchaseItemReceived,
   updatePurchaseStatus,
-  deletePurchaseItems,
-  updatePurchaseHeader,
+  updatePurchaseWithEffects,
 } from "@/repositories/purchases";
 import { getInventoryItem, adjustStock } from "@/repositories/inventory-items";
 import { listInventoryItemsOps } from "@/repositories/worker-inventory";
@@ -76,6 +75,8 @@ async function landStock(
   inventoryItemId: string,
   baseQty: number,
   valueFils: number,
+  /** The receipt this stock came from, for the cost history. */
+  from: { purchaseId: string; receivedOn: string; unitCostFils: number },
 ): Promise<void> {
   const item = await getInventoryItem(db, inventoryItemId);
   if (!item) return;
@@ -90,7 +91,21 @@ async function landStock(
     next.baseQty > 0 && next.valueFils > 0
       ? next.valueFils / next.baseQty
       : undefined;
-  await adjustStock(db, item.id, next.baseQty, next.valueFils, lastUnitCostFils);
+  await adjustStock(
+    db,
+    item.id,
+    next.baseQty,
+    next.valueFils,
+    {
+      sourceType: "purchase",
+      sourceId: from.purchaseId,
+      occurredOn: from.receivedOn,
+      qtyBefore: item.stockBaseQty,
+      valueBeforeFils: item.stockValueFils,
+      unitCostFils: from.unitCostFils,
+    },
+    lastUnitCostFils,
+  );
 }
 
 /**
@@ -107,6 +122,7 @@ async function unlandStock(
   inventoryItemId: string,
   baseQty: number,
   valueFils: number,
+  from: { purchaseId: string; occurredOn: string; note: string },
 ): Promise<void> {
   const item = await getInventoryItem(db, inventoryItemId);
   if (!item) return;
@@ -115,7 +131,16 @@ async function unlandStock(
     baseQty,
     valueFils,
   );
-  await adjustStock(db, item.id, next.baseQty, next.valueFils);
+  await adjustStock(db, item.id, next.baseQty, next.valueFils, {
+    // Its own source type, not a negative 'purchase': the breakdown panel
+    // ranks purchase prices, and a reversal is not a price.
+    sourceType: "purchase_reverse",
+    sourceId: from.purchaseId,
+    occurredOn: from.occurredOn,
+    qtyBefore: item.stockBaseQty,
+    valueBeforeFils: item.stockValueFils,
+    note: from.note,
+  });
 }
 
 /**
@@ -245,7 +270,11 @@ export async function recordPurchase(
   // because money that has left the account is not waiting for a review.
   if (status === "approved") {
     for (const d of itemDetails) {
-      await landStock(db, d.item.id, d.baseQty, d.lineTotalFils);
+      await landStock(db, d.item.id, d.baseQty, d.lineTotalFils, {
+        purchaseId: purchase.id,
+        receivedOn: purchasedOn,
+        unitCostFils: d.line.unitCostFils,
+      });
     }
   }
   if (paying && input.paidMethod && paidOn) {
@@ -388,6 +417,9 @@ export async function receivePurchaseByOwner(
     throw new Error("Only an open order can be received");
   }
   const prepaid = existing.purchase.paidOn !== null;
+  // One date for the whole receipt: the stock, its cost-history rows and
+  // `received_on` must agree, or the panel's running average sorts wrongly.
+  const receivedOn = today();
 
   let totalFils = 0;
   for (const entry of input.items) {
@@ -410,7 +442,11 @@ export async function receivePurchaseByOwner(
         baseQty,
         expiryDate: entry.expiryDate ?? pi.expiryDate,
       });
-      await landStock(db, item.id, baseQty, pi.lineTotalFils);
+      await landStock(db, item.id, baseQty, pi.lineTotalFils, {
+        purchaseId: purchaseId,
+        receivedOn: receivedOn,
+        unitCostFils: pi.unitCostFils,
+      });
     } else {
       const unitCostFils = entry.unitCostFils ?? pi.unitCostFils;
       // Receiving as the owner auto-approves and lands the stock, so this is a
@@ -429,11 +465,15 @@ export async function receivePurchaseByOwner(
         lineTotalFils,
         expiryDate: entry.expiryDate ?? pi.expiryDate,
       });
-      await landStock(db, item.id, baseQty, lineTotalFils);
+      await landStock(db, item.id, baseQty, lineTotalFils, {
+        purchaseId: purchaseId,
+        receivedOn: receivedOn,
+        unitCostFils,
+      });
     }
   }
 
-  await approvePurchaseRecord(db, purchaseId, totalFils, today());
+  await approvePurchaseRecord(db, purchaseId, totalFils, receivedOn);
 }
 
 /**
@@ -505,6 +545,7 @@ export async function approvePurchase(
   }
 
   let totalFils = 0;
+  const approvedOn = today();
 
   for (const entry of input.items) {
     const pi = existing.items.find((i) => i.id === entry.purchaseItemId);
@@ -520,10 +561,14 @@ export async function approvePurchase(
       lineTotalFils,
     );
 
-    await landStock(db, pi.inventoryItemId, pi.baseQty, lineTotalFils);
+    await landStock(db, pi.inventoryItemId, pi.baseQty, lineTotalFils, {
+      purchaseId,
+      receivedOn: approvedOn,
+      unitCostFils: entry.unitCostFils,
+    });
   }
 
-  await approvePurchaseRecord(db, purchaseId, totalFils, today());
+  await approvePurchaseRecord(db, purchaseId, totalFils, approvedOn);
 
   // Worker cash purchase: register cash left the drawer when the worker
   // recorded it. Keep the drawer truthful — repost the payment at the approved
@@ -566,7 +611,13 @@ export async function cancelPurchase(
   // Only an approved purchase actually moved stock; reverse it if so.
   if (purchaseData.purchase.status === "approved") {
     for (const pi of purchaseData.items) {
-      await unlandStock(db, pi.inventoryItemId, pi.baseQty, pi.lineTotalFils);
+      await unlandStock(db, pi.inventoryItemId, pi.baseQty, pi.lineTotalFils, {
+        purchaseId: id,
+        // Dated today, because the stock leaves today. Backdating it to the
+        // receipt would make every daily position between the two wrong.
+        occurredOn: todayInBahrain(),
+        note: "purchase voided",
+      });
     }
   }
 
@@ -622,6 +673,13 @@ export async function updatePurchase(
     }),
   );
   const totalFils = itemDetails.reduce((sum, d) => sum + d.lineTotalFils, 0);
+  /*
+   * One date for the reversal and the replacement, so the two sit together in
+   * the cost history and the running average between them is never read as a
+   * real position the item was ever in. Today, not the receipt date: the stock
+   * changes today, and backdating would make every daily position since wrong.
+   */
+  const editedOn = todayInBahrain();
   // Paid means a movement exists, whatever the review status. See assertPayable.
   assertPayable(
     status !== "ordered" && input.isPaid,
@@ -629,21 +687,42 @@ export async function updatePurchase(
     totalFils,
   );
 
-  // 2. Reverse current effects. Only an approved purchase moved stock.
-  if (status === "approved") {
-    for (const pi of existing.items) {
-      await unlandStock(db, pi.inventoryItemId, pi.baseQty, pi.lineTotalFils);
-    }
-  }
-  // Remove any payment cash movement (approved paid, or worker cash purchase).
-  await deleteCashMovementsBySource(db, "purchase_payment", purchaseId);
+  /*
+   * 2. One transaction for everything that follows.
+   *
+   * Un-land each old line, drop the payment movement, replace the lines, update
+   * the header, land each new line, re-post the payment: seventeen writes for a
+   * three-line purchase, in an order that cannot be reshuffled, so a failure in
+   * the middle left the goods on the shelf and the books saying otherwise.
+   *
+   * Whether stock moves is decided inside the function from the locked status,
+   * not from `status` read above — a purchase approved between that read and
+   * this call would otherwise have its edit applied with no stock effect at all.
+   */
+  const canPay = status !== "ordered";
+  const isPaid = canPay && input.isPaid;
+  const paying = isPaid && !!input.paidMethod;
 
-  // 3. Replace the line items.
-  await deletePurchaseItems(db, purchaseId);
-  await insertPurchaseItems(
-    db,
-    itemDetails.map((d) => ({
-      purchaseId,
+  await updatePurchaseWithEffects(db, {
+    purchaseId,
+    supplierId: input.supplierId ?? null,
+    purchasedOn: input.purchasedOn ?? existing.purchase.purchasedOn,
+    isPaid,
+    paidMethod: isPaid ? (input.paidMethod ?? null) : null,
+    /*
+     * When the money moved, which is its own fact. Falling back to
+     * `purchasedOn` backdated the payment to the day the goods arrived — the
+     * pattern B2-5 removed from expenses, where it put 865.000 BHD of November
+     * cash into August and September periods. Keep an existing payment date;
+     * otherwise money moves the day it is recorded. One value, used for both
+     * the header and the movement, so the two cannot disagree.
+     */
+    paidOn: paying
+      ? (input.paidOn ?? existing.purchase.paidOn ?? editedOn)
+      : null,
+    dueDate: !isPaid ? (input.dueDate ?? null) : null,
+    totalFils,
+    lines: itemDetails.map((d) => ({
       inventoryItemId: d.line.inventoryItemId,
       purchaseQty: d.line.purchaseQty,
       baseQty: d.baseQty,
@@ -651,51 +730,9 @@ export async function updatePurchase(
       lineTotalFils: d.lineTotalFils,
       expiryDate: d.line.expiryDate ?? null,
     })),
-  );
-
-  // 4. Update the header. Ordered purchases are never paid.
-  const purchasedOn = input.purchasedOn ?? existing.purchase.purchasedOn;
-  const canPay = status !== "ordered";
-  const isPaid = canPay && input.isPaid;
-  const paying = isPaid && !!input.paidMethod;
-
-  await updatePurchaseHeader(db, purchaseId, {
-    supplierId: input.supplierId ?? null,
-    purchasedOn,
-    isPaid,
-    paidMethod: isPaid ? (input.paidMethod ?? null) : null,
-    /*
-     * When the money moved, which is its own fact. Falling back to
-     * `purchasedOn` backdated the payment to the day the goods arrived —
-     * the pattern B2-5 removed from expenses, where it put 865.000 BHD of
-     * November cash into August and September periods. Keep an existing
-     * payment date; otherwise money moves the day it is recorded.
-     */
-    paidOn: paying
-      ? (input.paidOn ?? existing.purchase.paidOn ?? todayInBahrain())
-      : null,
-    dueDate: !isPaid ? (input.dueDate ?? null) : null,
-    totalFils,
+    editedOn,
+    actor: editedBy,
   });
-
-  // 5. Re-apply effects.
-  if (status === "approved") {
-    for (const d of itemDetails) {
-      await landStock(db, d.item.id, d.baseQty, d.lineTotalFils);
-    }
-  }
-  if (paying && input.paidMethod) {
-    await postPurchasePayment(
-      db,
-      purchaseId,
-      input.paidMethod,
-      totalFils,
-      // The movement is dated when the money moved, so the ledger and the
-      // purchase header cannot disagree about it.
-      input.paidOn ?? existing.purchase.paidOn ?? todayInBahrain(),
-      editedBy,
-    );
-  }
 }
 
 /**
