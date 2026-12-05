@@ -1264,7 +1264,7 @@ export interface Database {
           created_by: string | null;
           created_at: string;
           updated_at: string;
-          sales_date: string | null;
+          sales_date: string;
           gross_fils: number | null;
           source_closing_id: string | null;
           auto_created: boolean;
@@ -1283,7 +1283,7 @@ export interface Database {
           created_by?: string | null;
           created_at?: string;
           updated_at?: string;
-          sales_date?: string | null;
+          sales_date: string;
           gross_fils?: number | null;
           source_closing_id?: string | null;
           auto_created?: boolean;
@@ -1302,7 +1302,7 @@ export interface Database {
           created_by?: string | null;
           created_at?: string;
           updated_at?: string;
-          sales_date?: string | null;
+          sales_date?: string;
           gross_fils?: number | null;
           source_closing_id?: string | null;
           auto_created?: boolean;

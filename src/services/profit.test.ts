@@ -454,3 +454,115 @@ describe("a restatement moves the main Profit Report, exactly once", () => {
     ).toBe(-12000);
   });
 });
+
+/**
+ * A fee belongs to the days it covers, not to the month its invoice happens to
+ * end in. Before B4-4 the Profit report filtered recorded fees on `period_to`
+ * alone, so a statement spanning a month end reduced one month's profit by the
+ * whole fee and the other's by nothing — and a fee recorded with no dates at
+ * all reduced nobody's.
+ */
+describe("recorded fees are apportioned across the months they cover", () => {
+  function seedStraddling() {
+    return makeFakeDb({
+      daily_closings: [
+        {
+          id: "c-oct",
+          business_date: "2026-10-15",
+          status: "approved",
+          total_orders: 10,
+          discount_fils: 0,
+          cash_sales_fils: 0,
+          cash_orders: 0,
+          card_sales_fils: 100000,
+          card_orders: 10,
+          benefitpay_sales_fils: 0,
+          benefitpay_orders: 0,
+          delivery_sales_fils: 0,
+          gross_sales_fils: 100000,
+        },
+        {
+          id: "c-nov",
+          business_date: "2026-11-15",
+          status: "approved",
+          total_orders: 10,
+          discount_fils: 0,
+          cash_sales_fils: 0,
+          cash_orders: 0,
+          card_sales_fils: 100000,
+          card_orders: 10,
+          benefitpay_sales_fils: 0,
+          benefitpay_orders: 0,
+          delivery_sales_fils: 0,
+          gross_sales_fils: 100000,
+        },
+      ],
+      // One card statement, 25 Oct – 5 Nov: 7 days in October, 5 in November.
+      settlement_payments: [
+        {
+          id: "sp-straddle",
+          channel: "card",
+          kind: "commission",
+          amount_fils: 12000,
+          period_from: "2026-10-25",
+          period_to: "2026-11-05",
+          fee_type: "Processing fee",
+        },
+      ],
+    });
+  }
+
+  const OCT = resolvePeriod("2026-10-01", "2026-10-31");
+  const NOV = resolvePeriod("2026-11-01", "2026-11-30");
+
+  it("gives each month the days it owns", async () => {
+    const oct = await getProfitReport(asClient(seedStraddling()), OCT);
+    const nov = await getProfitReport(asClient(seedStraddling()), NOV);
+
+    expect(oct.fees.recordedFeesFils).toBe(7000);
+    expect(nov.fees.recordedFeesFils).toBe(5000);
+  });
+
+  it("never counts the fee twice or loses part of it", async () => {
+    const oct = await getProfitReport(asClient(seedStraddling()), OCT);
+    const nov = await getProfitReport(asClient(seedStraddling()), NOV);
+    const both = await getProfitReport(
+      asClient(seedStraddling()),
+      resolvePeriod("2026-10-01", "2026-11-30"),
+    );
+
+    // Requirement 7, in both directions: the two months sum to the fee, and a
+    // report covering both charges it once, not twice.
+    expect(oct.fees.recordedFeesFils + nov.fees.recordedFeesFils).toBe(12000);
+    expect(both.fees.recordedFeesFils).toBe(12000);
+  });
+
+  it("charges nothing to a month the statement does not touch", async () => {
+    const sep = await getProfitReport(
+      asClient(seedStraddling()),
+      resolvePeriod("2026-09-01", "2026-09-30"),
+    );
+    expect(sep.fees.recordedFeesFils).toBe(0);
+  });
+
+  it("still keeps recorded delivery commission out of the accrual's way", async () => {
+    // The guard that stops a delivery fee being counted both as the configured
+    // accrual and as a recorded entry is independent of the apportionment, and
+    // apportioning must not have opened it.
+    const f = seedStraddling();
+    f.tables.settlement_payments.push({
+      id: "sp-delivery",
+      channel: "delivery",
+      platform: "Talabat",
+      kind: "commission",
+      amount_fils: 9000,
+      period_from: "2026-10-01",
+      period_to: "2026-10-31",
+      fee_type: "Commission",
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    });
+    const oct = await getProfitReport(asClient(f), OCT);
+    expect(oct.fees.recordedFeesFils).toBe(7000);
+  });
+});

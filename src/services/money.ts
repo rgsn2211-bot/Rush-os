@@ -29,7 +29,16 @@ import type {
 } from "@/types/money";
 import type { BalanceAdjustmentInput } from "@/lib/validators/money";
 import { bhdToFils } from "@/lib/calculations/currency";
-import { todayInBahrain } from "@/lib/dates";
+import {
+  addDays,
+  monthBoundsOf,
+  todayInBahrain,
+  type Period,
+} from "@/lib/dates";
+import {
+  apportionToPeriod,
+  paymentWindow,
+} from "@/lib/calculations/fee-apportionment";
 import {
   insertExpense,
   listExpenses,
@@ -59,6 +68,7 @@ import {
 import {
   insertSettlement,
   listSettlements,
+  listSettlementsThrough,
   getSettlement,
   confirmSettlementReceived,
   deleteSettlement,
@@ -73,7 +83,7 @@ import {
 } from "@/repositories/recurring-costs";
 import {
   insertSettlementPayment,
-  listSettlementPayments,
+  listSettlementPaymentsThrough,
   getSettlementPayment,
   deleteSettlementPayment,
 } from "@/repositories/settlement-payments";
@@ -456,7 +466,7 @@ export async function payPurchase(
     throw new Error("Purchase is already paid");
   }
 
-  const paidOn = input.paidOn ?? new Date().toISOString().split("T")[0];
+  const paidOn = input.paidOn ?? todayInBahrain();
   await markPurchasePaid(db, id, input.paidMethod, paidOn);
 
   const account = input.paidMethod === "cash" ? "register" : "bank";
@@ -626,6 +636,7 @@ export async function recordSettlement(
     channel: input.channel,
     platform: input.platform,
     periodLabel: input.periodLabel,
+    salesDate: input.salesDate,
     expectedFils: bhdToFils(input.expectedBhd),
     feeFils: input.feeBhd === undefined ? undefined : bhdToFils(input.feeBhd),
     note: input.note,
@@ -829,17 +840,33 @@ export async function removeSettlementPayment(
 }
 
 /**
- * Build the running-total ledgers for card and each delivery platform. The
- * pooled "should have" comes from the still-pending per-day settlements (which
- * are computed from the configured commission at EOD); received and commission
- * come from the owner's recorded ledger entries.
+ * Build the per-channel settlement ledgers for a period.
+ *
+ * Two kinds of figure, deliberately kept apart:
+ *
+ *   BALANCES — accrued, received, kept and still owed AS AT the end of the
+ *   period. A receivable is a position carried forward from every sale ever
+ *   made, so narrowing it to a month would turn "Talabat owes you 500" into
+ *   "Talabat owes you whatever this month's sales were", which is not the same
+ *   claim and is not true.
+ *
+ *   FLOWS — what accrued, arrived and was kept INSIDE the period. These are the
+ *   month's activity, and they are what a dated table should show.
+ *
+ * With no period the balances are as at today and the flows cover everything,
+ * which is what the Money overview wants.
  */
 export async function getSettlementLedgers(
   db: SupabaseClient,
+  period?: Period,
 ): Promise<SettlementLedger[]> {
+  const asOf = period?.toInclusive ?? todayInBahrain();
+  const flowFrom = period?.fromInclusive ?? "0001-01-01";
+  const flowToExclusive = period ? period.toExclusive : addDays(asOf, 1);
+
   const [settlements, payments] = await Promise.all([
-    listSettlements(db),
-    listSettlementPayments(db),
+    listSettlementsThrough(db, asOf),
+    listSettlementPaymentsThrough(db, asOf),
   ]);
 
   const key = (channel: LedgerChannel, platform: string | null) =>
@@ -857,6 +884,10 @@ export async function getSettlementLedgers(
         receivedFils: 0,
         commissionFils: 0,
         stillOwedFils: 0,
+        periodAccruedFils: 0,
+        periodReceivedFils: 0,
+        periodCommissionFils: 0,
+        asOf,
         payments: [],
       };
       ledgers.set(k, l);
@@ -864,31 +895,54 @@ export async function getSettlementLedgers(
     return l;
   };
 
-  // Pooled "should have": pending settlements per channel (card/delivery/benefitpay).
-  for (const s of settlements) {
-    if (s.status !== "pending") continue;
+  const isLedgerChannel = (c: string): c is LedgerChannel =>
+    c === "card" || c === "delivery" || c === "benefitpay";
+
+  // Accrued: what the platform owes from sales it has taken. Pending rows only
+  // — a settlement already confirmed received has left the receivable.
+  for (const settle of settlements) {
+    if (!isLedgerChannel(settle.channel)) continue;
+    const platform = settle.channel === "delivery" ? settle.platform : null;
+    const l = ensure(settle.channel, platform);
+    if (settle.status === "pending") l.shouldHaveFils += settle.expectedFils;
     if (
-      s.channel !== "card" &&
-      s.channel !== "delivery" &&
-      s.channel !== "benefitpay"
+      settle.salesDate >= flowFrom &&
+      settle.salesDate < flowToExclusive
     ) {
-      continue;
+      l.periodAccruedFils += settle.expectedFils;
     }
-    const platform = s.channel === "delivery" ? s.platform : null;
-    ensure(s.channel, platform).shouldHaveFils += s.expectedFils;
   }
 
-  // Received / commission from recorded entries.
+  // Received and kept, from the recorded entries. A payout is dated by the day
+  // the money arrived; a commission by its invoice period, apportioned so a fee
+  // straddling the period edge is split rather than handed to one side.
   for (const p of payments) {
     const platform = p.channel === "delivery" ? p.platform : null;
     const l = ensure(p.channel, platform);
-    if (p.kind === "payout") l.receivedFils += p.amountFils;
-    else l.commissionFils += p.amountFils;
-    l.payments.push(p);
+    const window = paymentWindow(p);
+
+    if (p.kind === "payout") {
+      l.receivedFils += p.amountFils;
+      if (window.from >= flowFrom && window.from < flowToExclusive) {
+        l.periodReceivedFils += p.amountFils;
+        l.payments.push(p);
+      }
+    } else {
+      l.commissionFils += p.amountFils;
+      if (period) {
+        const share = apportionToPeriod(p.amountFils, window, period);
+        l.periodCommissionFils += share;
+        if (share !== 0) l.payments.push(p);
+      } else {
+        l.periodCommissionFils += p.amountFils;
+        l.payments.push(p);
+      }
+    }
   }
 
   for (const l of ledgers.values()) {
     l.stillOwedFils = l.shouldHaveFils - l.receivedFils - l.commissionFils;
+    l.payments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   return [...ledgers.values()].sort(
@@ -922,8 +976,11 @@ export async function getCashFlowProjection(
     (sum, l) => sum + l.shouldHaveFils,
     0,
   );
+  // No Math.max(0, ...) here. An over-received channel means the accrual is
+  // wrong or a payout was entered twice; clamping it to zero makes the
+  // projection look reasonable and hides the discrepancy for good.
   const cardDeliveryOwedFils = ledgers.reduce(
-    (sum, l) => sum + Math.max(0, l.stillOwedFils),
+    (sum, l) => sum + l.stillOwedFils,
     0,
   );
   const expectedIncomingFils =
@@ -945,13 +1002,15 @@ export async function getCashFlowProjection(
 
 // ---------- Overview summary ------------------------------------------------
 
-function monthBounds(now = new Date()): { from: string; to: string } {
-  const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
-  return {
-    from: from.toISOString().split("T")[0],
-    to: to.toISOString().split("T")[0],
-  };
+/**
+ * This month, in Bahrain.
+ *
+ * The UTC month is the shop's month for all but three hours a day, and in those
+ * three hours on the 1st every figure on the overview belonged to last month.
+ */
+function monthBounds(): { from: string; to: string } {
+  const { fromInclusive, toExclusive } = monthBoundsOf(todayInBahrain());
+  return { from: fromInclusive, to: toExclusive };
 }
 
 /**

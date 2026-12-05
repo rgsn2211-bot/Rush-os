@@ -17,8 +17,12 @@ import { listInventoryItems } from "@/repositories/inventory-items";
 import { listApprovedComplimentaryBetween } from "@/repositories/complimentary";
 import { listExpensesBetween } from "@/repositories/expenses";
 import { listAutoSettlementsBetween } from "@/repositories/settlements";
-import { listCommissionEntriesBetween } from "@/repositories/settlement-payments";
+import { listCommissionEntriesOverlapping } from "@/repositories/settlement-payments";
 import { listPlMovementsBetween } from "@/repositories/cash-movements";
+import {
+  apportionToPeriod,
+  paymentWindow,
+} from "@/lib/calculations/fee-apportionment";
 import {
   costingVarianceFils,
   effectiveCogsFils,
@@ -69,7 +73,7 @@ export async function getProfitReport(
     listApprovedComplimentaryBetween(db, fromInclusive, toExclusive),
     listExpensesBetween(db, fromInclusive, toExclusive),
     listAutoSettlementsBetween(db, fromInclusive, toExclusive),
-    listCommissionEntriesBetween(db, fromInclusive, toExclusive),
+    listCommissionEntriesOverlapping(db, fromInclusive, toExclusive),
     listPlMovementsBetween(db, fromInclusive, toExclusive),
   ]);
 
@@ -278,10 +282,16 @@ export async function getProfitReport(
       .filter((s) => s.channel === "delivery")
       .map((s) => s.feeFils ?? 0),
   );
+  // Each recorded fee is apportioned over the days of its invoice period, so
+  // the part of it that belongs to THIS period is what the period carries. The
+  // read before this one filtered on the invoice's end date alone: a card fee
+  // billed 25 Oct – 5 Nov reduced November's profit by the whole amount and
+  // October's by nothing, and a fee recorded with no dates at all reduced no
+  // month's profit ever.
   const recordedFeesFils = sum(
     commissionEntries
       .filter((c) => c.channel !== "delivery")
-      .map((c) => c.amountFils),
+      .map((c) => apportionToPeriod(c.amountFils, paymentWindow(c), period)),
   );
   const fees = {
     deliveryCommissionFils,

@@ -309,8 +309,14 @@ export interface FakeDb {
 
 export function makeFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
   const tables: Record<string, Row[]> = {};
+  // Seeded rows get the same `created_at`/`updated_at` an INSERT would. Every
+  // table in this schema declares both NOT NULL DEFAULT now(), so a seeded row
+  // without them is a row the database could not hold — and code that reads one
+  // then crashes on `undefined` in tests while working in production, or worse,
+  // passes in tests while the production row behaves differently.
+  const stamp = new Date().toISOString();
   for (const [k, v] of Object.entries(seed))
-    tables[k] = v.map((r) => ({ ...r }));
+    tables[k] = v.map((r) => ({ created_at: stamp, updated_at: stamp, ...r }));
   const rpcCalls: RpcCall[] = [];
   const rpcFailures = new Map<string, string>();
   const rpcReturns = new Map<string, unknown>();

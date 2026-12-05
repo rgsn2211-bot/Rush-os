@@ -7,6 +7,7 @@ import {
   removeSettlementPayment,
   getSettlementLedgers,
 } from "./money";
+import { monthBoundsOf } from "@/lib/dates";
 
 const OWNER = "owner-1";
 const db = (f: FakeDb) => f as unknown as SupabaseClient;
@@ -190,5 +191,194 @@ describe("settlement ledger — running total", () => {
     // Jahez untouched.
     expect(jahez.receivedFils).toBe(0);
     expect(jahez.stillOwedFils).toBe(6000);
+  });
+});
+
+/**
+ * A receivable is a position, not a month's activity. These assert the two
+ * kinds of figure stay apart: narrowing the period must not make a debt look
+ * paid, and the period's own flows must be the period's.
+ */
+describe("settlement ledger — dated", () => {
+  const OCT = monthBoundsOf("2026-10-01");
+  const NOV = monthBoundsOf("2026-11-01");
+
+  function f3() {
+    return makeFakeDb({
+      settlements: [
+        pendingSettlement({
+          channel: "delivery",
+          platform: "Talabat",
+          sales_date: "2026-09-20",
+          expected_fils: 30000,
+        }),
+        pendingSettlement({
+          channel: "delivery",
+          platform: "Talabat",
+          sales_date: "2026-10-10",
+          expected_fils: 20000,
+        }),
+        pendingSettlement({
+          channel: "delivery",
+          platform: "Talabat",
+          sales_date: "2026-11-10",
+          expected_fils: 50000,
+        }),
+      ],
+    });
+  }
+
+  it("carries an earlier month's debt into a later period's balance", async () => {
+    const l = (await getSettlementLedgers(db(f3()), OCT)).find(
+      (x) => x.platform === "Talabat",
+    )!;
+    // September's 30 000 is still owed in October — it did not get paid by the
+    // report being run for a different month.
+    expect(l.shouldHaveFils).toBe(50000);
+    expect(l.stillOwedFils).toBe(50000);
+    expect(l.asOf).toBe("2026-10-31");
+  });
+
+  it("excludes a later month's sales from an earlier balance", async () => {
+    const l = (await getSettlementLedgers(db(f3()), OCT)).find(
+      (x) => x.platform === "Talabat",
+    )!;
+    // November's 50 000 had not happened yet.
+    expect(l.shouldHaveFils).toBe(50000);
+    const nov = (await getSettlementLedgers(db(f3()), NOV)).find(
+      (x) => x.platform === "Talabat",
+    )!;
+    expect(nov.shouldHaveFils).toBe(100000);
+  });
+
+  it("reports the period's own accrual separately from the balance", async () => {
+    const l = (await getSettlementLedgers(db(f3()), OCT)).find(
+      (x) => x.platform === "Talabat",
+    )!;
+    expect(l.periodAccruedFils).toBe(20000);
+    // The two are different numbers and must not be conflated: the balance is
+    // what is owed, the flow is what this month added to it.
+    expect(l.shouldHaveFils).not.toBe(l.periodAccruedFils);
+  });
+
+  it("counts a payout in the month the money arrived", async () => {
+    const f = f3();
+    await recordPayout(
+      db(f),
+      {
+        channel: "delivery",
+        platform: "Talabat",
+        amountBhd: 25,
+        receivedOn: "2026-11-09",
+      },
+      OWNER,
+    );
+
+    const oct = (await getSettlementLedgers(db(f), OCT)).find(
+      (x) => x.platform === "Talabat",
+    )!;
+    const nov = (await getSettlementLedgers(db(f), NOV)).find(
+      (x) => x.platform === "Talabat",
+    )!;
+
+    expect(oct.periodReceivedFils).toBe(0);
+    expect(nov.periodReceivedFils).toBe(25000);
+    // The balance as at October does not know about a November receipt either.
+    expect(oct.receivedFils).toBe(0);
+    expect(nov.receivedFils).toBe(25000);
+  });
+
+  it("splits a commission that straddles the period edge", async () => {
+    const f = f3();
+    await recordCommission(
+      db(f),
+      {
+        channel: "delivery",
+        platform: "Talabat",
+        amountBhd: 12,
+        periodFrom: "2026-10-25",
+        periodTo: "2026-11-05",
+        feeType: "Commission",
+      },
+      OWNER,
+    );
+
+    const oct = (await getSettlementLedgers(db(f), OCT)).find(
+      (x) => x.platform === "Talabat",
+    )!;
+    const nov = (await getSettlementLedgers(db(f), NOV)).find(
+      (x) => x.platform === "Talabat",
+    )!;
+
+    // 7 of the 12 days are October's.
+    expect(oct.periodCommissionFils).toBe(7000);
+    expect(nov.periodCommissionFils).toBe(5000);
+    expect(oct.periodCommissionFils + nov.periodCommissionFils).toBe(12000);
+  });
+
+  it("counts a straddling commission once in the balance, from its start", async () => {
+    const f = f3();
+    await recordCommission(
+      db(f),
+      {
+        channel: "delivery",
+        platform: "Talabat",
+        amountBhd: 12,
+        periodFrom: "2026-10-25",
+        periodTo: "2026-11-05",
+        feeType: "Commission",
+      },
+      OWNER,
+    );
+
+    const oct = (await getSettlementLedgers(db(f), OCT)).find(
+      (x) => x.platform === "Talabat",
+    )!;
+    // The balance takes the whole fee from the day the invoice period opens: a
+    // part-apportioned balance would not reconcile against the platform's own
+    // statement, and splitting it across two balances would count it twice.
+    expect(oct.commissionFils).toBe(12000);
+    expect(oct.stillOwedFils).toBe(50000 - 12000);
+  });
+
+  it("with no period, gives lifetime figures as at today", async () => {
+    const f = f3();
+    await recordPayout(
+      db(f),
+      {
+        channel: "delivery",
+        platform: "Talabat",
+        amountBhd: 25,
+        receivedOn: "2026-11-09",
+      },
+      OWNER,
+    );
+    const l = (await getSettlementLedgers(db(f))).find(
+      (x) => x.platform === "Talabat",
+    )!;
+    expect(l.shouldHaveFils).toBe(100000);
+    expect(l.receivedFils).toBe(25000);
+    expect(l.periodAccruedFils).toBe(100000);
+    expect(l.periodReceivedFils).toBe(25000);
+  });
+
+  it("shows an over-received channel as negative, not as zero", async () => {
+    const f = makeFakeDb({
+      settlements: [
+        pendingSettlement({ channel: "card", expected_fils: 10000 }),
+      ],
+    });
+    await recordPayout(
+      db(f),
+      { channel: "card", amountBhd: 15, receivedOn: "2026-07-20" },
+      OWNER,
+    );
+    const card = (await getSettlementLedgers(db(f))).find(
+      (l) => l.channel === "card",
+    )!;
+    // 5 000 more arrived than was ever accrued. That is a discrepancy to look
+    // at — a duplicated payout, or accruals that are too low — and clamping it
+    // to zero is how it would stay hidden.
+    expect(card.stillOwedFils).toBe(-5000);
   });
 });

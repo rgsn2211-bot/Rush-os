@@ -196,6 +196,7 @@ cmd_upto() {
 BACKFILLS=(
   "20260728 pre_three_dates.sql 20260728_expense_three_dates.sql three_dates.sql"
   "20260804 pre_cost_history.sql 20260804_inventory_cost_history.sql cost_history.sql"
+  "20260807 pre_settlement_dates.sql 20260807_settlement_dates.sql settlement_dates.sql"
 )
 
 cmd_backfill() {

@@ -48,26 +48,23 @@ export async function insertSettlementPayment(
   );
 }
 
-export async function listSettlementPayments(
-  db: SupabaseClient,
-): Promise<SettlementPayment[]> {
-  const data = await fetchAllPaged<DbRow>(() =>
-    orderedById(
-      db
-        .from("settlement_payments")
-        .select("*")
-        .order("created_at", { ascending: false }),
-    ),
-  );
-  return data.map(toSettlementPayment);
-}
+// `listSettlementPayments` (every row, no date filter) was removed with B4-4.
+// Its only caller was the settlement ledger, which now reads
+// `listSettlementPaymentsThrough` for balances and the dated reads for flows.
+// Leaving an undated read exported would leave a second way to build the same
+// ledger — and the next caller to reach for it would get lifetime figures under
+// a period heading, which is exactly the bug B4-4 fixes.
 
 /**
- * Recorded commission entries whose period ends in [fromInclusive,
- * toExclusive). Used by profit reports for fees that have no configured
- * accrual (card / BenefitPay processor fees).
+ * Recorded commission entries whose invoice period OVERLAPS [fromInclusive,
+ * toExclusive) — any part of it, not just its last day.
+ *
+ * The caller apportions each one by day (`apportionToPeriod`), so a fee
+ * covering 25 Oct – 5 Nov is returned to both months and each takes its share.
+ * The earlier version filtered on `period_to` alone, which handed the whole fee
+ * to whichever month its end date fell in and none of it to the other.
  */
-export async function listCommissionEntriesBetween(
+export async function listCommissionEntriesOverlapping(
   db: SupabaseClient,
   fromInclusive: string,
   toExclusive: string,
@@ -78,11 +75,71 @@ export async function listCommissionEntriesBetween(
         .from("settlement_payments")
         .select("*")
         .eq("kind", "commission")
-        .gte("period_to", fromInclusive)
-        .lt("period_to", toExclusive),
+        .lt("period_from", toExclusive)
+        .gte("period_to", fromInclusive),
     ),
   );
   return data.map(toSettlementPayment);
+}
+
+/**
+ * Recorded payouts received in [fromInclusive, toExclusive).
+ *
+ * A payout is dated by the day the money arrived, so it needs no
+ * apportionment: cash landed on one day or another.
+ */
+export async function listPayoutsBetween(
+  db: SupabaseClient,
+  fromInclusive: string,
+  toExclusive: string,
+): Promise<SettlementPayment[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("settlement_payments")
+        .select("*")
+        .eq("kind", "payout")
+        .gte("received_on", fromInclusive)
+        .lt("received_on", toExclusive),
+    ),
+  );
+  return data.map(toSettlementPayment);
+}
+
+/**
+ * Every recorded entry dated on or before `throughDate`.
+ *
+ * This is the read behind a BALANCE rather than a flow. What a platform still
+ * owes at the end of October is everything accrued by then less everything
+ * received or kept by then — a question about a date, not a range. Commissions
+ * are taken by the start of their period so a fee is never counted as settled
+ * before it began.
+ */
+export async function listSettlementPaymentsThrough(
+  db: SupabaseClient,
+  throughDate: string,
+): Promise<SettlementPayment[]> {
+  const [payouts, commissions] = await Promise.all([
+    fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db
+          .from("settlement_payments")
+          .select("*")
+          .eq("kind", "payout")
+          .lte("received_on", throughDate),
+      ),
+    ),
+    fetchAllPaged<DbRow>(() =>
+      orderedById(
+        db
+          .from("settlement_payments")
+          .select("*")
+          .eq("kind", "commission")
+          .lte("period_from", throughDate),
+      ),
+    ),
+  ]);
+  return [...payouts, ...commissions].map(toSettlementPayment);
 }
 
 export async function getSettlementPayment(

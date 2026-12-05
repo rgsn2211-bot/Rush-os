@@ -99,6 +99,13 @@ export const settlementCreateSchema = z.object({
   channel: z.enum(["card", "benefitpay", "delivery"]),
   platform: z.string().trim().optional(),
   periodLabel: z.string().min(1, "Period required"),
+  /**
+   * The business date these sales were taken on. Required, because the period
+   * label beside it is prose ("first half of October") and no report can filter
+   * on prose — which is how manually entered settlements came to sit outside
+   * every dated receivable figure.
+   */
+  salesDate: dateStr,
   expectedBhd: moneyBhd.refine((v) => v > 0, "Expected amount required"),
   feeBhd: moneyBhd.optional(),
   note: z.string().trim().optional(),

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type {
@@ -43,6 +43,8 @@ interface Props {
   purchases: PurchaseRow[];
   payables: PurchaseRow[];
   ledgers: SettlementLedger[];
+  /** Rendered on the tabs whose figures are period-scoped. */
+  periodPicker: ReactNode;
   projection: CashFlowProjection;
   recurringCosts: RecurringCost[];
 }
@@ -74,6 +76,7 @@ export function MoneyDashboard({
   ledgers,
   projection,
   recurringCosts,
+  periodPicker,
 }: Props) {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("overview");
@@ -140,11 +143,14 @@ export function MoneyDashboard({
         />
       )}
       {tab === "cashflow" && (
-        <CashFlowView
-          ledgers={ledgers}
-          projection={projection}
-          onNew={() => setForm("settlement")}
-        />
+        <>
+          <div className="mb-4">{periodPicker}</div>
+          <CashFlowView
+            ledgers={ledgers}
+            projection={projection}
+            onNew={() => setForm("settlement")}
+          />
+        </>
       )}
       {tab === "moneyout" && (
         <MoneyOut

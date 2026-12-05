@@ -49,6 +49,10 @@ export function SettlementLedger({
     receivedFils: 0,
     commissionFils: 0,
     stillOwedFils: 0,
+    periodAccruedFils: 0,
+    periodReceivedFils: 0,
+    periodCommissionFils: 0,
+    asOf: todayInBahrain(),
     payments: [],
   };
   const ledger = active ?? empty;
@@ -90,23 +94,82 @@ export function SettlementLedger({
   );
 }
 
+/**
+ * Two rows, because they answer two different questions.
+ *
+ * The top row is the POSITION: everything ever accrued, received and kept, as
+ * at the end of the selected period. It is not this month's figure and does not
+ * shrink when a shorter period is picked — a debt is carried forward.
+ *
+ * The bottom row is this period's ACTIVITY. Those are the figures that belong
+ * in a dated table, and before this they were not shown at all: the page
+ * displayed the lifetime position under column headings that looked like a
+ * month's, which is how a 5,520.729 BHD lifetime accrual read as money
+ * currently owed.
+ */
 function LedgerSummary({ ledger }: { ledger: SettlementLedger }) {
   const owedNegative = ledger.stillOwedFils < 0;
+  const hasFlow =
+    ledger.periodAccruedFils !== 0 ||
+    ledger.periodReceivedFils !== 0 ||
+    ledger.periodCommissionFils !== 0;
   return (
-    <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-      <Tile label="Should have" value={ledger.shouldHaveFils} />
-      <Tile label="Received" value={ledger.receivedFils} color="text-rush-green" />
-      <Tile
-        label="Commission"
-        value={ledger.commissionFils}
-        color="text-rush-red"
-      />
-      <Tile
-        label={owedNegative ? "Over-received" : "Still owed"}
-        value={Math.abs(ledger.stillOwedFils)}
-        color={owedNegative ? "text-rush-green" : "text-rush-amber"}
-        strong
-      />
+    <div className="mb-5">
+      <div className="text-ink-3 mb-2 text-xs font-semibold uppercase">
+        Position as at {ledger.asOf}
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Tile label="Should have" value={ledger.shouldHaveFils} />
+        <Tile
+          label="Received"
+          value={ledger.receivedFils}
+          color="text-rush-green"
+        />
+        <Tile
+          label="Commission"
+          value={ledger.commissionFils}
+          color="text-rush-red"
+        />
+        <Tile
+          label={owedNegative ? "Over-received" : "Still owed"}
+          value={Math.abs(ledger.stillOwedFils)}
+          color={owedNegative ? "text-rush-green" : "text-rush-amber"}
+          strong
+        />
+      </div>
+
+      {hasFlow && (
+        <>
+          <div className="text-ink-3 mt-4 mb-2 text-xs font-semibold uppercase">
+            In the selected period
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Tile label="Accrued" value={ledger.periodAccruedFils} />
+            <Tile
+              label="Received"
+              value={ledger.periodReceivedFils}
+              color="text-rush-green"
+            />
+            <Tile
+              label="Commission"
+              value={ledger.periodCommissionFils}
+              color="text-rush-red"
+            />
+          </div>
+          <p className="text-ink-3 mt-2 text-xs">
+            Commission is apportioned by day, so a fee covering dates either
+            side of the period edge counts only for the days inside it.
+          </p>
+        </>
+      )}
+
+      {owedNegative && (
+        <p className="text-rush-red mt-3 text-xs font-semibold">
+          More has been received than was ever accrued. Either a payout was
+          entered twice, or the per-day amounts this channel accrued are too
+          low. It is shown rather than hidden at zero.
+        </p>
+      )}
     </div>
   );
 }

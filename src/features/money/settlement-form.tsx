@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { todayInBahrain } from "@/lib/dates";
 import { Check } from "lucide-react";
 
 const CHANNELS: { v: SettlementChannel; label: string }[] = [
@@ -21,6 +22,7 @@ export function SettlementForm({ onDone }: { onDone: () => void }) {
   const [channel, setChannel] = useState<SettlementChannel>("card");
   const [platform, setPlatform] = useState("");
   const [periodLabel, setPeriodLabel] = useState("");
+  const [salesDate, setSalesDate] = useState(todayInBahrain());
   const [expected, setExpected] = useState("");
   const [fee, setFee] = useState("");
   const [loading, setLoading] = useState(false);
@@ -30,6 +32,10 @@ export function SettlementForm({ onDone }: { onDone: () => void }) {
     setError(null);
     if (!periodLabel.trim()) {
       setError("Enter a period (e.g. '8–14 Jun' or 'June').");
+      return;
+    }
+    if (!salesDate) {
+      setError("Pick the date these sales were taken on.");
       return;
     }
     if (!(Number(expected) > 0)) {
@@ -45,6 +51,7 @@ export function SettlementForm({ onDone }: { onDone: () => void }) {
         platform:
           channel === "delivery" ? platform.trim() || undefined : undefined,
         periodLabel: periodLabel.trim(),
+        salesDate,
         expectedBhd: Number(expected),
         feeBhd: Number(fee) > 0 ? Number(fee) : undefined,
       }),
@@ -112,6 +119,22 @@ export function SettlementForm({ onDone }: { onDone: () => void }) {
                 onChange={(e) => setPeriodLabel(e.target.value)}
                 placeholder="e.g. 8–14 Jun"
               />
+              <p className="text-ink-3 mt-1 text-xs">
+                Just a label for you to recognise it by.
+              </p>
+            </div>
+            <div>
+              <Label htmlFor="salesDate">Sales date</Label>
+              <Input
+                id="salesDate"
+                type="date"
+                value={salesDate}
+                onChange={(e) => setSalesDate(e.target.value)}
+              />
+              <p className="text-ink-3 mt-1 text-xs">
+                The day the sales were taken. Reports filter on this — the
+                period label above is text, and no report can read text.
+              </p>
             </div>
             <div>
               <Label htmlFor="expected">Expected (BHD)</Label>

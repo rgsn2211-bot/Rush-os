@@ -145,8 +145,13 @@ export interface Settlement {
   receivedOn: string | null;
   status: SettlementStatus;
   note: string | null;
-  /** Sales date this settlement came from (auto settlements). */
-  salesDate: string | null;
+  /**
+   * The business date these sales were taken on — the accrual date every dated
+   * receivable and commission report filters on. Never null since
+   * 20260807_settlement_dates: a settlement with no date is one no report can
+   * see.
+   */
+  salesDate: string;
   /** Pre-fee gross for the day (delivery auto settlements). */
   grossFils: number | null;
   /** The daily closing that created this settlement, if auto. */
@@ -201,10 +206,24 @@ export interface SettlementLedger {
   channel: LedgerChannel;
   /** Delivery platform; null for card (single ledger). */
   platform: string | null;
+  /**
+   * BALANCES, as at the end of the period: everything accrued, received and
+   * kept up to that date. A receivable is a position, not a flow — "Talabat
+   * owes me" is not a figure that can be confined to one month, and showing a
+   * month's slice of it under that label is how 5,520.729 BHD came to be read
+   * as a current debt.
+   */
   shouldHaveFils: number;
   receivedFils: number;
   commissionFils: number;
   stillOwedFils: number;
+  /** FLOWS, inside the period only: what accrued, arrived and was kept in it. */
+  periodAccruedFils: number;
+  periodReceivedFils: number;
+  periodCommissionFils: number;
+  /** The date the balances are stated as at, YYYY-MM-DD. */
+  asOf: string;
+  /** Entries dated inside the period. The balances above include earlier ones. */
   payments: SettlementPayment[];
 }
 

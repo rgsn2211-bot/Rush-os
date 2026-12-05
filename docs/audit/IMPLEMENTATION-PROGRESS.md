@@ -22,7 +22,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | **Complete** |
 | 7 | Cost restatement (B3-2) | **Complete** |
-| 8 | Delivery platform accounting (B4) | **Next** |
+| 8 | Delivery platform accounting (B4) | **In progress** — B4-4 done |
 | 9 | Liabilities & reporting (B5) | Not started |
 | 10 | Remainder (B6) | Not started |
 
@@ -1585,3 +1585,114 @@ editing.
 Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
 before touching routes or components — this Next.js version differs from
 training data.
+
+---
+
+## Phase 8 — Delivery platform accounting (B4) · IN PROGRESS
+
+Roadmap order: B4-4 → B4-3 → B4-2 → B4-1 (+B0 for reconciliation). Dates first,
+because a rate correction and a reconciliation both have to say *which period*,
+and until this commit half the rows had no date to say it with.
+
+### B4-4 — every settlement row has a date a report can filter on
+
+**The hole.** Three different dates matter to a platform payment and the schema
+let all three be null:
+
+| What | Column | State before |
+|---|---|---|
+| sales date | `settlements.sales_date` | null on every manually entered row |
+| invoice period | `settlement_payments.period_from/to` | null on all 187 payouts |
+| payment date | `settlement_payments.received_on` | null on commissions, and on early payouts |
+
+A null cannot be compared to a range, so those rows dropped silently out of
+every dated report: a fee that reduced no month's profit, a receivable that
+belonged to no month's balance.
+
+**Migration `20260807_settlement_dates.sql`** backfills a date onto every
+existing row and then makes the invariant the validators already enforce a
+database rule — every settlement has a sales date, every commission an ordered
+invoice period, every payout a received-on date. Backfilled dates come from
+`created_at`, which is the day the row was *recorded*, not the day the money
+moved; that is recorded in the migration as the honest best available, because
+the alternative is a row no report can see. Nothing guesses.
+
+**`src/lib/calculations/fee-apportionment.ts`** — a fee belongs to the days it
+covers. `apportionToPeriod` gives October 7/12 of a 25 Oct – 5 Nov statement and
+November 5/12. Every share is a difference of two *running totals* rather than a
+rounded slice, so consecutive periods telescope and a partition of the window
+always sums to the whole fee exactly — requirement 7 from the other side: a fee
+must not be counted twice, and must not evaporate at a period edge either. A
+day-by-day test reconstructs a 12-day fee from twelve one-day periods to the
+fil.
+
+**The bug this fixes, measured.** The old read filtered recorded fees on
+`period_to` alone. Reverting to it fails the new tests with `expected 24000 to
+be 12000` — the straddling fee charged in full to October *and* to November.
+A fee recorded with no dates was charged to neither.
+
+**Balances and flows are now separate figures.** `getSettlementLedgers(db,
+period?)` returns both:
+
+- *position as at the period end* — accrued, received, kept, still owed. A
+  receivable is carried forward from every sale ever made, so it does not shrink
+  because a shorter period was picked. A test asserts September's debt is still
+  owed in an October report.
+- *activity inside the period* — accrued, received, commission (apportioned).
+
+The page previously showed the lifetime position under column headings that read
+like a month's. That is how 5,520.729 BHD of lifetime accrual read as money
+currently owed.
+
+**Two UTC-clock bugs fixed**, the same class the dates helper exists for:
+`monthBounds()` on the Money overview and `payPurchase`'s default payment date
+both used the server's UTC day, which is the shop's day for all but three hours
+— and in those three hours on the 1st, every figure belonged to last month.
+
+**The `Math.max(0, …)` clamp in the cash-flow projection is gone.** A channel
+that has received more than it ever accrued means a duplicated payout or
+accruals that are too low. Clamping it to zero made the projection look
+reasonable and hid the discrepancy for good; it now shows as negative, with a
+line on the ledger saying which of the two it probably is.
+
+**The Delivery → Report tab was the main offender** and is fixed here rather
+than deferred: it is now period-scoped, and its "Received" column reads the
+ledger instead of `actual_fils` on the per-day settlement rows. 556 of 557 of
+those are still pending — receipts are entered through the payout path — so the
+column showed 0.000 beside a lifetime Pending figure, reading as a platform that
+had never paid anything.
+
+**A stub fidelity gap closed.** `makeFakeDb` now stamps `created_at`/
+`updated_at` on seeded rows as an INSERT already did. Every table declares both
+NOT NULL DEFAULT now(), so a seeded row without them was a row the database
+could not hold — code that read one crashed in tests while working in
+production, which is the wrong way round.
+
+**Dead code removed:** `listSettlementPayments` (every row, no date filter).
+Leaving an undated read exported would leave a second way to build the same
+ledger, and the next caller to reach for it would get lifetime figures under a
+period heading — the bug this commit fixes.
+
+### Verification
+
+- Typecheck clean, lint 0 errors (3 pre-existing warnings), **427 tests in 45
+  files** (18 new apportionment, 8 new dated-ledger, 4 new profit), 11 SQL test
+  files green, 3 backfill files green.
+- `settlement_dates` backfill proved load-bearing twice: with the backfill
+  removed the migration cannot even complete (`check constraint
+  settlement_payments_dated is violated by some row`), and with a *naive*
+  backfill that dates everything to the entry day it fails with `end-only
+  commission got 2026-11-04 .. 2026-11-04 (expected 2026-10-31 both)` — the
+  recorded date must win over the entry date.
+- Types regenerated from the isolated cluster; `settlements.sales_date` is now
+  non-null in `database.ts` and in the `Settlement` type, so the compiler
+  carries the guarantee and the defensive `?? ""` fallbacks are gone.
+- `next build` compiles every route.
+
+### Remaining in Phase 8
+
+B4-3 (rate snapshots on `daily_closing_delivery_lines`, effective-dated
+`delivery_platform_rates`, recompute-commission-for-a-period with preview, and
+splitting accrual from receipt so `confirmSettlementReceived` stops overwriting
+`fee_fils`), then B4-2 (typed fee kinds that reach the P&L, `platform_invoices`),
+then B4-1 (payouts retire accruals, real receivables, +B0 atomicity).

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { DeliveryPlatform } from "@/types/delivery";
+import type { ReactNode } from "react";
 import type { Settlement, SettlementLedger } from "@/types/money";
 import { formatFils } from "@/lib/calculations/currency";
 import { PageHeader } from "@/components/ui/page-header";
@@ -17,6 +18,10 @@ interface Props {
   platforms: DeliveryPlatform[];
   settlements: Settlement[];
   ledgers: SettlementLedger[];
+  /** Rendered on the tabs whose figures are period-scoped. */
+  periodPicker: ReactNode;
+  fromInclusive: string;
+  toExclusive: string;
 }
 
 type Tab = "settings" | "report" | "settlement";
@@ -27,7 +32,14 @@ const TABS: { v: Tab; label: string }[] = [
   { v: "settlement", label: "Settlement" },
 ];
 
-export function DeliveryDashboard({ platforms, settlements, ledgers }: Props) {
+export function DeliveryDashboard({
+  platforms,
+  settlements,
+  ledgers,
+  periodPicker,
+  fromInclusive,
+  toExclusive,
+}: Props) {
   const [tab, setTab] = useState<Tab>("settings");
   const [editing, setEditing] = useState<DeliveryPlatform | null>(null);
   const [adding, setAdding] = useState(false);
@@ -66,9 +78,22 @@ export function DeliveryDashboard({ platforms, settlements, ledgers }: Props) {
           onEdit={setEditing}
         />
       )}
-      {tab === "report" && <Report settlements={settlements} />}
+      {tab === "report" && (
+        <>
+          <div className="mb-4">{periodPicker}</div>
+          <Report
+            settlements={settlements}
+            ledgers={ledgers}
+            fromInclusive={fromInclusive}
+            toExclusive={toExclusive}
+          />
+        </>
+      )}
       {tab === "settlement" && (
-        <SettlementLedgerView channel="delivery" ledgers={ledgers} />
+        <>
+          <div className="mb-4">{periodPicker}</div>
+          <SettlementLedgerView channel="delivery" ledgers={ledgers} />
+        </>
       )}
     </div>
   );
@@ -143,29 +168,63 @@ interface PlatformAgg {
   commissionFils: number;
   expectedFils: number;
   receivedFils: number;
-  pendingFils: number;
+  stillOwedFils: number;
 }
 
-function Report({ settlements }: { settlements: Settlement[] }) {
+/**
+ * Per-platform delivery figures for the selected period.
+ *
+ * Three of these columns are the period's own trading — gross, commission and
+ * net expected, from the days whose sales fall inside it. Two are not: money
+ * received and money still owed come from the channel's ledger, because a
+ * payout arrives as a lump sum that maps to no single sales day.
+ *
+ * The column that used to read "Received" counted `actual_fils` on the per-day
+ * settlement rows. 556 of 557 of those are still pending — receipts are entered
+ * through the payout path — so it showed 0.000 beside a lifetime Pending figure
+ * and read as a platform that had never paid anything. It now reads the ledger,
+ * which is where the receipts actually are.
+ */
+function Report({
+  settlements,
+  ledgers,
+  fromInclusive,
+  toExclusive,
+}: {
+  settlements: Settlement[];
+  ledgers: SettlementLedger[];
+  fromInclusive: string;
+  toExclusive: string;
+}) {
   const byPlatform = new Map<string, PlatformAgg>();
-  for (const s of settlements) {
-    const key = s.platform ?? "Delivery";
-    const agg =
-      byPlatform.get(key) ??
-      {
+  const ensure = (key: string) => {
+    let agg = byPlatform.get(key);
+    if (!agg) {
+      agg = {
         platform: key,
         grossFils: 0,
         commissionFils: 0,
         expectedFils: 0,
         receivedFils: 0,
-        pendingFils: 0,
+        stillOwedFils: 0,
       };
+      byPlatform.set(key, agg);
+    }
+    return agg;
+  };
+
+  for (const s of settlements) {
+    if (s.salesDate < fromInclusive || s.salesDate >= toExclusive) continue;
+    const agg = ensure(s.platform ?? "Delivery");
     agg.grossFils += s.grossFils ?? 0;
     agg.commissionFils += s.feeFils ?? 0;
     agg.expectedFils += s.expectedFils;
-    if (s.status === "received") agg.receivedFils += s.actualFils ?? 0;
-    else agg.pendingFils += s.expectedFils;
-    byPlatform.set(key, agg);
+  }
+
+  for (const l of ledgers) {
+    const agg = ensure(l.platform ?? "Delivery");
+    agg.receivedFils = l.periodReceivedFils;
+    agg.stillOwedFils = l.stillOwedFils;
   }
 
   const rows = [...byPlatform.values()].sort((a, b) => b.grossFils - a.grossFils);
@@ -179,8 +238,10 @@ function Report({ settlements }: { settlements: Settlement[] }) {
   return (
     <div>
       <p className="text-ink-3 mb-4 text-sm">
-        Per-platform totals across all approved days. Commission is what the
-        platforms keep; net is what you should receive.
+        Gross, commission and net expected are this period&apos;s approved days.
+        Received is what arrived in the period. Still owed is the running
+        balance at the end of it, which includes earlier months — a platform
+        does not stop owing you because you changed the dates.
       </p>
       <Card className="overflow-x-auto p-0">
         <table className="w-full text-sm">
@@ -191,7 +252,7 @@ function Report({ settlements }: { settlements: Settlement[] }) {
               <th className="px-4 py-3 text-right font-semibold">Commission</th>
               <th className="px-4 py-3 text-right font-semibold">Net expected</th>
               <th className="px-4 py-3 text-right font-semibold">Received</th>
-              <th className="px-4 py-3 text-right font-semibold">Pending</th>
+              <th className="px-4 py-3 text-right font-semibold">Still owed</th>
             </tr>
           </thead>
           <tbody>
@@ -210,8 +271,12 @@ function Report({ settlements }: { settlements: Settlement[] }) {
                 <td className="text-rush-green px-4 py-3 text-right font-mono">
                   {formatFils(r.receivedFils)}
                 </td>
-                <td className="text-ink-2 px-4 py-3 text-right font-mono">
-                  {formatFils(r.pendingFils)}
+                <td
+                  className={`px-4 py-3 text-right font-mono ${
+                    r.stillOwedFils < 0 ? "text-rush-red" : "text-ink-2"
+                  }`}
+                >
+                  {formatFils(r.stillOwedFils)}
                 </td>
               </tr>
             ))}

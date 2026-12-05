@@ -9,7 +9,7 @@ export interface InsertSettlementInput {
   expectedFils: number;
   feeFils?: number;
   note?: string;
-  salesDate?: string;
+  salesDate: string;
   grossFils?: number;
   sourceClosingId?: string;
   autoCreated?: boolean;
@@ -29,7 +29,7 @@ export async function insertSettlement(
       expected_fils: input.expectedFils,
       fee_fils: input.feeFils ?? null,
       note: input.note ?? null,
-      sales_date: input.salesDate ?? null,
+      sales_date: input.salesDate,
       gross_fils: input.grossFils ?? null,
       source_closing_id: input.sourceClosingId ?? null,
       auto_created: input.autoCreated ?? false,
@@ -86,6 +86,48 @@ export async function listAutoSettlementsBetween(
         .from("settlements")
         .select("*")
         .eq("auto_created", true)
+        .gte("sales_date", fromInclusive)
+        .lt("sales_date", toExclusive)
+        .neq("status", "voided"),
+    ),
+  );
+  return data.map(toSettlement);
+}
+
+/**
+ * Settlements whose SALES date is on or before `throughDate`, excluding
+ * voided — the accrual side of a receivable balance as at that date.
+ *
+ * Sales date, not received date: a receivable exists from the day the sale was
+ * made, whatever day the platform eventually pays.
+ */
+export async function listSettlementsThrough(
+  db: SupabaseClient,
+  throughDate: string,
+): Promise<Settlement[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("settlements")
+        .select("*")
+        .lte("sales_date", throughDate)
+        .neq("status", "voided"),
+    ),
+  );
+  return data.map(toSettlement);
+}
+
+/** Settlements whose sales date falls in [fromInclusive, toExclusive). */
+export async function listSettlementsBetween(
+  db: SupabaseClient,
+  fromInclusive: string,
+  toExclusive: string,
+): Promise<Settlement[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("settlements")
+        .select("*")
         .gte("sales_date", fromInclusive)
         .lt("sales_date", toExclusive)
         .neq("status", "voided"),
@@ -162,7 +204,7 @@ function toSettlement(row: any): Settlement {
     receivedOn: row.received_on,
     status: row.status,
     note: row.note,
-    salesDate: row.sales_date ?? null,
+    salesDate: row.sales_date,
     grossFils: row.gross_fils === null ? null : Number(row.gross_fils),
     sourceClosingId: row.source_closing_id ?? null,
     autoCreated: row.auto_created ?? false,

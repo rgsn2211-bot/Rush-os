@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { requireOwner } from "@/lib/auth";
+import { resolvePeriod } from "@/lib/dates";
 import {
   getMoneySummary,
   getAllExpenses,
@@ -12,12 +13,20 @@ import {
 } from "@/services/money";
 import type { Purchase } from "@/types/inventory";
 import { getAllSuppliers } from "@/services/suppliers";
+import { PeriodPicker } from "@/components/ui/period-picker";
 import { MoneyDashboard } from "@/features/money/money-dashboard";
 import type { PurchaseRow } from "@/features/money/types";
 
-export default async function MoneyPage() {
+export default async function MoneyPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ from?: string; to?: string }>;
+}) {
   const db = await createClient();
   await requireOwner(db);
+
+  const { from, to } = await searchParams;
+  const period = resolvePeriod(from, to);
 
   const [
     summary,
@@ -36,7 +45,7 @@ export default async function MoneyPage() {
     getApprovedPurchases(db),
     getPayables(db),
     getAllSuppliers(db),
-    getSettlementLedgers(db),
+    getSettlementLedgers(db, period),
     getCashFlowProjection(db),
     getAllRecurringCosts(db),
   ]);
@@ -65,6 +74,12 @@ export default async function MoneyPage() {
       ledgers={ledgers}
       projection={projection}
       recurringCosts={recurringCosts}
+      periodPicker={
+        <PeriodPicker
+          fromInclusive={period.fromInclusive}
+          toInclusive={period.toInclusive}
+        />
+      }
     />
   );
 }
