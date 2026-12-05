@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Package, Banknote, AlertTriangle, Check } from "lucide-react";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 interface ReceiveLine {
   inventoryItemId: string;
@@ -129,10 +130,7 @@ export function ReceiveForm({ inventoryItems, suppliers }: ReceiveFormProps) {
       let message = "Failed to submit";
       try {
         const data = await res.json();
-        message =
-          typeof data.error === "string"
-            ? data.error
-            : data.error?.formErrors?.[0] || message;
+        message = firstValidationMessage(data.error, message);
       } catch {
         // response had no JSON body
       }

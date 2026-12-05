@@ -87,6 +87,43 @@ export function receiveStock(
 }
 
 /**
+ * Un-receive stock: the exact inverse of `receiveStock`.
+ *
+ * Takes back the quantity a receipt brought in and the value it brought with
+ * it, so voiding or re-entering a purchase that nothing has touched since
+ * restores the item precisely.
+ *
+ * **It does not clamp at zero, and that is the point.** Both call sites used to
+ * do `Math.max(0, qty - received)` and `Math.max(0, value - receivedValue)`,
+ * which invents inventory whenever the goods have since been sold: receive 100
+ * units for 5.000 BHD, sell all 100 (stock 0, value 0), then void the purchase —
+ * the clamp leaves 0 units worth 0 instead of −100 worth −5.000, so 5.000 BHD of
+ * cost silently disappears from the books and the item's average is wrong from
+ * then on. It also breaks the invariant `value = avg x qty` that
+ * `consumeStockAllowNegative` maintains deliberately into negative territory.
+ *
+ * Negative stock is already a supported, visible state: POS deductions and waste
+ * produce it and it raises an alert. A reversal has no reason to be the one
+ * operation that hides it.
+ */
+export function reverseReceipt(
+  current: StockState,
+  receivedBaseQty: number,
+  receivedValueFils: number,
+): StockState {
+  if (receivedBaseQty <= 0) {
+    throw new Error("receivedBaseQty must be greater than 0");
+  }
+  if (receivedValueFils < 0) {
+    throw new Error("receivedValueFils cannot be negative");
+  }
+  return {
+    baseQty: current.baseQty - receivedBaseQty,
+    valueFils: current.valueFils - receivedValueFils,
+  };
+}
+
+/**
  * The current weighted-average unit cost in fils, or 0 when there is no stock.
  * This is a derived display value and may be fractional — do not store it.
  */

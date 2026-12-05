@@ -10,6 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 interface PurchaseLine {
   inventoryItemId: string;
@@ -20,6 +21,15 @@ interface PurchaseLine {
   basePerStock: number;
   purchaseQty: number;
   unitCostBhd: string;
+  /**
+   * The goods really were free — a sample, a gift, a supplier replacement.
+   *
+   * A zero cost is refused unless this is ticked: three purchases sat pending
+   * at zero and would have added 20,400 units at no value, crashing the
+   * weighted average of the second-largest COGS item. Free stock is real, so
+   * the answer is to make a zero deliberate, not impossible.
+   */
+  freeOfCharge: boolean;
 }
 
 interface PurchaseFormProps {
@@ -45,6 +55,7 @@ export function PurchaseForm({ inventoryItems, suppliers }: PurchaseFormProps) {
   const isOrder = mode === "order";
 
   function lineTotalFils(line: PurchaseLine): number {
+    if (line.freeOfCharge) return 0;
     return Math.round(line.purchaseQty * bhdRateToFils(Number(line.unitCostBhd) || 0));
   }
 
@@ -63,6 +74,7 @@ export function PurchaseForm({ inventoryItems, suppliers }: PurchaseFormProps) {
         basePerStock: item.basePerStock,
         purchaseQty: 1,
         unitCostBhd: "",
+        freeOfCharge: false,
       },
     ]);
     setShowItemPicker(false);
@@ -106,7 +118,10 @@ export function PurchaseForm({ inventoryItems, suppliers }: PurchaseFormProps) {
           items: lines.map((l) => ({
             inventoryItemId: l.inventoryItemId,
             purchaseQty: l.purchaseQty,
-            unitCostFils: bhdRateToFils(Number(l.unitCostBhd) || 0),
+            unitCostFils: l.freeOfCharge
+              ? 0
+              : bhdRateToFils(Number(l.unitCostBhd) || 0),
+            freeOfCharge: l.freeOfCharge,
           })),
         };
 
@@ -118,7 +133,7 @@ export function PurchaseForm({ inventoryItems, suppliers }: PurchaseFormProps) {
 
     if (!res.ok) {
       const data = await res.json();
-      setError(data.error?.formErrors?.[0] || "Failed to record purchase");
+      setError(firstValidationMessage(data.error, "Failed to record purchase"));
       setLoading(false);
       return;
     }
@@ -352,13 +367,31 @@ export function PurchaseForm({ inventoryItems, suppliers }: PurchaseFormProps) {
                               type="number"
                               min="0"
                               step="any"
-                              value={l.unitCostBhd}
-                              placeholder="0.000"
+                              value={l.freeOfCharge ? "" : l.unitCostBhd}
+                              placeholder={l.freeOfCharge ? "free" : "0.000"}
+                              disabled={l.freeOfCharge}
                               onChange={(e) =>
                                 updateLine(i, { unitCostBhd: e.target.value })
                               }
-                              className="border-line focus:border-navy w-20 rounded-lg border px-2 py-1.5 text-right font-mono text-[13px] outline-none"
+                              className="border-line focus:border-navy w-20 rounded-lg border px-2 py-1.5 text-right font-mono text-[13px] outline-none disabled:bg-bg disabled:text-ink-3"
                             />
+                            {!isOrder && (
+                              <label className="text-ink-3 mt-1 flex items-center justify-end gap-1 text-[11px]">
+                                <input
+                                  type="checkbox"
+                                  checked={l.freeOfCharge}
+                                  onChange={(e) =>
+                                    updateLine(i, {
+                                      freeOfCharge: e.target.checked,
+                                      unitCostBhd: e.target.checked
+                                        ? ""
+                                        : l.unitCostBhd,
+                                    })
+                                  }
+                                />
+                                free
+                              </label>
+                            )}
                           </td>
                           <td className="text-ink-2 px-3 py-3 text-right font-mono text-[13px]">
                             {baseQty} {l.baseUnit}

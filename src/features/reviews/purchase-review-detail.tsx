@@ -11,10 +11,22 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 interface CostEntry {
   purchaseItemId: string;
   unitCostBhd: string;
+  /**
+   * The delivery really was free: a sample, a gift, a supplier replacement.
+   *
+   * Approval is where stock gets its value, so a zero entered here is the one
+   * that does the damage — three pending purchases would have added 20,400
+   * units at no value and dragged the weighted average of the second-largest
+   * COGS item towards zero. This screen already refused a blank cost; the
+   * checkbox is what lets a genuinely free delivery through instead of forcing
+   * a fake 0.001 or leaving the stock unrecorded.
+   */
+  freeOfCharge: boolean;
 }
 
 interface PurchaseReviewDetailProps {
@@ -45,27 +57,32 @@ export function PurchaseReviewDetail({
       // formatFilsRate, not toFixed(3): a unit cost can be a fraction of a
       // fil, and rounding here would clobber it every time the page reloads.
       unitCostBhd: pi.unitCostFils > 0 ? formatFilsRate(pi.unitCostFils) : "",
+      freeOfCharge: false,
     })),
   );
 
-  function updateCost(index: number, value: string) {
-    setCosts(costs.map((c, i) => (i === index ? { ...c, unitCostBhd: value } : c)));
+  function updateCost(index: number, patch: Partial<CostEntry>) {
+    setCosts(costs.map((c, i) => (i === index ? { ...c, ...patch } : c)));
   }
 
-  const previewTotal = costs.reduce((sum, c, i) => {
-    const pi = items[i];
-    const unitFils = bhdRateToFils(Number(c.unitCostBhd) || 0);
-    return sum + Math.round(pi.purchaseQty * unitFils);
-  }, 0);
+  const entryFils = (c: CostEntry) =>
+    c.freeOfCharge ? 0 : bhdRateToFils(Number(c.unitCostBhd) || 0);
+
+  const previewTotal = costs.reduce(
+    (sum, c, i) => sum + Math.round(items[i].purchaseQty * entryFils(c)),
+    0,
+  );
 
   async function handleApprove() {
     setError(null);
 
     const missingCost = costs.some(
-      (c) => !c.unitCostBhd || Number(c.unitCostBhd) <= 0,
+      (c) => !c.freeOfCharge && (!c.unitCostBhd || Number(c.unitCostBhd) <= 0),
     );
     if (missingCost) {
-      setError("Enter a cost for every item before approving.");
+      setError(
+        "Enter a cost for every item before approving, or mark it free of charge.",
+      );
       return;
     }
 
@@ -73,7 +90,8 @@ export function PurchaseReviewDetail({
     const body = {
       items: costs.map((c) => ({
         purchaseItemId: c.purchaseItemId,
-        unitCostFils: bhdRateToFils(Number(c.unitCostBhd)),
+        unitCostFils: entryFils(c),
+        freeOfCharge: c.freeOfCharge,
       })),
     };
 
@@ -84,7 +102,8 @@ export function PurchaseReviewDetail({
     });
 
     if (!res.ok) {
-      setError("Failed to approve purchase");
+      const data = await res.json().catch(() => ({}));
+      setError(firstValidationMessage(data.error, "Failed to approve purchase"));
       setLoading(false);
       return;
     }
@@ -218,20 +237,35 @@ export function PurchaseReviewDetail({
                       type="number"
                       min="0"
                       step="any"
-                      value={costs[i].unitCostBhd}
-                      placeholder="0.000"
-                      onChange={(e) => updateCost(i, e.target.value)}
-                      className="border-line focus:border-navy mt-1 w-full rounded-lg border px-3 py-2 font-mono text-sm outline-none"
+                      value={costs[i].freeOfCharge ? "" : costs[i].unitCostBhd}
+                      placeholder={costs[i].freeOfCharge ? "free" : "0.000"}
+                      disabled={costs[i].freeOfCharge}
+                      onChange={(e) =>
+                        updateCost(i, { unitCostBhd: e.target.value })
+                      }
+                      className="border-line focus:border-navy disabled:bg-bg disabled:text-ink-3 mt-1 w-full rounded-lg border px-3 py-2 font-mono text-sm outline-none"
                     />
+                    <label className="text-ink-3 mt-1.5 flex items-center gap-1.5 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={costs[i].freeOfCharge}
+                        onChange={(e) =>
+                          updateCost(i, {
+                            freeOfCharge: e.target.checked,
+                            unitCostBhd: e.target.checked
+                              ? ""
+                              : costs[i].unitCostBhd,
+                          })
+                        }
+                      />
+                      Received free of charge
+                    </label>
                   </div>
                   <div>
                     <Label className="text-xs">Line total</Label>
                     <div className="mt-1 px-3 py-2 font-mono text-sm font-semibold">
                       {formatFils(
-                        Math.round(
-                          pi.purchaseQty *
-                            bhdRateToFils(Number(costs[i].unitCostBhd) || 0),
-                        ),
+                        Math.round(pi.purchaseQty * entryFils(costs[i])),
                       )}{" "}
                       BHD
                     </div>

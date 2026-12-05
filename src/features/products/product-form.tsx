@@ -15,6 +15,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 interface RecipeLine {
   inventoryItemId: string;
@@ -140,8 +141,10 @@ export function ProductForm({
     if (!res.ok) {
       const data = await res.json();
       setError(
-        data.error?.formErrors?.[0] ||
+        firstValidationMessage(
+          data.error,
           `Failed to ${isEdit ? "update" : "create"} product`,
+        ),
       );
       setLoading(false);
       return;

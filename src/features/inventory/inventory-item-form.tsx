@@ -13,6 +13,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 interface InventoryItemFormProps {
   suppliers: Supplier[];
@@ -109,7 +110,12 @@ export function InventoryItemForm({
 
     if (!res.ok) {
       const data = await res.json();
-      setError(data.error?.formErrors?.[0] || `Failed to ${isEdit ? "update" : "create"} item`);
+      setError(
+        firstValidationMessage(
+          data.error,
+          `Failed to ${isEdit ? "update" : "create"} item`,
+        ),
+      );
       setLoading(false);
       return;
     }

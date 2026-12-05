@@ -14,11 +14,13 @@ import {
   bhdRateToFils,
 } from "@/lib/calculations/currency";
 import { purchaseToBaseQty } from "@/lib/calculations/costing";
+import { todayInBahrain } from "@/lib/dates";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 interface EditLine {
   inventoryItemId: string;
@@ -29,6 +31,8 @@ interface EditLine {
   basePerStock: number;
   purchaseQty: number;
   unitCostBhd: string;
+  /** The goods really were free. A zero cost is otherwise refused. */
+  freeOfCharge: boolean;
   expiryDate?: string;
 }
 
@@ -63,6 +67,15 @@ export function PurchaseEditForm({
     purchase.paidMethod ?? "cash",
   );
   const [dueDate, setDueDate] = useState(purchase.dueDate ?? "");
+  /**
+   * When the money actually left the account.
+   *
+   * Without it, marking a purchase paid dated the cash movement to the day the
+   * goods arrived. Paying August's delivery in November is arrears, not an
+   * August payment — the same conflation B2-5 removed from expenses, where it
+   * put 865.000 BHD of November cash into August and September periods.
+   */
+  const [paidOn, setPaidOn] = useState(purchase.paidOn ?? todayInBahrain());
   const [showItemPicker, setShowItemPicker] = useState(false);
   const [lines, setLines] = useState<EditLine[]>(() =>
     items.map((pi) => {
@@ -77,7 +90,10 @@ export function PurchaseEditForm({
         purchaseQty: pi.purchaseQty,
         // A rate, so formatFilsRate — keeps sub-fil precision and avoids
         // float noise like "5.330000000000001".
-        unitCostBhd: formatFilsRate(pi.unitCostFils),
+        unitCostBhd: pi.unitCostFils > 0 ? formatFilsRate(pi.unitCostFils) : "",
+        // An existing zero was already accepted, so keep it accepted rather
+        // than blocking an unrelated edit on a line the owner is not changing.
+        freeOfCharge: pi.unitCostFils === 0,
         expiryDate: pi.expiryDate ?? undefined,
       };
     }),
@@ -86,6 +102,7 @@ export function PurchaseEditForm({
   const canPay = purchase.status !== "ordered";
 
   function lineTotalFils(line: EditLine): number {
+    if (line.freeOfCharge) return 0;
     return Math.round(line.purchaseQty * bhdRateToFils(Number(line.unitCostBhd) || 0));
   }
   const totalFils = lines.reduce((sum, l) => sum + lineTotalFils(l), 0);
@@ -103,6 +120,7 @@ export function PurchaseEditForm({
         basePerStock: item.basePerStock,
         purchaseQty: 1,
         unitCostBhd: "",
+        freeOfCharge: false,
       },
     ]);
     setShowItemPicker(false);
@@ -130,11 +148,15 @@ export function PurchaseEditForm({
       purchasedOn: purchasedOn || undefined,
       isPaid: canPay ? isPaid : false,
       paidMethod: canPay && isPaid ? paidMethod : undefined,
+      paidOn: canPay && isPaid && paidOn ? paidOn : undefined,
       dueDate: canPay && !isPaid && dueDate ? dueDate : undefined,
       items: lines.map((l) => ({
         inventoryItemId: l.inventoryItemId,
         purchaseQty: l.purchaseQty,
-        unitCostFils: bhdRateToFils(Number(l.unitCostBhd) || 0),
+        unitCostFils: l.freeOfCharge
+          ? 0
+          : bhdRateToFils(Number(l.unitCostBhd) || 0),
+        freeOfCharge: l.freeOfCharge,
         expiryDate: l.expiryDate || undefined,
       })),
     };
@@ -147,10 +169,7 @@ export function PurchaseEditForm({
 
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      setError(
-        data.error?.formErrors?.[0] ||
-          (typeof data.error === "string" ? data.error : "Failed to save changes"),
-      );
+      setError(firstValidationMessage(data.error, "Failed to save changes"));
       setLoading(false);
       return;
     }
@@ -236,6 +255,19 @@ export function PurchaseEditForm({
                             {m === "cash" ? "Cash (Register)" : "Bank"}
                           </button>
                         ))}
+                      </div>
+                      <div className="mt-3">
+                        <Label htmlFor="paidOn">Money left the account on</Label>
+                        <Input
+                          id="paidOn"
+                          type="date"
+                          value={paidOn}
+                          onChange={(e) => setPaidOn(e.target.value)}
+                        />
+                        <p className="text-ink-3 mt-1 text-xs">
+                          The date the cash or transfer actually went out — not
+                          the delivery date, if you paid later.
+                        </p>
                       </div>
                     </div>
                   ) : (
@@ -348,13 +380,29 @@ export function PurchaseEditForm({
                               type="number"
                               min="0"
                               step="any"
-                              value={l.unitCostBhd}
-                              placeholder="0.000"
+                              value={l.freeOfCharge ? "" : l.unitCostBhd}
+                              placeholder={l.freeOfCharge ? "free" : "0.000"}
+                              disabled={l.freeOfCharge}
                               onChange={(e) =>
                                 updateLine(i, { unitCostBhd: e.target.value })
                               }
-                              className="border-line focus:border-navy w-20 rounded-lg border px-2 py-1.5 text-right font-mono text-[13px] outline-none"
+                              className="border-line focus:border-navy w-20 rounded-lg border px-2 py-1.5 text-right font-mono text-[13px] outline-none disabled:bg-bg disabled:text-ink-3"
                             />
+                            <label className="text-ink-3 mt-1 flex items-center justify-end gap-1 text-[11px]">
+                              <input
+                                type="checkbox"
+                                checked={l.freeOfCharge}
+                                onChange={(e) =>
+                                  updateLine(i, {
+                                    freeOfCharge: e.target.checked,
+                                    unitCostBhd: e.target.checked
+                                      ? ""
+                                      : l.unitCostBhd,
+                                  })
+                                }
+                              />
+                              free
+                            </label>
                           </td>
                           <td className="text-ink-2 px-3 py-3 text-right font-mono text-[13px]">
                             {baseQty} {l.baseUnit}

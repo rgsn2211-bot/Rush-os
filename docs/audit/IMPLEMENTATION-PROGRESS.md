@@ -20,7 +20,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 3 | Expense correctness (B2-1, B2-4, B2-5) | **Complete** |
 | 4 | Cash counting (B2-6) | **Complete** |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
-| 6 | Costing foundations (B3-4, B3-3) | Not started |
+| 6 | Costing foundations (B3-4, B3-3) | **In progress** |
 | 7 | Cost restatement (B3-2) | Not started |
 | 8 | Delivery platform accounting (B4) | Not started |
 | 9 | Liabilities & reporting (B5) | Not started |
@@ -958,27 +958,168 @@ unlike settlement commission, which stays in the service.
 
 ---
 
+## Phase 6 — Costing foundations (B3-4, B3-3) · IN PROGRESS
+
+### Done: B3-4's three defects that corrupted data on every run
+
+#### 1. A reversal invented inventory (the `Math.max(0, …)` clamp)
+
+`cancelPurchase` and `updatePurchase` both un-landed stock with
+`Math.max(0, qty - received)` and `Math.max(0, value - receivedValue)`. The
+clamp only shows itself once the goods have moved on, which is the normal case
+by the time anyone notices a purchase was wrong:
+
+> Receive 100 units for 5.000 BHD, sell all 100 (stock 0, value 0), void the
+> purchase. The clamp leaves 0 units worth 0 instead of −100 worth −5.000, so
+> 5.000 BHD of recorded cost silently disappears and the item's average is wrong
+> from then on.
+
+It also broke the invariant `value = avg x qty` that `consumeStockAllowNegative`
+maintains deliberately into negative territory, so a later receipt carried the
+error forward instead of self-correcting. Negative stock is already a supported,
+visible state — POS deductions and waste produce it and it raises an alert — so a
+reversal had no reason to be the one operation that hides it.
+
+New `reverseReceipt` in `src/lib/calculations/costing.ts`: the exact inverse of
+`receiveStock`, no clamp, used by both sites through one `unlandStock` helper.
+The helper deliberately leaves `last_unit_cost_fils` alone — the average before
+the receipt is not recoverable from the current state, and a fallback derived
+from a reversed position would cost future shortfalls at a number that was never
+real.
+
+#### 2. The lost payable, in create as well as edit
+
+`updatePurchase` gated the cash movement on the purchase's STATUS:
+`status === "approved" || (status === "needs_review" && method === "cash")`. A
+purchase awaiting review, marked paid by **bank**, therefore set `is_paid = true`
+and posted nothing — and the reversal above had already deleted whatever movement
+it did have. Permanent: the purchase says it is paid, the bank is never debited,
+and `getPayables` (which lists `!isPaid`) drops it for good.
+
+`recordPurchase` had the same hole (`paying = status === "approved" && …`), so a
+purchase *created* as needs-review-and-paid was a lost payable from birth.
+Paying on delivery before the costs are reviewed is ordinary; there was never a
+reason to exclude it.
+
+One invariant now, in one function (`assertPayable`), used by both: **paid means
+a movement exists.** Plus the same hole by another route — a `needs_review`
+purchase can legitimately still total zero (the worker records the delivery, the
+owner enters costs at approval), and marking THAT paid would again set `is_paid`
+with no movement to post, so it is refused.
+
+#### 3. A rejected edit left the purchase half-reversed
+
+Found by the test for defect 2, not by reading. `updatePurchase` reversed stock
+and deleted the payment movement in step 1, then validated in step 4 — so an
+edit refused for an unknown item, a missing method or a zero total left the
+stock already un-landed and the movement already gone. The owner saw an error
+and the books quietly lost a receipt. Reads and checks now come first, writes
+after.
+
+This removes the reachable partial state from a *rejected* edit. A failure
+**during** the writes still needs the transaction: `updatePurchase` is on the B0
+list and gets its plpgsql function alongside B3-3's `inventory_cost_history`,
+which the same function must write.
+
+#### 4. The UTC date, again
+
+`const today = () => new Date().toISOString().split("T")[0]` in
+`src/services/purchases.ts` dated `received_on`. Between midnight and 03:00
+Bahrain time that is yesterday — the bug `src/lib/dates.ts` exists to fix and
+B2-5 found in the expense forms. Now `todayInBahrain()`.
+
+#### 5. Payment date separated from delivery date
+
+`paidOn` added to `purchaseCreateSchema` and to the edit form ("Money left the
+account on"). Marking a purchase paid used to date the cash movement to
+`purchasedOn`, so paying August's delivery in November recorded an August
+payment — the conflation B2-5 removed from expenses, where it had put 865.000 BHD
+of November cash into August and September periods.
+
+### Done: zero-cost receipts are refused unless the goods were free
+
+Three purchases sat pending at zero cost (11,400 ml fresh milk, 5,000 ml cream,
+4,000 ml ice cream, all at 0). Approving them would have added 20,400 units at no
+value and dragged the weighted average of the second-largest COGS item towards
+zero, mis-costing every later sale.
+
+**But free stock is real** — a supplier replacing spoiled milk, a roaster's
+samples. Refusing every zero would push that into a fake 0.001, or into not
+recording the stock at all. So a zero is allowed only when it is **stated
+outright**, which also means that after this guard a zero on an approved line is
+one the owner confirmed — what B3-3's cost history needs to know.
+
+Guarded at every valuation moment, and nowhere else:
+
+| Path | Treatment |
+|---|---|
+| Owner purchase (`purchaseItemSchema`) | zero refused without `freeOfCharge` |
+| Owner approval (`purchaseApproveItemSchema`) | same — where stock actually gets its value |
+| Owner receive (`receivePurchaseByOwner`) | in the SERVICE: the cost field is optional there (omitted keeps the order's draft), so only the service sees the resolved figure |
+| Worker submission | **untouched** — the worker does not know costs; the owner enters them at approval |
+| Placing an order | **untouched** — an expected price may genuinely be unknown, and an order touches no stock and no cash |
+
+`freeOfCharge` is optional and not stored: it exists to make a zero deliberate at
+the moment it is entered.
+
+### Done: a field-level validation message now reaches the owner
+
+Found while wiring the guard. The API routes return `parsed.error.flatten()`,
+which splits issues into `formErrors` (on the object) and `fieldErrors` (on a
+named field) — and all **ten** forms read only `formErrors[0]`. Every
+field-level message in the app was therefore dropped and replaced with a generic
+"Failed to …", including the new one. `flatten()` keys `fieldErrors` by the first
+path segment only, so an issue on `items[0].unitCostFils` arrives under `items`.
+
+New `src/lib/validation-message.ts` (`firstValidationMessage`) reads both buckets
+and also passes through a plain sentence from a service. All ten forms use it.
+
+### Changes
+
+| File | Change |
+|---|---|
+| `src/lib/calculations/costing.ts` | **new** `reverseReceipt` |
+| `src/services/purchases.ts` | `unlandStock`, `assertPayable`, validation before writes, `todayInBahrain`, the receive-path zero guard |
+| `src/lib/validators/inventory.ts` | `freeOfCharge` + `costedLine` refinement, `freeOfChargeMessage`, `paidOn` on `purchaseCreateSchema` |
+| `src/lib/validation-message.ts` | **new** — `firstValidationMessage` |
+| `src/features/purchases/purchase-form.tsx`, `purchase-edit-form.tsx`, `purchase-actions.tsx`, `src/features/reviews/purchase-review-detail.tsx` | the "free of charge" option; the edit form also gains the payment date |
+| 10 forms under `src/features/` | error surfacing through `firstValidationMessage` |
+
+### Verification
+
+- **Each fix was reverted and proved load-bearing:**
+  - the clamp back → 3 failures in `purchase-reversal.test.ts`
+    ("expected 0 to be -24000");
+  - the status gate back → 3 failures ("expected 0 to be -1000", and a worker
+    cash purchase no longer debiting the till);
+  - the validate-after-reverse order → caught live, by the test for defect 2
+    reporting the purchase had lost its stock.
+- `src/services/purchase-reversal.test.ts` (14), `src/lib/validators/zero-cost.test.ts`
+  (8), `src/lib/validation-message.test.ts` (5), 6 new `reverseReceipt` cases in
+  `costing.test.ts`.
+- Typecheck clean, lint 0 errors (3 pre-existing warnings), **326 tests in 40
+  files**, 58 SQL cases in 7 files.
+
+### Remaining in Phase 6
+
+**B3-3 — weighted-average purchase breakdown.** No stored cost history exists:
+the average is derived on read as `stock_value_fils / stock_base_qty`, and
+`landStock` mutates stock in place keeping no before/after record, so "average
+before / after" is not reconstructible for counts (which revalue stock in place).
+Needs `inventory_cost_history` written by `adjustStock`, the breakdown panel on
+the owner item page, a backfill of what IS reconstructible from `purchase_items`
++ `inventory_usage` (the rest marked "pre-history"), and suspicious-entry
+highlighting on the B3-1 rules. The B0 transaction for `updatePurchase` goes in
+with it, since the same function must write both stock and cost history.
+
 ---
 
 ## Next step
 
-**Phase 6 — costing foundations.** In roadmap order within the phase:
-
-1. **B3-4 first, the two defects that corrupt data on every run:** the
-   `Math.max(0, …)` clamping in `cancelPurchase` / `updatePurchase`
-   (`purchases.ts:484-489,524-529`), which invents inventory value for
-   negative-stock items; and the lost payable in `updatePurchase`
-   (`purchases.ts:570-588`), where a `needs_review` purchase marked paid by bank
-   sets `is_paid = true`, posts no cash movement, and has already had its prior
-   movement deleted at line 533 — permanently "paid", never debiting the bank,
-   and gone from `getPayables`. Both need B0 atomicity (reversing purchase +
-   replacement + stock + cost history).
-2. **Block zero-cost receipts** at validation — protects the three pending
-   2026-12-04 purchases (A4), which would otherwise add 20,400 units at zero
-   value and crash Fresh Milk's weighted average.
-3. **B3-3 `inventory_cost_history`** written by `adjustStock`, the cost
-   breakdown panel on the item page, backfill of what is reconstructible, and
-   suspicious-entry highlighting on the B3-1 rules.
+**Phase 6's remaining item, B3-3** — see "Remaining in Phase 6" above:
+`inventory_cost_history` written by `adjustStock`, the cost breakdown panel on
+the owner item page, the backfill, suspicious-entry highlighting, and the B0
+transaction for `updatePurchase` that must write stock and cost history together.
 
 Then Phases 7, 8, 9, 10 in roadmap order. **Phase 5 (Part A historical
 corrections) stays skipped** pending separate approval.

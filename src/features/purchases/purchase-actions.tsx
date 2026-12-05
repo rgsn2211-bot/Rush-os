@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 export interface ReceiveLineInput {
   purchaseItemId: string;
@@ -48,6 +49,8 @@ interface PurchaseActionsProps {
 interface LineState {
   qty: number;
   unitCostBhd: string;
+  /** The delivery really was free — a sample, a gift, a replacement. */
+  freeOfCharge: boolean;
   expiryDate: string;
 }
 
@@ -81,6 +84,7 @@ export function PurchaseActions({
         l.expectedUnitCostFils > 0
           ? formatFilsRate(l.expectedUnitCostFils)
           : "",
+      freeOfCharge: false,
       expiryDate: l.expiryDate ?? "",
     })),
   );
@@ -102,8 +106,17 @@ export function PurchaseActions({
       setError(`Enter an expiry date for ${lines[missingExpiry].name}.`);
       return;
     }
-    if (!prepaid && rows.some((r) => !r.unitCostBhd || Number(r.unitCostBhd) <= 0)) {
-      setError("Enter the final cost for every item.");
+    // Receiving as the owner lands the stock, so a zero here is a zero-valued
+    // receipt. Free deliveries happen, so they are stated rather than blocked.
+    if (
+      !prepaid &&
+      rows.some(
+        (r) => !r.freeOfCharge && (!r.unitCostBhd || Number(r.unitCostBhd) <= 0),
+      )
+    ) {
+      setError(
+        "Enter the final cost for every item, or mark it free of charge.",
+      );
       return;
     }
 
@@ -117,14 +130,25 @@ export function PurchaseActions({
           purchaseQty: rows[i].qty,
           ...(prepaid
             ? {}
-            : { unitCostFils: bhdRateToFils(Number(rows[i].unitCostBhd) || 0) }),
+            : {
+                unitCostFils: rows[i].freeOfCharge
+                  ? 0
+                  : bhdRateToFils(Number(rows[i].unitCostBhd) || 0),
+                freeOfCharge: rows[i].freeOfCharge,
+              }),
           ...(rows[i].expiryDate ? { expiryDate: rows[i].expiryDate } : {}),
         })),
       }),
     });
     setBusy(false);
     if (!res.ok) {
-      setError("Failed to receive. Check the quantities and try again.");
+      const data = await res.json().catch(() => ({}));
+      setError(
+        firstValidationMessage(
+          data.error,
+          "Failed to receive. Check the quantities and try again.",
+        ),
+      );
       return;
     }
     router.refresh();
@@ -204,13 +228,29 @@ export function PurchaseActions({
                           type="number"
                           min="0"
                           step="any"
-                          value={rows[i].unitCostBhd}
-                          placeholder="0.000"
+                          value={rows[i].freeOfCharge ? "" : rows[i].unitCostBhd}
+                          placeholder={rows[i].freeOfCharge ? "free" : "0.000"}
+                          disabled={rows[i].freeOfCharge}
                           onChange={(e) =>
                             patchRow(i, { unitCostBhd: e.target.value })
                           }
                           className="font-mono"
                         />
+                        <label className="text-ink-3 mt-1.5 flex items-center gap-1.5 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={rows[i].freeOfCharge}
+                            onChange={(e) =>
+                              patchRow(i, {
+                                freeOfCharge: e.target.checked,
+                                unitCostBhd: e.target.checked
+                                  ? ""
+                                  : rows[i].unitCostBhd,
+                              })
+                            }
+                          />
+                          Free of charge
+                        </label>
                       </div>
                     )}
                   </div>

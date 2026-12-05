@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 interface SupplierFormProps {
   supplier?: Supplier;
@@ -47,8 +48,10 @@ export function SupplierForm({ supplier }: SupplierFormProps) {
     if (!res.ok) {
       const data = await res.json();
       setError(
-        data.error?.formErrors?.[0] ||
+        firstValidationMessage(
+          data.error,
           `Failed to ${isEdit ? "update" : "create"} supplier`,
+        ),
       );
       setLoading(false);
       return;

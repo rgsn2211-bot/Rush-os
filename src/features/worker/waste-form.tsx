@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Trash2 } from "lucide-react";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 const REASON_LABELS: Record<string, string> = {
   spoilage: "Spoilage",
@@ -112,10 +113,7 @@ export function WasteForm({ items, todayLogs: initialLogs }: WasteFormProps) {
       let message = "Failed to submit";
       try {
         const data = await res.json();
-        message =
-          typeof data.error === "string"
-            ? data.error
-            : data.error?.formErrors?.[0] || message;
+        message = firstValidationMessage(data.error, message);
       } catch {
         // no JSON body
       }

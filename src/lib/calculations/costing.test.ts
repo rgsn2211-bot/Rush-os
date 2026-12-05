@@ -3,6 +3,7 @@ import {
   purchaseToBaseQty,
   stockToBaseQty,
   receiveStock,
+  reverseReceipt,
   averageUnitCostFils,
   consumeStock,
   consumeStockAllowNegative,
@@ -84,6 +85,56 @@ describe("weighted-average cost", () => {
   it("rejects consuming more than on hand", () => {
     const s = receiveStock(empty, 5, 5000);
     expect(() => consumeStock(s, 6)).toThrow();
+  });
+});
+
+describe("reverseReceipt", () => {
+  const empty: StockState = { baseQty: 0, valueFils: 0 };
+
+  it("undoes a receipt exactly", () => {
+    const s = receiveStock(empty, 10, 5000);
+    expect(reverseReceipt(s, 10, 5000)).toEqual(empty);
+  });
+
+  it("leaves the average untouched when stock remains", () => {
+    // Two receipts at the same rate; take one back.
+    let s = receiveStock(empty, 10, 5000);
+    s = receiveStock(s, 10, 5000);
+    const back = reverseReceipt(s, 10, 5000);
+    expect(back.baseQty).toBe(10);
+    expect(averageUnitCostFils(back)).toBe(500);
+  });
+
+  it("goes negative rather than inventing inventory", () => {
+    // Received 10 L for 5.000 BHD and sold the lot, so the item is empty. The
+    // old `Math.max(0, …)` left 0 / 0 here, which quietly destroyed 5.000 BHD
+    // of recorded cost and left the item's average wrong from then on.
+    const sold: StockState = { baseQty: 0, valueFils: 0 };
+    const back = reverseReceipt(sold, 10, 5000);
+    expect(back.baseQty).toBe(-10);
+    expect(back.valueFils).toBe(-5000);
+  });
+
+  it("keeps value = average x quantity through zero", () => {
+    // The invariant consumeStockAllowNegative maintains deliberately, so a
+    // later receipt self-corrects instead of carrying the error forward.
+    const sold: StockState = { baseQty: 0, valueFils: 0 };
+    const back = reverseReceipt(sold, 10, 5000);
+    const after = receiveStock(back, 15, 7500); // same 500 fils/L rate
+    expect(after.baseQty).toBe(5);
+    expect(after.valueFils).toBe(2500);
+    expect(averageUnitCostFils(after)).toBe(500);
+  });
+
+  it("is the exact inverse of receiveStock for any position", () => {
+    const start: StockState = { baseQty: -7, valueFils: -3500 };
+    expect(reverseReceipt(receiveStock(start, 4, 2000), 4, 2000)).toEqual(start);
+  });
+
+  it("rejects a non-positive quantity or a negative value", () => {
+    expect(() => reverseReceipt(empty, 0, 100)).toThrow();
+    expect(() => reverseReceipt(empty, -1, 100)).toThrow();
+    expect(() => reverseReceipt(empty, 1, -100)).toThrow();
   });
 });
 

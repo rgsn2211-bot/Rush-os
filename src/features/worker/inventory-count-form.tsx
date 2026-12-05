@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { stockToBaseQty } from "@/lib/calculations/costing";
 import { ClipboardList, Trash2 } from "lucide-react";
+import { firstValidationMessage } from "@/lib/validation-message";
 
 interface Props {
   items: InventoryItemOps[];
@@ -111,10 +112,7 @@ export function InventoryCountForm({
       let message = "Failed to submit";
       try {
         const data = await res.json();
-        message =
-          typeof data.error === "string"
-            ? data.error
-            : data.error?.formErrors?.[0] || message;
+        message = firstValidationMessage(data.error, message);
       } catch {
         // no JSON body
       }

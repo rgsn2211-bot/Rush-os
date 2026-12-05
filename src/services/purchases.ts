@@ -34,9 +34,22 @@ import {
   insertCashMovement,
   deleteCashMovementsBySource,
 } from "@/repositories/cash-movements";
-import { purchaseToBaseQty, receiveStock } from "@/lib/calculations/costing";
+import {
+  purchaseToBaseQty,
+  receiveStock,
+  reverseReceipt,
+} from "@/lib/calculations/costing";
+import { freeOfChargeMessage } from "@/lib/validators/inventory";
+import { todayInBahrain } from "@/lib/dates";
 
-const today = () => new Date().toISOString().split("T")[0];
+/**
+ * Bahrain's date, not the server's.
+ *
+ * `new Date().toISOString()` is UTC, so between midnight and 03:00 Bahrain time
+ * it returns YESTERDAY — the same bug `src/lib/dates.ts` exists to fix, and the
+ * one B2-5 found in the expense forms. Here it dated `received_on`.
+ */
+const today = () => todayInBahrain();
 
 export async function getAllPurchases(
   db: SupabaseClient,
@@ -78,6 +91,63 @@ async function landStock(
       ? next.valueFils / next.baseQty
       : undefined;
   await adjustStock(db, item.id, next.baseQty, next.valueFils, lastUnitCostFils);
+}
+
+/**
+ * Take a landed purchase line back out of stock.
+ *
+ * The inverse of `landStock`. It does NOT clamp at zero: see `reverseReceipt`.
+ * The item's fallback unit cost is deliberately left alone — the average before
+ * this receipt is not recoverable from the current state, and overwriting the
+ * fallback with a figure derived from a reversed position would cost future
+ * shortfalls at a number that was never real.
+ */
+async function unlandStock(
+  db: SupabaseClient,
+  inventoryItemId: string,
+  baseQty: number,
+  valueFils: number,
+): Promise<void> {
+  const item = await getInventoryItem(db, inventoryItemId);
+  if (!item) return;
+  const next = reverseReceipt(
+    { baseQty: item.stockBaseQty, valueFils: item.stockValueFils },
+    baseQty,
+    valueFils,
+  );
+  await adjustStock(db, item.id, next.baseQty, next.valueFils);
+}
+
+/**
+ * "Paid" has to mean a movement exists. Checked before anything is written.
+ *
+ * Both `recordPurchase` and `updatePurchase` used to gate the cash movement on
+ * the purchase's STATUS, so a purchase awaiting review and marked paid by bank
+ * set is_paid = true and posted nothing. That is permanent: the purchase says it
+ * is paid, the bank is never debited, and `getPayables` (which lists `!isPaid`)
+ * drops it for good. Paying on delivery before the costs are reviewed is
+ * ordinary, so there was never a reason to exclude it.
+ *
+ * The second guard is the same hole by another route. A `needs_review` purchase
+ * can legitimately still total zero — the worker records the delivery, the owner
+ * enters costs at approval — and marking THAT paid would again set is_paid with
+ * no movement to post.
+ */
+function assertPayable(
+  isPaid: boolean,
+  paidMethod: "cash" | "bank" | null | undefined,
+  totalFils: number,
+): void {
+  if (!isPaid) return;
+  if (!paidMethod) {
+    throw new Error("Choose how it was paid — cash or bank transfer.");
+  }
+  if (totalFils <= 0) {
+    throw new Error(
+      "Enter what it cost before marking it paid — a purchase cannot be paid " +
+        "for 0.000 BHD.",
+    );
+  }
 }
 
 /** Post the register/bank cash-out for a purchase payment. */
@@ -135,14 +205,22 @@ export async function recordPurchase(
 
   const totalFils = itemDetails.reduce((sum, d) => sum + d.lineTotalFils, 0);
   const purchasedOn = input.purchasedOn ?? today();
-  const paying = status === "approved" && input.isPaid && !!input.paidMethod;
+
+  // An order is a plan, not a purchase: it has nothing to pay yet.
+  const isPaid = status !== "ordered" && input.isPaid;
+  assertPayable(isPaid, input.paidMethod, totalFils);
+  const paying = isPaid && !!input.paidMethod;
+  // When the money left, which is not the same question as when the goods
+  // arrived. Defaults to the purchase date on a fresh record, where the two
+  // genuinely are the same event.
+  const paidOn = paying ? (input.paidOn ?? purchasedOn) : null;
 
   const purchase = await insertPurchase(db, {
     supplierId: input.supplierId ?? null,
     purchasedOn,
-    isPaid: input.isPaid,
+    isPaid,
     paidMethod: paying ? input.paidMethod : null,
-    paidOn: paying ? purchasedOn : null,
+    paidOn,
     dueDate: input.dueDate ?? null,
     totalFils,
     createdBy,
@@ -163,20 +241,22 @@ export async function recordPurchase(
     })),
   );
 
+  // Stock lands only on approval; the payment is posted whenever one was made,
+  // because money that has left the account is not waiting for a review.
   if (status === "approved") {
     for (const d of itemDetails) {
       await landStock(db, d.item.id, d.baseQty, d.lineTotalFils);
     }
-    if (paying && input.paidMethod) {
-      await postPurchasePayment(
-        db,
-        purchase.id,
-        input.paidMethod,
-        totalFils,
-        purchasedOn,
-        createdBy,
-      );
-    }
+  }
+  if (paying && input.paidMethod && paidOn) {
+    await postPurchasePayment(
+      db,
+      purchase.id,
+      input.paidMethod,
+      totalFils,
+      paidOn,
+      createdBy,
+    );
   }
 
   return { purchase, items };
@@ -333,6 +413,13 @@ export async function receivePurchaseByOwner(
       await landStock(db, item.id, baseQty, pi.lineTotalFils);
     } else {
       const unitCostFils = entry.unitCostFils ?? pi.unitCostFils;
+      // Receiving as the owner auto-approves and lands the stock, so this is a
+      // valuation moment like approval. An order can legitimately be drafted
+      // with no expected price, but it cannot be RECEIVED without one: that is
+      // how stock arrives worth nothing and wrecks the item's average.
+      if (unitCostFils === 0 && !entry.freeOfCharge) {
+        throw new Error(`${item.name}: ${freeOfChargeMessage}`);
+      }
       const lineTotalFils = Math.round(entry.purchaseQty * unitCostFils);
       totalFils += lineTotalFils;
       await updatePurchaseItemReceived(db, pi.id, {
@@ -479,14 +566,7 @@ export async function cancelPurchase(
   // Only an approved purchase actually moved stock; reverse it if so.
   if (purchaseData.purchase.status === "approved") {
     for (const pi of purchaseData.items) {
-      const item = await getInventoryItem(db, pi.inventoryItemId);
-      if (!item) continue;
-      await adjustStock(
-        db,
-        item.id,
-        Math.max(0, item.stockBaseQty - pi.baseQty),
-        Math.max(0, item.stockValueFils - pi.lineTotalFils),
-      );
+      await unlandStock(db, pi.inventoryItemId, pi.baseQty, pi.lineTotalFils);
     }
   }
 
@@ -516,23 +596,16 @@ export async function updatePurchase(
   const status = existing.purchase.status;
   if (status === "voided") throw new Error("Cannot edit a voided purchase");
 
-  // 1. Reverse current effects. Only an approved purchase moved stock.
-  if (status === "approved") {
-    for (const pi of existing.items) {
-      const item = await getInventoryItem(db, pi.inventoryItemId);
-      if (!item) continue;
-      await adjustStock(
-        db,
-        item.id,
-        Math.max(0, item.stockBaseQty - pi.baseQty),
-        Math.max(0, item.stockValueFils - pi.lineTotalFils),
-      );
-    }
-  }
-  // Remove any payment cash movement (approved paid, or worker cash purchase).
-  await deleteCashMovementsBySource(db, "purchase_payment", purchaseId);
-
-  // 2. Recompute the edited lines.
+  /*
+   * 1. Work out the new lines and check everything that can be refused, BEFORE
+   *    anything is written.
+   *
+   * This used to come after the reversal, so a rejected edit — an unknown item,
+   * no payment method, a zero total marked paid — left the purchase's stock
+   * already un-landed and its payment movement already deleted. The owner saw
+   * an error message and the books silently lost a receipt. Reads first, then
+   * writes.
+   */
   const itemDetails = await Promise.all(
     input.items.map(async (line) => {
       const item = await getInventoryItem(db, line.inventoryItemId);
@@ -549,6 +622,21 @@ export async function updatePurchase(
     }),
   );
   const totalFils = itemDetails.reduce((sum, d) => sum + d.lineTotalFils, 0);
+  // Paid means a movement exists, whatever the review status. See assertPayable.
+  assertPayable(
+    status !== "ordered" && input.isPaid,
+    input.paidMethod,
+    totalFils,
+  );
+
+  // 2. Reverse current effects. Only an approved purchase moved stock.
+  if (status === "approved") {
+    for (const pi of existing.items) {
+      await unlandStock(db, pi.inventoryItemId, pi.baseQty, pi.lineTotalFils);
+    }
+  }
+  // Remove any payment cash movement (approved paid, or worker cash purchase).
+  await deleteCashMovementsBySource(db, "purchase_payment", purchaseId);
 
   // 3. Replace the line items.
   await deletePurchaseItems(db, purchaseId);
@@ -569,20 +657,23 @@ export async function updatePurchase(
   const purchasedOn = input.purchasedOn ?? existing.purchase.purchasedOn;
   const canPay = status !== "ordered";
   const isPaid = canPay && input.isPaid;
-  // Money leaves the till/bank now for an approved payment, or for a worker
-  // cash purchase (the register moved when it was recorded).
-  const paying =
-    isPaid &&
-    !!input.paidMethod &&
-    (status === "approved" ||
-      (status === "needs_review" && input.paidMethod === "cash"));
+  const paying = isPaid && !!input.paidMethod;
 
   await updatePurchaseHeader(db, purchaseId, {
     supplierId: input.supplierId ?? null,
     purchasedOn,
     isPaid,
     paidMethod: isPaid ? (input.paidMethod ?? null) : null,
-    paidOn: paying ? (existing.purchase.paidOn ?? purchasedOn) : null,
+    /*
+     * When the money moved, which is its own fact. Falling back to
+     * `purchasedOn` backdated the payment to the day the goods arrived —
+     * the pattern B2-5 removed from expenses, where it put 865.000 BHD of
+     * November cash into August and September periods. Keep an existing
+     * payment date; otherwise money moves the day it is recorded.
+     */
+    paidOn: paying
+      ? (input.paidOn ?? existing.purchase.paidOn ?? todayInBahrain())
+      : null,
     dueDate: !isPaid ? (input.dueDate ?? null) : null,
     totalFils,
   });
@@ -599,7 +690,9 @@ export async function updatePurchase(
       purchaseId,
       input.paidMethod,
       totalFils,
-      purchasedOn,
+      // The movement is dated when the money moved, so the ledger and the
+      // purchase header cannot disagree about it.
+      input.paidOn ?? existing.purchase.paidOn ?? todayInBahrain(),
       editedBy,
     );
   }
