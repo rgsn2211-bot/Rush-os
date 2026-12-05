@@ -59,6 +59,20 @@ export type ExpenseCreateInput = z.infer<typeof expenseCreateSchema>;
 export const expenseUpdateSchema = expenseCreateSchema;
 export type ExpenseUpdateInput = z.infer<typeof expenseUpdateSchema>;
 
+/**
+ * Mark an unpaid expense paid.
+ *
+ * `method` is optional and overrides the one recorded: how a bill is actually
+ * settled is often not known when it is entered, and the method decides which
+ * account is debited. No default — a defaulted method is what put 99.500 BHD
+ * through the till instead of the bank.
+ */
+export const expensePaySchema = z.object({
+  paidOn: dateStr,
+  method: z.string().trim().min(1).optional(),
+});
+export type ExpensePayInput = z.infer<typeof expensePaySchema>;
+
 export const recurringCostCreateSchema = z.object({
   name: z.string().min(1, "Name required"),
   costType: z.string().min(1),

@@ -2160,10 +2160,85 @@ reality rather than about accounting.
   exactly its earlier figure; deleting a missing one says so; and a worker is
   blocked under a real role switch with the functions granted rather than public.
 
+### B5-2a — real accounts payable
+
+#### The problem
+
+`getPayables` returned unpaid **purchases** only, so an unpaid expense appeared
+in no total on any screen: not the Payables tab, not the cash-flow projection's
+outgoings, not the overview's payables tile. 415.000 BHD of unpaid purchases
+looked like the whole of what the shop owed.
+
+The *state* already existed — B2-5 gave expenses `recognised_on`, `due_on` and
+`paid_on`, and `recordExpense` posts no cash movement when `paid_on` is NULL, so
+an unpaid bill genuinely has not touched an account. Nothing read it.
+
+#### What was built
+
+`Payable` is one shape for both kinds, because "what do I owe" is one question.
+`getPayables` now answers it completely — including resolving the supplier name,
+so the page is handed an answer rather than a list to finish assembling. A
+purchase is recognised on the day the goods landed, or the day the order was
+placed if they have not; **never `created_at`**, which on a backdated entry is
+the day the row was typed.
+
+`src/lib/calculations/payables.ts` holds the ageing: `overdue` / `due_soon` /
+`later` / `undated`, measured against a date that is **passed in** rather than
+read from the clock — measuring against "now" is what made a backdated balance
+check compare the past against today's books (B2-6). A bill due today is owed,
+not late. A payable with no due date is **kept and marked undated**: most
+purchases in the live data have none, dropping them would hide real liabilities,
+and inventing a date would make them sort as though something were known.
+
+`payExpense` marks one paid. It is a narrow wrapper over the same atomic
+`update_expense_with_movement` an edit uses, carrying the existing values
+through — paying *is* an edit that fills in `paid_on`, and routing it through one
+function is what keeps the movement and the record in step. The method can
+change, because how a bill is actually settled is often unknown when it is
+recorded, and the method decides which account is debited — the September fault
+this phase exists for. So the pay form names the target account, shows current →
+projected, and asks an explicit confirmation before overdrawing the register:
+the same three safeguards B2-2 put on every other form that moves money out.
+
+#### Changes
+
+- **`src/lib/calculations/payables.ts`** (new) — `bucketOf`, `daysOverdue`,
+  `ageingOf`, `DUE_SOON_DAYS`. 13 tests.
+- **`src/repositories/expenses.ts`** — `listUnpaidExpenses` (no lines: payable
+  is about what and when, and a bill is no more owed for having three lines).
+- **`src/services/money.ts`** — `getPayables` returns `Payable[]` for both
+  kinds, `getPayablesAgeing`, `payExpense`. 15 tests.
+- **`src/lib/validators/money.ts`** — `expensePaySchema`, with no default method.
+- **`src/app/api/money/expenses/[id]/pay/route.ts`** (new).
+- **`src/features/money/payables-view.tsx`** (new) — replaces the purchase
+  table on the existing Payables tab: four ageing tiles, grouped rows with days
+  late, and the pay form. No new route or nav (requirement 5).
+- **`src/test-stubs/fake-supabase.ts`** — `.is()`, which the stub lacked. It is
+  the only way to filter on NULL (`.eq(col, null)` compares with `=` and matches
+  nothing), so accounts payable could not be read without it.
+- **`src/repositories/settlements.ts`** — `getSettlement` deleted: its only
+  callers went with B4-1's confirm path, and an unused read on a table with an
+  allocation invariant is an invitation to work around the invariant.
+
+#### Verification of B5-2a
+
+- Typecheck clean, lint back to 0 errors and the **3 pre-existing** warnings,
+  **518 tests in 51 files** (13 ageing, 15 payables-service), 13 SQL files and 5
+  backfill files still green, `next build` compiles.
+- The ageing tests assert the four groups **partition** the input — nothing
+  counted twice, nothing lost — which is what makes the four tiles add up to
+  what is owed. One asserts the same bill is `later`, `due_soon` and `overdue`
+  on three different as-at dates, so the figure cannot quietly become
+  clock-dependent.
+- The service tests assert an unpaid expense appears and a paid one does not,
+  that a voided purchase is excluded, that a supplier-less purchase is kept, and
+  that paying goes through the atomic function with the cost **staying in its own
+  period** while the money moves on the date given.
+
 ### Remaining in Phase 9
 
-B5-2 (expense payment states and real A/P, typed owner capital, bank
-reconciliation, period close and lock), then B5-3 (reporting corrections).
+B5-2b (typed owner capital), B5-2c (bank reconciliation with as-of balances),
+B5-2d (period close and lock), then B5-3 (reporting corrections).
 
 ### Migrations awaiting the owner's approval
 

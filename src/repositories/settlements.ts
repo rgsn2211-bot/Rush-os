@@ -136,20 +136,14 @@ export async function listSettlementsBetween(
   return data.map(toSettlement);
 }
 
-export async function getSettlement(
-  db: SupabaseClient,
-  id: string,
-): Promise<Settlement | null> {
-  const { data, error } = await db
-    .from("settlements")
-    .select("*")
-    .eq("id", id)
-    .single();
-
-  if (error && error.code === "PGRST116") return null;
-  if (error) throw error;
-  return toSettlement(data);
-}
+/**
+ * `getSettlement` lived here, reading one accrued day by id. Its only callers
+ * were `confirmSettlement` and `reconcileSettlements`, both deleted in B4-1 —
+ * a day is now retired by allocating a receipt to it, and nothing needs to
+ * fetch one on its own. Deleted rather than left exported: an unused read on a
+ * table with an allocation invariant is an invitation to work around the
+ * invariant.
+ */
 
 /**
  * `confirmSettlementReceived` lived here: it set a day to `received`, wrote

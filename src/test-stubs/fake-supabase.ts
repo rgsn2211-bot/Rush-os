@@ -114,6 +114,15 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
     this.filters.push({ kind: "not_is", col, val });
     return this;
   }
+  /**
+   * PostgREST's `.is()`: the only way to filter on NULL, since `.eq(col, null)`
+   * compares with `=` and matches nothing. An unpaid expense is one whose
+   * `paid_on` IS NULL, so accounts payable cannot be read without it.
+   */
+  is(col: string, val: any) {
+    this.filters.push({ kind: "is", col, val });
+    return this;
+  }
   order(col?: string, opts?: { ascending?: boolean }) {
     if (col) this.orderBy.push({ col, ascending: opts?.ascending !== false });
     return this;
@@ -162,6 +171,12 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
           return v <= f.val;
         case "not_is":
           return v !== f.val && v !== null && v !== undefined;
+        case "is":
+          // `.is(col, null)` must treat a row that simply lacks the key as
+          // NULL, which is what the database would hold.
+          return f.val === null
+            ? v === null || v === undefined
+            : v === f.val;
         default:
           return true;
       }

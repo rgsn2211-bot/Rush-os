@@ -173,6 +173,28 @@ export async function listExpenses(
 }
 
 /**
+ * Expenses with no `paid_on`: recognised as a cost, but no money has moved.
+ *
+ * Lines are deliberately not fetched. This feeds accounts payable, which needs
+ * what is owed and when — not the category breakdown — and an unpaid bill does
+ * not become more owed for having three lines.
+ */
+export async function listUnpaidExpenses(
+  db: SupabaseClient,
+): Promise<Expense[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("expenses")
+        .select("*")
+        .is("paid_on", null)
+        .order("due_on", { ascending: true, nullsFirst: false }),
+    ),
+  );
+  return data.map(toExpense);
+}
+
+/**
  * Delete an expense, its lines and its cash movement in one transaction, after
  * recording a final snapshot in `expense_edits`.
  *

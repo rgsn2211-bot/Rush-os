@@ -1,4 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { ageingOf } from "@/lib/calculations/payables";
+import { listSuppliers } from "@/repositories/suppliers";
 import {
   deleteOpeningBalance,
   listOpeningBalances,
@@ -18,6 +20,8 @@ import type {
   PlatformInvoice,
   PlatformInvoiceRow,
   OpeningBalance,
+  Payable,
+  PayableAgeing,
 } from "@/types/money";
 import type { Purchase } from "@/types/inventory";
 import type {
@@ -32,6 +36,7 @@ import type {
   RecurringCostCreateInput,
   PurchasePayInput,
   OpeningBalanceInput,
+  ExpensePayInput,
 } from "@/lib/validators/money";
 import type {
   RecurringCost,
@@ -61,6 +66,7 @@ import {
   sumExpensesBetween,
   updateExpenseWithMovement,
   getExpense,
+  listUnpaidExpenses,
 } from "@/repositories/expenses";
 import {
   insertCashMovement,
@@ -84,7 +90,6 @@ import {
   insertSettlement,
   listSettlements,
   listSettlementsThrough,
-  getSettlement,
 
 } from "@/repositories/settlements";
 import {
@@ -463,9 +468,113 @@ export async function getApprovedPurchases(
  * that is not yet paid. An order placed on credit is a payable immediately —
  * it does not have to be received first.
  */
-export async function getPayables(db: SupabaseClient): Promise<Purchase[]> {
-  const all = await listPurchases(db);
-  return all.filter((p) => p.status !== "voided" && !p.isPaid);
+/**
+ * Everything owed and not yet paid — unpaid purchases AND unpaid expenses.
+ *
+ * It used to be purchases alone, so an unpaid bill appeared in no total
+ * anywhere: not in Money Out, not in the cash-flow projection's outgoings, not
+ * on the overview's payables tile. B2-5 gave expenses a real unpaid state (a
+ * NULL `paid_on`, with no cash movement posted); this reads it.
+ *
+ * A purchase's due date is its own `dueOn` where it has one. A purchase with no
+ * due date is still owed — it is simply not yet known when — and is kept rather
+ * than dropped or given an invented date.
+ */
+export async function getPayables(db: SupabaseClient): Promise<Payable[]> {
+  const [purchases, expenses, suppliers] = await Promise.all([
+    listPurchases(db),
+    listUnpaidExpenses(db),
+    listSuppliers(db),
+  ]);
+
+  // The supplier name is resolved here rather than left to the caller, so that
+  // "what do I owe" has one complete answer instead of a list the page has to
+  // finish assembling.
+  const supplierNames = new Map(suppliers.map((sup) => [sup.id, sup.name]));
+
+  const unpaidPurchases: Payable[] = purchases
+    .filter((p) => p.status !== "voided" && !p.isPaid)
+    .map((p) => ({
+      kind: "purchase" as const,
+      id: p.id,
+      label: p.supplierId
+        ? supplierNames.get(p.supplierId) ?? "Unknown supplier"
+        : "Cash purchase",
+      totalFils: p.totalFils,
+      // When the goods landed if they have, otherwise when the order was
+      // placed. Never `created_at`: that is when the row was typed, which on a
+      // backdated entry is the wrong period.
+      recognisedOn: p.receivedOn ?? p.purchasedOn,
+      dueOn: p.dueDate,
+      method: p.paidMethod ?? null,
+    }));
+
+  const unpaidExpenses: Payable[] = expenses.map((e) => ({
+    kind: "expense" as const,
+    id: e.id,
+    label: e.note?.trim() || "Expense",
+    totalFils: e.totalFils,
+    recognisedOn: e.recognisedOn,
+    dueOn: e.dueOn,
+    method: e.method,
+  }));
+
+  return [...unpaidPurchases, ...unpaidExpenses];
+}
+
+/** Payables grouped by how late they are, as at the shop's today. */
+export async function getPayablesAgeing(
+  db: SupabaseClient,
+): Promise<PayableAgeing> {
+  return ageingOf(await getPayables(db), todayInBahrain());
+}
+
+/**
+ * Mark an unpaid expense paid.
+ *
+ * A narrow wrapper over the same atomic `updateExpenseWithMovement` that an
+ * edit uses, carrying the expense's existing values through unchanged. Not a
+ * second way to pay something: paying is an edit that fills in `paid_on`, and
+ * routing it through one function is what keeps the movement and the record in
+ * step.
+ *
+ * The method can change here, because how a bill is actually settled is often
+ * not known when it is recorded — and changing it moves which account is
+ * debited, which is the September fault this whole phase exists for.
+ */
+export async function payExpense(
+  db: SupabaseClient,
+  id: string,
+  input: ExpensePayInput,
+  actor: string,
+): Promise<ExpenseWithLines> {
+  const existing = await getExpense(db, id);
+  if (!existing) throw new Error("Expense not found");
+  if (existing.paidOn !== null) throw new Error("Expense is already paid");
+
+  const method = input.method ?? existing.method;
+  const account = expenseMethodToAccount(method);
+
+  await updateExpenseWithMovement(db, id, {
+    recognisedOn: existing.recognisedOn,
+    dueOn: existing.dueOn,
+    paidOn: input.paidOn,
+    method,
+    account,
+    note: existing.note ?? undefined,
+    totalFils: existing.totalFils,
+    movementReason: expenseMovementReason(method),
+    lines: existing.lines.map((l) => ({
+      category: l.category,
+      amountFils: l.amountFils,
+      description: l.description ?? undefined,
+    })),
+    actor,
+  });
+
+  const updated = await getExpense(db, id);
+  if (!updated) throw new Error("Expense not found after payment");
+  return updated;
 }
 
 /**

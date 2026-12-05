@@ -123,6 +123,45 @@ export interface OpeningBalance {
   updatedAt: string;
 }
 
+/**
+ * Something owed and not yet paid: an unpaid purchase or an unpaid expense.
+ *
+ * One shape for both, because "what do I owe" is one question. `getPayables`
+ * used to answer it with purchases alone, so an unpaid bill appeared in no
+ * total anywhere — not in Money Out, not in the cash-flow projection, not on
+ * the overview tile.
+ */
+export interface Payable {
+  kind: "purchase" | "expense";
+  id: string;
+  /** What it is, in the owner's words: a supplier name or an expense note. */
+  label: string;
+  totalFils: number;
+  /** The P&L period the cost belongs to. Always known. */
+  recognisedOn: string;
+  /** When it falls due. Null where nobody recorded one — see `bucketOf`. */
+  dueOn: string | null;
+  /** How it is expected to be paid, where that is known. */
+  method: string | null;
+}
+
+export type PayableBucket = "overdue" | "due_soon" | "later" | "undated";
+
+/** Payables grouped by how late they are, with a total per group. */
+export interface PayableAgeing {
+  /** The day the ageing is measured against. */
+  asOf: string;
+  overdue: Payable[];
+  dueSoon: Payable[];
+  later: Payable[];
+  undated: Payable[];
+  overdueFils: number;
+  dueSoonFils: number;
+  laterFils: number;
+  undatedFils: number;
+  totalFils: number;
+}
+
 export type RecurringFrequency =
   | "Monthly"
   | "Weekly"
@@ -344,7 +383,10 @@ export interface MoneySummary {
   bankBalanceFils: number;
   /** Total money on hand: register + bank ("what I have"). */
   totalMoneyFils: number;
-  /** Unpaid, non-voided supplier purchases. */
+  /**
+   * Everything owed and not yet paid: unpaid non-voided purchases AND unpaid
+   * expenses. It was purchases alone, so an unpaid bill was in no total here.
+   */
   payablesFils: number;
   /** Expenses recorded this calendar month. */
   expensesMonthFils: number;

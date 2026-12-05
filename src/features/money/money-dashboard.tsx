@@ -10,9 +10,12 @@ import type {
   SettlementLedger,
   CashFlowProjection,
   RecurringCost,
+  PayableAgeing,
 } from "@/types/money";
 import type { PurchaseRow } from "@/features/money/types";
 import { formatFils } from "@/lib/calculations/currency";
+import { PAYMENT_METHODS } from "@/types/money";
+import { PayablesView } from "@/features/money/payables-view";
 import { PageHeader } from "@/components/ui/page-header";
 import { MetricCard } from "@/components/ui/metric-card";
 import { Card, CardContent } from "@/components/ui/card";
@@ -41,7 +44,7 @@ interface Props {
   expenses: ExpenseWithLines[];
   cashMovements: CashMovement[];
   purchases: PurchaseRow[];
-  payables: PurchaseRow[];
+  payablesAgeing: PayableAgeing;
   ledgers: SettlementLedger[];
   /** Rendered on the tabs whose figures are period-scoped. */
   periodPicker: ReactNode;
@@ -72,7 +75,7 @@ export function MoneyDashboard({
   expenses,
   cashMovements,
   purchases,
-  payables,
+  payablesAgeing,
   ledgers,
   projection,
   recurringCosts,
@@ -154,9 +157,10 @@ export function MoneyDashboard({
       )}
       {tab === "moneyout" && (
         <MoneyOut
+          summary={summary}
           purchases={purchases}
           expenses={expenses}
-          payables={payables}
+          payablesAgeing={payablesAgeing}
           onNewExpense={() => {
             setEditingExpense(null);
             setForm("expense");
@@ -320,14 +324,16 @@ const MONEYOUT_SUBS: { v: MoneyOutSub; label: string }[] = [
 function MoneyOut({
   purchases,
   expenses,
-  payables,
+  payablesAgeing,
+  summary,
   onNewExpense,
   onEditExpense,
   onRefresh,
 }: {
   purchases: PurchaseRow[];
   expenses: ExpenseWithLines[];
-  payables: PurchaseRow[];
+  payablesAgeing: PayableAgeing;
+  summary: MoneySummary;
   onNewExpense: () => void;
   onEditExpense: (expense: ExpenseWithLines) => void;
   onRefresh: () => void;
@@ -374,12 +380,11 @@ function MoneyOut({
         <PurchaseTable rows={purchases} onPay={pay} payingId={payingId} />
       )}
       {sub === "payables" && (
-        <PurchaseTable
-          rows={payables}
-          onPay={pay}
-          payingId={payingId}
-          emptyMessage="No outstanding payables — everything is paid."
-          showStage
+        <PayablesView
+          ageing={payablesAgeing}
+          registerBalanceFils={summary.registerBalanceFils}
+          bankBalanceFils={summary.bankBalanceFils}
+          methods={PAYMENT_METHODS}
         />
       )}
       {sub === "expenses" && (

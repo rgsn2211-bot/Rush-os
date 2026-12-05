@@ -6,7 +6,7 @@ import {
   getAllExpenses,
   getAllCashMovements,
   getApprovedPurchases,
-  getPayables,
+  getPayablesAgeing,
   getSettlementLedgers,
   getCashFlowProjection,
   getAllRecurringCosts,
@@ -33,7 +33,7 @@ export default async function MoneyPage({
     expenses,
     cashMovements,
     purchases,
-    payables,
+    payablesAgeing,
     suppliers,
     ledgers,
     projection,
@@ -43,7 +43,7 @@ export default async function MoneyPage({
     getAllExpenses(db),
     getAllCashMovements(db),
     getApprovedPurchases(db),
-    getPayables(db),
+    getPayablesAgeing(db),
     getAllSuppliers(db),
     getSettlementLedgers(db, period),
     getCashFlowProjection(db),
@@ -70,7 +70,7 @@ export default async function MoneyPage({
       expenses={expenses}
       cashMovements={cashMovements}
       purchases={purchases.map(toRow)}
-      payables={payables.map(toRow)}
+      payablesAgeing={payablesAgeing}
       ledgers={ledgers}
       projection={projection}
       recurringCosts={recurringCosts}
