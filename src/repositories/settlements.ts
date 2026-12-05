@@ -7,7 +7,7 @@ export interface InsertSettlementInput {
   platform?: string;
   periodLabel: string;
   expectedFils: number;
-  feeFils?: number;
+  accruedFeeFils?: number;
   note?: string;
   salesDate: string;
   grossFils?: number;
@@ -27,7 +27,7 @@ export async function insertSettlement(
       platform: input.platform ?? null,
       period_label: input.periodLabel,
       expected_fils: input.expectedFils,
-      fee_fils: input.feeFils ?? null,
+      accrued_fee_fils: input.accruedFeeFils ?? null,
       note: input.note ?? null,
       sales_date: input.salesDate,
       gross_fils: input.grossFils ?? null,
@@ -72,8 +72,8 @@ export async function listSettlements(
 
 /**
  * Auto-created (EOD) settlements whose sales date falls in
- * [fromInclusive, toExclusive), excluding voided. Their fee_fils carry the
- * configured delivery commission per day — the accrual side of the P&L.
+ * [fromInclusive, toExclusive), excluding voided. Their `accrued_fee_fils`
+ * carry the delivery commission accrued per day — the accrual side of the P&L.
  */
 export async function listAutoSettlementsBetween(
   db: SupabaseClient,
@@ -151,11 +151,20 @@ export async function getSettlement(
   return toSettlement(data);
 }
 
+/**
+ * Mark a settlement received.
+ *
+ * Writes `received_fee_fils` — what the platform actually kept — and leaves
+ * `accrued_fee_fils` alone. The two used to be one column: confirming a receipt
+ * overwrote the accrual, and since `expected_fils` is already net of commission
+ * the overwritten value was normally 0, so confirming a payout erased a closed
+ * month's commission expense and raised its profit after the fact.
+ */
 export async function confirmSettlementReceived(
   db: SupabaseClient,
   id: string,
   actualFils: number,
-  feeFils: number | null,
+  receivedFeeFils: number | null,
   receivedOn: string,
 ): Promise<void> {
   const { error } = await db
@@ -163,7 +172,7 @@ export async function confirmSettlementReceived(
     .update({
       status: "received",
       actual_fils: actualFils,
-      fee_fils: feeFils,
+      received_fee_fils: receivedFeeFils,
       received_on: receivedOn,
     })
     .eq("id", id);
@@ -199,7 +208,10 @@ function toSettlement(row: any): Settlement {
     platform: row.platform,
     periodLabel: row.period_label,
     expectedFils: Number(row.expected_fils),
-    feeFils: row.fee_fils === null ? null : Number(row.fee_fils),
+    accruedFeeFils:
+      row.accrued_fee_fils === null ? null : Number(row.accrued_fee_fils),
+    receivedFeeFils:
+      row.received_fee_fils === null ? null : Number(row.received_fee_fils),
     actualFils: row.actual_fils === null ? null : Number(row.actual_fils),
     receivedOn: row.received_on,
     status: row.status,

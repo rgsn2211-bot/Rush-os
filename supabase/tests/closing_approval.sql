@@ -21,11 +21,11 @@ DECLARE
   v_ok     boolean := false;
   v_setts  jsonb := '[
     {"channel":"card","platform":null,"expected_fils":30000,
-     "fee_fils":null,"gross_fils":30000},
+     "accrued_fee_fils":null,"gross_fils":30000},
     {"channel":"benefitpay","platform":null,"expected_fils":10000,
-     "fee_fils":null,"gross_fils":10000},
+     "accrued_fee_fils":null,"gross_fils":10000},
     {"channel":"delivery","platform":"Talabat","expected_fils":7500,
-     "fee_fils":2500,"gross_fils":10000}
+     "accrued_fee_fils":2500,"gross_fils":10000}
   ]'::jsonb;
 BEGIN
   INSERT INTO auth.users (id, email) VALUES
@@ -115,7 +115,7 @@ BEGIN
 
   PERFORM public.approve_daily_closing(v_id, 0, NULL, 0,
     '[{"channel":"card","platform":null,"expected_fils":5000,
-       "fee_fils":null,"gross_fils":5000}]'::jsonb, v_owner);
+       "accrued_fee_fils":null,"gross_fils":5000}]'::jsonb, v_owner);
 
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'daily_closing' AND source_id = v_id;
@@ -185,11 +185,11 @@ BEGIN
   BEGIN
     PERFORM public.approve_daily_closing(v_id, 15000, 0, 15000, '[
       {"channel":"card","platform":null,"expected_fils":5000,
-       "fee_fils":null,"gross_fils":5000},
+       "accrued_fee_fils":null,"gross_fils":5000},
       {"channel":"delivery","platform":"Talabat","expected_fils":7500,
-       "fee_fils":2500,"gross_fils":10000},
+       "accrued_fee_fils":2500,"gross_fils":10000},
       {"channel":"delivery","platform":"Keeta","expected_fils":9000,
-       "fee_fils":1000,"gross_fils":10000}
+       "accrued_fee_fils":1000,"gross_fils":10000}
     ]'::jsonb, v_owner);
   EXCEPTION WHEN OTHERS THEN
     v_ok := true;
@@ -246,7 +246,7 @@ BEGIN
       'cash_counted_fils', 25000, 'notes', 'corrected'),
     25000, 0, '[]'::jsonb, true, 25000,
     '[{"channel":"card","platform":null,"expected_fils":20000,
-       "fee_fils":null,"gross_fils":20000}]'::jsonb,
+       "accrued_fee_fils":null,"gross_fils":20000}]'::jsonb,
     v_owner);
 
   -- The old three settlements are gone, replaced by one.

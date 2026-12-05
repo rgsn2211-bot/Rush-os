@@ -19,7 +19,7 @@ function pendingSettlement(over: Record<string, unknown> = {}) {
     platform: null,
     period_label: "2026-07-01",
     expected_fils: 10000,
-    fee_fils: null,
+    accrued_fee_fils: null,
     actual_fils: null,
     received_on: null,
     status: "pending",

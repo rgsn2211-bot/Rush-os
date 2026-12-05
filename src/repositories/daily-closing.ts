@@ -272,18 +272,30 @@ export async function listNonVoidedClosingDates(
 export interface ClosingSettlementRow {
   channel: "card" | "benefitpay" | "delivery";
   platform: string | null;
+  /** Delivery only: needed to stamp the rate onto the matching day's line. */
+  platformId?: string | null;
   expectedFils: number;
-  feeFils: number | null;
+  accruedFeeFils: number | null;
   grossFils: number | null;
+  /**
+   * The rate this accrual was computed from. Travels in the same row as the
+   * figure it produced, so the two cannot disagree — a figure whose stated rate
+   * came from a second lookup is how Beanz read 12.5% while charging 10.00%.
+   */
+  commissionBps?: number | null;
+  fixedFeeFils?: number | null;
 }
 
 const settlementJson = (rows: ClosingSettlementRow[]) =>
   rows.map((r) => ({
     channel: r.channel,
     platform: r.platform,
+    platform_id: r.platformId ?? null,
     expected_fils: r.expectedFils,
-    fee_fils: r.feeFils,
+    accrued_fee_fils: r.accruedFeeFils,
     gross_fils: r.grossFils,
+    commission_bps: r.commissionBps ?? null,
+    fixed_fee_fils: r.fixedFeeFils ?? null,
   }));
 
 /**

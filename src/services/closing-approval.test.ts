@@ -105,24 +105,37 @@ describe("reviewClosing — approve", () => {
       {
         channel: "card",
         platform: null,
+        platform_id: null,
         expected_fils: 30000,
-        fee_fils: null,
+        accrued_fee_fils: null,
         gross_fils: 30000,
+        commission_bps: null,
+        fixed_fee_fils: null,
       },
       {
         channel: "benefitpay",
         platform: null,
+        platform_id: null,
         expected_fils: 10000,
-        fee_fils: null,
+        accrued_fee_fils: null,
         gross_fils: 10000,
+        commission_bps: null,
+        fixed_fee_fils: null,
       },
       {
         channel: "delivery",
         platform: "Talabat",
+        platform_id: TALABAT,
         // 10000 gross − (25% + 4 × 100) = 7100 expected.
         expected_fils: 7100,
-        fee_fils: 2900,
+        accrued_fee_fils: 2900,
         gross_fils: 10000,
+        // No dated rate in the fixture, so the platform's configured rate is
+        // used and the snapshot stays null: the row says plainly that the rate
+        // behind the figure is not on record, rather than naming one it cannot
+        // stand behind.
+        commission_bps: null,
+        fixed_fee_fils: null,
       },
     ]);
   });
@@ -228,9 +241,12 @@ describe("updateClosing — editing an approved day", () => {
       {
         channel: "card",
         platform: null,
+        platform_id: null,
         expected_fils: 20000,
-        fee_fils: null,
+        accrued_fee_fils: null,
         gross_fils: 20000,
+        commission_bps: null,
+        fixed_fee_fils: null,
       },
     ]);
   });

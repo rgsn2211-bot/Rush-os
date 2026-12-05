@@ -277,10 +277,14 @@ export async function getProfitReport(
   // have" side of the settlement ledger). Card/BenefitPay have no configured
   // rate, so their cost is the recorded commission entries; recorded DELIVERY
   // entries are excluded here to avoid double-counting the accrual.
+  // The ACCRUED commission, never the figure learned at receipt. They used to
+  // share one column, and confirming a payout overwrote the accrual with a
+  // value that was normally 0 — so a closed month's commission expense
+  // disappeared and its profit rose, months after the fact.
   const deliveryCommissionFils = sum(
     autoSettlements
       .filter((s) => s.channel === "delivery")
-      .map((s) => s.feeFils ?? 0),
+      .map((s) => s.accruedFeeFils ?? 0),
   );
   // Each recorded fee is apportioned over the days of its invoice period, so
   // the part of it that belongs to THIS period is what the period carries. The

@@ -1,7 +1,12 @@
 import { createClient } from "@/lib/supabase/server";
 import { requireOwner } from "@/lib/auth";
 import { resolvePeriod } from "@/lib/dates";
-import { getPlatforms } from "@/services/delivery";
+import {
+  getPlatforms,
+  getPlatformRates,
+  getCommissionRecomputes,
+} from "@/services/delivery";
+import type { DeliveryPlatformRate } from "@/types/delivery";
 import { getAllSettlements, getSettlementLedgers } from "@/services/money";
 import { PeriodPicker } from "@/components/ui/period-picker";
 import { DeliveryDashboard } from "@/features/delivery/delivery-dashboard";
@@ -21,11 +26,21 @@ export default async function DeliveryPage({
   // still owed in December, and hiding it would make the receivable look
   // settled. The ledger tiles carry the dates instead — position as at the
   // period end, activity inside it.
-  const [platforms, settlements, ledgers] = await Promise.all([
+  const [platforms, settlements, ledgers, recomputes] = await Promise.all([
     getPlatforms(db),
     getAllSettlements(db),
     getSettlementLedgers(db, period),
+    getCommissionRecomputes(db),
   ]);
+
+  // One read per platform: there are four, and the rate history is small.
+  const rateLists = await Promise.all(
+    platforms.map((p) => getPlatformRates(db, p.id)),
+  );
+  const ratesByPlatform: Record<string, DeliveryPlatformRate[]> = {};
+  platforms.forEach((p, i) => {
+    ratesByPlatform[p.id] = rateLists[i];
+  });
 
   // Delivery settlements only — card/BenefitPay live in the Money › Cash Flow tab.
   const deliverySettlements = settlements.filter(
@@ -40,6 +55,8 @@ export default async function DeliveryPage({
       ledgers={deliveryLedgers}
       fromInclusive={period.fromInclusive}
       toExclusive={period.toExclusive}
+      ratesByPlatform={ratesByPlatform}
+      recomputes={recomputes}
       periodPicker={
         <PeriodPicker
           fromInclusive={period.fromInclusive}

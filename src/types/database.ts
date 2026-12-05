@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 32 tables, 4 views, 3 enums, 13 functions.
+ * 35 tables, 4 views, 3 enums, 16 functions.
  */
 
 export type Json =
@@ -104,6 +104,79 @@ export interface Database {
           account?: string;
           source_type?: string | null;
           source_id?: string | null;
+        };
+      };
+      commission_recompute_rows: {
+        Row: {
+          recompute_id: string;
+          settlement_id: string;
+          sales_date: string;
+          accrued_before: number | null;
+          accrued_after: number;
+          expected_before: number;
+          expected_after: number;
+        };
+        Insert: {
+          recompute_id: string;
+          settlement_id: string;
+          sales_date: string;
+          accrued_before?: number | null;
+          accrued_after: number;
+          expected_before: number;
+          expected_after: number;
+        };
+        Update: {
+          recompute_id?: string;
+          settlement_id?: string;
+          sales_date?: string;
+          accrued_before?: number | null;
+          accrued_after?: number;
+          expected_before?: number;
+          expected_after?: number;
+        };
+      };
+      commission_recomputes: {
+        Row: {
+          id: string;
+          platform_id: string | null;
+          platform: string;
+          period_from: string;
+          period_to: string;
+          status: string;
+          day_count: number;
+          delta_fils: number;
+          note: string | null;
+          created_by: string | null;
+          created_at: string;
+          reversed_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          platform_id?: string | null;
+          platform: string;
+          period_from: string;
+          period_to: string;
+          status?: string;
+          day_count?: number;
+          delta_fils?: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          reversed_at?: string | null;
+        };
+        Update: {
+          id?: string;
+          platform_id?: string | null;
+          platform?: string;
+          period_from?: string;
+          period_to?: string;
+          status?: string;
+          day_count?: number;
+          delta_fils?: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          reversed_at?: string | null;
         };
       };
       complimentary_logs: {
@@ -226,6 +299,9 @@ export interface Database {
           sales_fils: number;
           orders: number;
           created_at: string;
+          commission_bps: number | null;
+          fixed_fee_fils: number | null;
+          commission_fils: number | null;
         };
         Insert: {
           id?: string;
@@ -234,6 +310,9 @@ export interface Database {
           sales_fils?: number;
           orders?: number;
           created_at?: string;
+          commission_bps?: number | null;
+          fixed_fee_fils?: number | null;
+          commission_fils?: number | null;
         };
         Update: {
           id?: string;
@@ -242,6 +321,9 @@ export interface Database {
           sales_fils?: number;
           orders?: number;
           created_at?: string;
+          commission_bps?: number | null;
+          fixed_fee_fils?: number | null;
+          commission_fils?: number | null;
         };
       };
       daily_closings: {
@@ -316,6 +398,41 @@ export interface Database {
           cash_orders?: number;
           card_orders?: number;
           benefitpay_orders?: number;
+        };
+      };
+      delivery_platform_rates: {
+        Row: {
+          id: string;
+          platform_id: string;
+          effective_from: string;
+          commission_bps: number;
+          fixed_fee_fils: number;
+          note: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          platform_id: string;
+          effective_from: string;
+          commission_bps: number;
+          fixed_fee_fils: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          platform_id?: string;
+          effective_from?: string;
+          commission_bps?: number;
+          fixed_fee_fils?: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
         };
       };
       delivery_platforms: {
@@ -1256,7 +1373,7 @@ export interface Database {
           platform: string | null;
           period_label: string;
           expected_fils: number;
-          fee_fils: number | null;
+          accrued_fee_fils: number | null;
           actual_fils: number | null;
           received_on: string | null;
           status: string;
@@ -1268,6 +1385,7 @@ export interface Database {
           gross_fils: number | null;
           source_closing_id: string | null;
           auto_created: boolean;
+          received_fee_fils: number | null;
         };
         Insert: {
           id?: string;
@@ -1275,7 +1393,7 @@ export interface Database {
           platform?: string | null;
           period_label: string;
           expected_fils: number;
-          fee_fils?: number | null;
+          accrued_fee_fils?: number | null;
           actual_fils?: number | null;
           received_on?: string | null;
           status?: string;
@@ -1287,6 +1405,7 @@ export interface Database {
           gross_fils?: number | null;
           source_closing_id?: string | null;
           auto_created?: boolean;
+          received_fee_fils?: number | null;
         };
         Update: {
           id?: string;
@@ -1294,7 +1413,7 @@ export interface Database {
           platform?: string | null;
           period_label?: string;
           expected_fils?: number;
-          fee_fils?: number | null;
+          accrued_fee_fils?: number | null;
           actual_fils?: number | null;
           received_on?: string | null;
           status?: string;
@@ -1306,6 +1425,7 @@ export interface Database {
           gross_fils?: number | null;
           source_closing_id?: string | null;
           auto_created?: boolean;
+          received_fee_fils?: number | null;
         };
       };
       suppliers: {
@@ -1488,8 +1608,23 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_platform_id uuid, p_date date) returns TABLE(commission_bps integer, fixed_fee_fils bigint) */
+      platform_rate_on: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_platform_id uuid, p_period_from date, p_period_to date, p_note text, p_actor uuid) returns uuid */
+      recompute_platform_commission: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_account text, p_occurred_on date, p_actual_fils bigint, p_affects_pl boolean, p_note text, p_actor uuid) returns uuid */
       record_balance_check: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_id uuid, p_actor uuid) returns integer */
+      reverse_commission_recompute: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

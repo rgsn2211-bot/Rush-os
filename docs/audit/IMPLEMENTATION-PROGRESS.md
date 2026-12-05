@@ -22,7 +22,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | **Complete** |
 | 7 | Cost restatement (B3-2) | **Complete** |
-| 8 | Delivery platform accounting (B4) | **In progress** — B4-4 done |
+| 8 | Delivery platform accounting (B4) | **In progress** — B4-4, B4-3 done |
 | 9 | Liabilities & reporting (B5) | Not started |
 | 10 | Remainder (B6) | Not started |
 
@@ -1689,10 +1689,92 @@ period heading — the bug this commit fixes.
   carries the guarantee and the defensive `?? ""` fallbacks are gone.
 - `next build` compiles every route.
 
+### B4-3 — which rate applied, and when
+
+Three faults, all about a commission figure that could not be traced to a rate.
+
+**1. The rate was read live and never recorded.** A day's commission was worked
+out once, at EOD approval, from whatever `delivery_platforms` said at that
+moment. Beanz is configured at 12.5% while 421,929 fils of its gross accrued at
+exactly 10.00% — the rate change was made, never reached the figures, and
+nothing in the data showed it. Keeta and Beanz were also seeded at 0% and
+active, so their first sales booked no commission at all.
+
+**2. One column held two different facts.** `settlements.fee_fils` carried the
+accrued commission, and `confirmSettlementReceived` then **overwrote** it with
+the fee worked out at receipt. Because `expected_fils` is already net, that
+overwrite is normally 0 — so confirming a payout silently erased a closed
+month's commission expense and raised its profit, months later.
+
+**3. A wrong historical rate could not be corrected.**
+
+**Migration `20260808_delivery_rate_history.sql`:**
+
+- `settlements.fee_fils` → **`accrued_fee_fils`**, plus a new
+  `received_fee_fils`. Renamed rather than left alongside a new column — two
+  columns both meaning "the fee" is the silent-divergence class this ends, and
+  the rename made the compiler find all four readers. `confirmSettlementReceived`
+  now writes only the receipt-side column, and `profit.ts` reads only the
+  accrual, so confirming a payout can no longer move a closed month.
+- **`delivery_platform_rates`** — effective-dated rates, with
+  `platform_rate_on(platform, date)` returning the latest rate starting on or
+  before the date. `rateOn` in `src/lib/calculations/delivery-rates.ts` is the
+  same rule in TypeScript, and both return **nothing** for a date before every
+  recorded rate rather than 0% — a caller treating "unknown" as zero is exactly
+  how Keeta and Beanz booked no commission.
+- **A rate snapshot on the accrual**: `commission_bps`, `fixed_fee_fils` and
+  `commission_fils` on `daily_closing_delivery_lines`. The snapshot is written
+  from the *same payload row* that carried the accrual, so a figure and its
+  stated rate cannot disagree. Historical rows keep NULL for the rate — it is
+  genuinely not known, and filling it from today's configured rate is the error
+  that hid the discrepancy — but `commission_fils` is backfilled exactly from
+  the matching settlement.
+- **`recompute_platform_commission`** and `reverse_commission_recompute`, with
+  `commission_recomputes` + `commission_recompute_rows` holding both sides of
+  both figures per day. One transaction each. Pending settlements only: a
+  reconciled day's money has arrived, and changing what was expected afterwards
+  would put the ledger at odds with the bank. A day with **no rate on record
+  stops the whole run** rather than being charged 0%.
+- `post_closing_effects` and the closing-edit path redefined to follow the
+  rename and write the snapshot, with the delivery-line write pulled into one
+  shared `write_closing_delivery_lines` so neither of the two paths can forget
+  the snapshot columns.
+
+**The accrual now reads the rate in force on the day being closed**, not the
+platform's current rate. Approving last week's EOD today used to charge today's
+rate to last week's sales.
+
+**Adding a rate changes nothing already accrued.** Past days keep what they were
+charged until the owner runs the correction and sees what it would move —
+silently shifting a closed month's profit because a rate row was added is the
+opposite of what rate history is for. The panel says so in those words.
+
+**UI**: a rate-history panel on Delivery → Settings — the dated rates with the
+current one badged, "Add a rate change", and the correction below it. Preview is
+mandatory and any date change clears it. The preview tabulates each day's gross,
+orders, rate, charged, should-be and change, with the effect on net profit
+carrying the right sign (more commission is less profit). Days with no rate and
+days already reconciled are **named**, not silently skipped. History rows carry
+a Reverse action.
+
+### Verification of B4-3
+
+- Typecheck clean, lint 0 errors (3 pre-existing warnings), **453 tests in 47
+  files** (11 new rate-lookup, 15 new recompute-service, 3 fixture updates),
+  **11 SQL files** green including the new `commission_recompute.sql` (12
+  cases), 3 backfill files green, types regenerated from the isolated cluster
+  (35 tables, 16 functions), `next build` compiles.
+- **Two regressions proved load-bearing.** Reading the platform's live rate
+  instead of the dated one fails with `October already agreed with its rate but
+  moved to 12500/87500` — October charged November's rate, the exact fault.
+  Dropping the pending-only filter fails with `a received settlement was
+  re-accrued`.
+- The SQL suite also proves: a missing rate aborts the run and leaves October
+  untouched; a no-op recompute is refused rather than recorded; a reversal
+  restores both figures to the fil; a reversed recompute cannot be reversed
+  twice; the per-order fee is charged per order.
+
 ### Remaining in Phase 8
 
-B4-3 (rate snapshots on `daily_closing_delivery_lines`, effective-dated
-`delivery_platform_rates`, recompute-commission-for-a-period with preview, and
-splitting accrual from receipt so `confirmSettlementReceived` stops overwriting
-`fee_fils`), then B4-2 (typed fee kinds that reach the P&L, `platform_invoices`),
-then B4-1 (payouts retire accruals, real receivables, +B0 atomicity).
+B4-2 (typed fee kinds that reach the P&L, `platform_invoices`), then B4-1
+(payouts retire accruals, real receivables, +B0 atomicity).

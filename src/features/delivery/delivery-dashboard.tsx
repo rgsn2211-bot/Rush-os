@@ -1,11 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import type { DeliveryPlatform } from "@/types/delivery";
+import type {
+  CommissionRecompute,
+  DeliveryPlatform,
+  DeliveryPlatformRate,
+} from "@/types/delivery";
 import type { ReactNode } from "react";
 import type { Settlement, SettlementLedger } from "@/types/money";
 import { formatFils } from "@/lib/calculations/currency";
 import { PageHeader } from "@/components/ui/page-header";
+import { RateHistoryPanel } from "@/features/delivery/rate-history-panel";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +27,8 @@ interface Props {
   periodPicker: ReactNode;
   fromInclusive: string;
   toExclusive: string;
+  ratesByPlatform: Record<string, DeliveryPlatformRate[]>;
+  recomputes: CommissionRecompute[];
 }
 
 type Tab = "settings" | "report" | "settlement";
@@ -39,6 +46,8 @@ export function DeliveryDashboard({
   periodPicker,
   fromInclusive,
   toExclusive,
+  ratesByPlatform,
+  recomputes,
 }: Props) {
   const [tab, setTab] = useState<Tab>("settings");
   const [editing, setEditing] = useState<DeliveryPlatform | null>(null);
@@ -72,11 +81,18 @@ export function DeliveryDashboard({
       </div>
 
       {tab === "settings" && (
-        <Settings
-          platforms={platforms}
-          onAdd={() => setAdding(true)}
-          onEdit={setEditing}
-        />
+        <>
+          <Settings
+            platforms={platforms}
+            onAdd={() => setAdding(true)}
+            onEdit={setEditing}
+          />
+          <RateHistoryPanel
+            platforms={platforms}
+            ratesByPlatform={ratesByPlatform}
+            recomputes={recomputes}
+          />
+        </>
       )}
       {tab === "report" && (
         <>
@@ -217,7 +233,7 @@ function Report({
     if (s.salesDate < fromInclusive || s.salesDate >= toExclusive) continue;
     const agg = ensure(s.platform ?? "Delivery");
     agg.grossFils += s.grossFils ?? 0;
-    agg.commissionFils += s.feeFils ?? 0;
+    agg.commissionFils += s.accruedFeeFils ?? 0;
     agg.expectedFils += s.expectedFils;
   }
 

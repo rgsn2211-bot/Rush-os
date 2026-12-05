@@ -140,7 +140,16 @@ export interface Settlement {
   platform: string | null;
   periodLabel: string;
   expectedFils: number;
-  feeFils: number | null;
+  /**
+   * The commission expected to be kept, from the rate in force on the sales
+   * date. This is the P&L figure. Confirming a receipt no longer touches it —
+   * `confirmSettlementReceived` used to overwrite it, and because
+   * `expectedFils` is already net the overwrite was normally 0, so confirming a
+   * payout silently erased a closed month's commission and raised its profit.
+   */
+  accruedFeeFils: number | null;
+  /** What the platform actually kept, learned on receipt. Reporting only. */
+  receivedFeeFils: number | null;
   actualFils: number | null;
   receivedOn: string | null;
   status: SettlementStatus;

@@ -43,7 +43,13 @@ import { listRegisterCashOutsForDate } from "@/repositories/register-cash-outs";
 import { listCashPurchasesForDate } from "@/repositories/purchases";
 import { listWasteLogsForDate } from "@/repositories/waste";
 import { listComplimentaryLogsForDate } from "@/repositories/complimentary";
-import { getPlatforms, platformFeeFils } from "@/services/delivery";
+import { getPlatforms } from "@/services/delivery";
+import { listAllRates } from "@/repositories/delivery-platform-rates";
+import {
+  commissionFils,
+  rateOn,
+} from "@/lib/calculations/delivery-rates";
+import type { DeliveryPlatformRate } from "@/types/delivery";
 
 /** Current net register cash (in − out across all dates), in fils. */
 export async function getRegisterCashBalance(
@@ -517,7 +523,7 @@ async function buildClosingSettlements(
       channel: "card",
       platform: null,
       expectedFils: closing.cardSalesFils,
-      feeFils: null,
+      accruedFeeFils: null,
       grossFils: closing.cardSalesFils,
     });
   }
@@ -526,31 +532,50 @@ async function buildClosingSettlements(
       channel: "benefitpay",
       platform: null,
       expectedFils: closing.benefitpaySalesFils,
-      feeFils: null,
+      accruedFeeFils: null,
       grossFils: closing.benefitpaySalesFils,
     });
   }
 
   const withSales = lines.filter((l) => l.salesFils > 0);
   if (withSales.length > 0) {
-    const platforms = await getPlatforms(db);
+    const [platforms, rates] = await Promise.all([
+      getPlatforms(db),
+      listAllRates(db),
+    ]);
     const byId = new Map(platforms.map((p) => [p.id, p]));
+    const ratesByPlatform = new Map<string, DeliveryPlatformRate[]>();
+    for (const r of rates) {
+      const list = ratesByPlatform.get(r.platformId) ?? [];
+      list.push(r);
+      ratesByPlatform.set(r.platformId, list);
+    }
+
     for (const line of withSales) {
       const p = byId.get(line.platformId);
-      const fee = p
-        ? platformFeeFils(
-            line.salesFils,
-            line.orders,
-            p.commissionBps,
-            p.fixedFeeFils,
-          )
-        : 0;
+      // The rate in force ON THE DAY BEING CLOSED, not the platform's current
+      // one. Approving last week's EOD today used to charge today's rate to
+      // last week's sales, and nothing recorded which rate had been used.
+      const rate = rateOn(
+        ratesByPlatform.get(line.platformId) ?? [],
+        closing.reportDate,
+      );
+      // No rate on record for that date: fall back to the platform's configured
+      // rate, which is what the whole app did before rate history existed. The
+      // snapshot is left NULL so the row says plainly that the rate is not
+      // known, rather than naming one it cannot stand behind.
+      const bps = rate?.commissionBps ?? p?.commissionBps ?? 0;
+      const fixed = rate?.fixedFeeFils ?? p?.fixedFeeFils ?? 0;
+      const fee = p ? commissionFils(line.salesFils, line.orders, bps, fixed) : 0;
       rows.push({
         channel: "delivery",
         platform: line.platformName ?? p?.name ?? null,
+        platformId: line.platformId,
         expectedFils: Math.max(0, line.salesFils - fee),
-        feeFils: fee,
+        accruedFeeFils: fee,
         grossFils: line.salesFils,
+        commissionBps: rate ? bps : null,
+        fixedFeeFils: rate ? fixed : null,
       });
     }
   }

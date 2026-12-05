@@ -638,7 +638,8 @@ export async function recordSettlement(
     periodLabel: input.periodLabel,
     salesDate: input.salesDate,
     expectedFils: bhdToFils(input.expectedBhd),
-    feeFils: input.feeBhd === undefined ? undefined : bhdToFils(input.feeBhd),
+    accruedFeeFils:
+      input.feeBhd === undefined ? undefined : bhdToFils(input.feeBhd),
     note: input.note,
     createdBy,
   });
@@ -662,11 +663,18 @@ export async function confirmSettlement(
     throw new Error("Settlement already confirmed");
   }
   const actualFils = bhdToFils(input.actualBhd);
+  // What the platform actually kept. Given explicitly when the owner knows it,
+  // otherwise derived as the shortfall against what was expected. Either way it
+  // goes to `received_fee_fils` and the accrual the P&L reads stays put.
+  const receivedFeeFils =
+    input.feeBhd === undefined
+      ? Math.max(0, existing.expectedFils - actualFils)
+      : bhdToFils(input.feeBhd);
   await confirmSettlementReceived(
     db,
     id,
     actualFils,
-    input.feeBhd === undefined ? existing.feeFils : bhdToFils(input.feeBhd),
+    receivedFeeFils,
     input.receivedOn,
   );
 
@@ -727,8 +735,14 @@ export async function reconcileSettlements(
         ? Math.round((receivedTotalFils * s.expectedFils) / expectedTotal)
         : 0;
     allocated += share;
-    const feeFils = Math.max(0, s.expectedFils - share);
-    await confirmSettlementReceived(db, s.id, share, feeFils, receivedOn);
+    const receivedFeeFils = Math.max(0, s.expectedFils - share);
+    await confirmSettlementReceived(
+      db,
+      s.id,
+      share,
+      receivedFeeFils,
+      receivedOn,
+    );
   }
 
   if (receivedTotalFils > 0) {

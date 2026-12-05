@@ -24,3 +24,32 @@ export const deliveryPlatformUpdateSchema = deliveryPlatformCreateSchema
 export type DeliveryPlatformUpdateInput = z.infer<
   typeof deliveryPlatformUpdateSchema
 >;
+
+/** Record a rate change, effective from a date. */
+export const deliveryRateCreateSchema = z.object({
+  platformId: z.string().uuid(),
+  effectiveFrom: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Pick the date this rate starts"),
+  commissionPct: z
+    .number()
+    .min(0, "Commission cannot be negative")
+    .max(100, "Commission cannot exceed 100%"),
+  fixedFeeBhd: z.number().min(0, "Fee cannot be negative"),
+  note: z.string().trim().max(500).optional(),
+});
+export type DeliveryRateCreateInput = z.infer<typeof deliveryRateCreateSchema>;
+
+/** Re-accrue a platform's commission over a period from its rate history. */
+export const deliveryRecomputeSchema = z
+  .object({
+    platformId: z.string().uuid(),
+    periodFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a start date"),
+    periodTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick an end date"),
+    note: z.string().trim().max(500).optional(),
+  })
+  .refine((v) => v.periodTo >= v.periodFrom, {
+    message: "The end date must be on or after the start date",
+    path: ["periodTo"],
+  });
+export type DeliveryRecomputeInput = z.infer<typeof deliveryRecomputeSchema>;
