@@ -191,6 +191,19 @@ export const reconciliationSchema = z.object({
 export type ReconciliationInput = z.infer<typeof reconciliationSchema>;
 
 /**
+ * Close the books through a date, or re-open everything.
+ *
+ * `lockedThrough` null re-opens. It is nullable rather than optional so that
+ * re-opening is an explicit value in the request and not an omitted field —
+ * a dropped key must never be read as "unlock everything".
+ */
+export const periodLockSchema = z.object({
+  lockedThrough: dateStr.nullable(),
+  note: z.string().trim().max(500).optional(),
+});
+export type PeriodLockInput = z.infer<typeof periodLockSchema>;
+
+/**
  * Record a settlement payout received.
  *
  * `settlementIds` is optional and names the accrued days this payment covers,

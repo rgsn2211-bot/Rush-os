@@ -2531,9 +2531,138 @@ reconciliation of it report a gap the size of the overdraft.
   counting a movement cleared on a *later* statement as cleared now, each fail a
   named test.
 
+### B5-2d — period close and lock
+
+#### Why this is a database rule and not a check in the services
+
+A figure in a past month moves whenever anything dated into that month is
+written, and this codebase has many such paths: an expense edit, a purchase
+correction, a backdated cash movement, a count or waste entry with an
+`effective_on` in a previous month, a cost restatement, a commission recompute,
+a POS reprocess. The audit found one doing it for real — `confirmSettlement
+Received` overwrote the accrued fee and raised the profit of a closed month
+(B4-3).
+
+A guard in the service layer would have to be added to every one of those paths
+and to every path written later, and the first one that forgot would move a
+closed month quietly. That is the exact failure this remediation is about:
+agreement between places that have to remember each other.
+
+So the rule is on the tables, as triggers. There is no path around it, including
+a path nobody has written yet — proved by SQL cases that do a direct INSERT,
+UPDATE and DELETE into a closed period from a writer that calls no service.
+
+#### What is guarded, and what is deliberately still allowed
+
+The **ledgers that carry the figures**, not every table that submits to them. A
+waste approval, a count, a purchase payment and an EOD approval all write
+`inventory_usage` or `cash_movements`, so guarding those two catches their
+effects without a trigger on each submission table.
+
+| Table | Dated by | Why |
+|---|---|---|
+| `cash_movements` | `occurred_on` | every balance, and the "other P&L" line |
+| `expenses` | `recognised_on`, `paid_on` | the P&L period **and** the cash period |
+| `expense_lines` | parent's `recognised_on` | the category breakdown (A3) |
+| `inventory_usage` | `occurred_on` | COGS and losses |
+| `daily_closings` | `report_date` | revenue |
+| `daily_closing_delivery_lines` | parent's `report_date` | accrued commission |
+| `settlement_payments` | `period_from`, `received_on` | recorded fees |
+
+`daily_closing_delivery_lines` is not belt-and-braces: the commission recompute
+(20260808) updates those lines and **does not always touch the parent closing**,
+so without a guard of its own a recompute could change a locked month's
+commission through the child table alone. A real hole, closed.
+
+A table with two date columns is locked by the **earliest** of them, which is
+exactly "does any of its dates fall in a closed period". That is what makes
+B2-5's separation safe: a cost recognised in a closed March is refused, and so
+is an arrears payment that left the bank in March for a later period.
+
+**Still allowed, deliberately:** `cleared_on`, notes and reasons. A lock that
+refused every write touching a locked row would make it impossible to reconcile
+a closed month — and reconciling comes *after* closing, so it would break
+B5-2c for exactly the months it is for. Each trigger is told which columns
+matter and refuses only a change to one of those. Asserted, not assumed.
+
+**Moving a row out of a locked period is refused too.** Re-dating March's
+payment to May empties March of it; guarding only the destination would let a
+closed month be changed by subtraction.
+
+#### The bug the test found
+
+`period_locks` orders on `seq`, a monotonic identity column, **not on
+`created_at`**. `now()` returns the *transaction's* start time, so two lock
+changes made in one transaction carry the same timestamp and the newer one
+cannot be told from the older — the ordering fell back to whichever UUID sorted
+higher. The first test to close a period, re-open it and close it again inside
+one transaction failed with the books still closed. In production each change
+is its own transaction and it would have looked correct indefinitely, which is
+the worst way for an ordering bug to behave. The unit tests pin it with a
+fixture whose rows deliberately share `created_at`; switching the repository
+back to that column fails three of them.
+
+#### Design notes
+
+One row per **change**, not one per period. Books are closed in order, so a
+single moving date is the whole state; a per-period table would permit March
+closed, April open and May closed, which is not a state any accounting answer
+could be given for. Re-opening is a new row, so the record that March was closed
+on the 3rd survives its re-opening on the 10th — nothing is ever deleted.
+
+`period_locks` is **readable by every authenticated user**, and that is
+load-bearing rather than generous: the triggers run as whoever is writing, so a
+worker submitting a waste entry whose session could not see the lock row would
+find no lock and sail through. Writing is owner-only. There is an SQL case for
+exactly that, under `set local role authenticated`.
+
+Closing and re-opening go through **two functions**, not one taking a nullable
+date, so a dropped field can never be read as "unlock everything".
+
+**Noted for future migrations:** these triggers fire for every writer, a
+migration included. A migration that must touch closed history has to lift the
+lock, do the work and restore it. Recorded in the migration itself.
+
+#### Changes
+
+- **`supabase/migrations/20260814_period_lock.sql`** (new) — `period_locks`,
+  `current_lock_through`, `earliest_date_in`,
+  `refuse_write_in_locked_period`, `refuse_child_write_in_locked_period`, seven
+  triggers, `set_period_lock`, `clear_period_lock`. **Closes no period.**
+- **`src/repositories/period-locks.ts`** (new).
+- **`src/services/money.ts`** — `getPeriodLockState`, `closePeriod`. 7 tests.
+- **`src/lib/validators/money.ts`** — `periodLockSchema` (`lockedThrough`
+  nullable, not optional).
+- **`src/app/api/money/period-lock/route.ts`** (new).
+- **`src/features/money/period-lock-panel.tsx`** (new) — at the end of the
+  reconcile page, because that is the order the work happens in: check the
+  month against the statement, then close it. Copy says the lock covers every
+  account.
+- **`src/features/money/money-dashboard.tsx`** — one line on the Overview
+  saying whether a past month can still move, linking to the control.
+- **`src/types/database.ts`** — 41 tables, 33 functions.
+
+#### Verification of B5-2d
+
+- Typecheck clean, lint 0 errors and the **3 pre-existing** warnings, **573
+  tests in 56 files**, **16 SQL files** and 5 backfill files green, `next build`
+  compiles.
+- **18 SQL cases**, dated in 2024 (unused elsewhere) and clearing the lock at
+  the end, since a lock left behind would make every later file in the shared
+  cluster fail to write. Including: direct INSERT / UPDATE / DELETE each
+  refused; a row refused in **both** directions across the boundary; an open
+  period writing normally; a closed month still reconcilable and annotatable;
+  COGS refused; an expense refused on either of its two dates; an unpaid
+  expense belonging to no payment period; an expense line refused for both
+  re-categorising and deleting; the A3 correction going through after a
+  re-open; the history surviving a re-open; a worker's write refused under
+  `set local role authenticated`.
+- The ordering guard was proved able to fail, and found a genuine bug before it
+  could reach production.
+
 ### Remaining in Phase 9
 
-B5-2d (period close and lock), then B5-3 (reporting corrections).
+B5-3 (reporting corrections).
 
 #### Noted while here, not fixed
 

@@ -5,9 +5,11 @@ import { todayInBahrain } from "@/lib/dates";
 import {
   getReconciliationWorksheet,
   getBankReconciliations,
+  getPeriodLockState,
 } from "@/services/money";
 import { PageHeader } from "@/components/ui/page-header";
 import { ReconcileView } from "@/features/money/reconcile-view";
+import { PeriodLockPanel } from "@/features/money/period-lock-panel";
 import type { CashAccount } from "@/types/money";
 
 /**
@@ -33,9 +35,10 @@ export default async function ReconcilePage({
     ? q.asOf!
     : todayInBahrain();
 
-  const [worksheet, history] = await Promise.all([
+  const [worksheet, history, lock] = await Promise.all([
     getReconciliationWorksheet(db, account, asOf),
     getBankReconciliations(db),
+    getPeriodLockState(db),
   ]);
 
   return (
@@ -51,6 +54,9 @@ export default async function ReconcilePage({
         subtitle="Tick off what the statement shows, so a difference is explained instead of written off"
       />
       <ReconcileView worksheet={worksheet} history={history} />
+      {/* Checked against the statement, then closed: the order the work
+          happens in. The lock itself covers every account. */}
+      <PeriodLockPanel state={lock} />
     </div>
   );
 }

@@ -13,6 +13,7 @@ import type {
   PayableAgeing,
   CapitalPosition,
   OwnerCapitalEntry,
+  PeriodLockState,
 } from "@/types/money";
 import type { PurchaseRow } from "@/features/money/types";
 import { formatFils } from "@/lib/calculations/currency";
@@ -59,6 +60,7 @@ interface Props {
     unclassified: CashMovement[];
     fundingGapFils: number;
   };
+  lock: PeriodLockState;
 }
 
 type Tab = "overview" | "cashflow" | "moneyout" | "cashlog" | "upcoming";
@@ -89,6 +91,7 @@ export function MoneyDashboard({
   projection,
   recurringCosts,
   capital,
+  lock,
   periodPicker,
 }: Props) {
   const router = useRouter();
@@ -151,6 +154,7 @@ export function MoneyDashboard({
         <Overview
           summary={summary}
           projection={projection}
+          lock={lock}
           onForm={setForm}
           onTab={setTab}
         />
@@ -207,11 +211,13 @@ export function MoneyDashboard({
 function Overview({
   summary,
   projection,
+  lock,
   onForm,
   onTab,
 }: {
   summary: MoneySummary;
   projection: CashFlowProjection;
+  lock: PeriodLockState;
   onForm: (f: FormKind) => void;
   onTab: (t: Tab) => void;
 }) {
@@ -309,6 +315,28 @@ function Overview({
             Approving a daily closing adds cash sales to the register and creates
             the settlements you&apos;re still owed; reconciling them moves the
             money into the bank.
+          </p>
+          {/*
+            One line, because whether a past month can still move is a fact
+            about every figure on this page. The control is on the reconcile
+            page, where a month is checked before it is closed.
+          */}
+          <p className="text-ink-3 mt-2 text-xs leading-relaxed">
+            {lock.lockedThrough ? (
+              <>
+                Books closed through{" "}
+                <strong className="text-ink">{lock.lockedThrough}</strong> —
+                nothing dated on or before it can change.
+              </>
+            ) : (
+              <>No month is closed yet, so past figures can still change.</>
+            )}{" "}
+            <Link
+              href="/owner/money/reconcile"
+              className="text-navy font-semibold"
+            >
+              Reconcile &amp; close
+            </Link>
           </p>
         </CardContent>
       </Card>

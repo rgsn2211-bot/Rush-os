@@ -7,6 +7,11 @@ import {
   recordOpeningBalance,
 } from "@/repositories/opening-balances";
 import {
+  listPeriodLocks,
+  setPeriodLock,
+  clearPeriodLock,
+} from "@/repositories/period-locks";
+import {
   listBankReconciliations,
   completeBankReconciliation,
   unclearCashMovement,
@@ -42,6 +47,7 @@ import type {
   OpeningBalance,
   BankReconciliation,
   ReconciliationWorksheet,
+  PeriodLockState,
   OwnerCapitalEntry,
   CapitalPosition,
   Payable,
@@ -61,6 +67,7 @@ import type {
   PurchasePayInput,
   OpeningBalanceInput,
   ReconciliationInput,
+  PeriodLockInput,
   OwnerCapitalInput,
   CapitalClassifyInput,
   ExpensePayInput,
@@ -1264,6 +1271,48 @@ export async function getUnclassifiedMovements(
 ): Promise<CashMovement[]> {
   const all = await listCashMovements(db);
   return all.filter((m) => m.sourceType === null && !m.affectsPl);
+}
+
+// ---------- Period close and lock -------------------------------------------
+
+/**
+ * What the books are closed through, and every close and re-open that got
+ * there.
+ *
+ * The current state is the most recent record. Nothing is derived from the
+ * dates themselves: closing through March and then re-opening to February
+ * leaves February, so a re-opening has to be able to win over an earlier
+ * record with a later date.
+ */
+export async function getPeriodLockState(
+  db: SupabaseClient,
+): Promise<PeriodLockState> {
+  const history = await listPeriodLocks(db);
+  return {
+    lockedThrough: history[0]?.lockedThrough ?? null,
+    history,
+  };
+}
+
+/**
+ * Close the books through a date, or re-open every period.
+ *
+ * This records the decision; the rule itself lives on the ledger tables as
+ * triggers. A guard in this layer would have to be remembered by every path
+ * that writes a dated row — the expense edit, the purchase correction, the
+ * count, the cost restatement, the commission recompute — and the first one
+ * that forgot would move a closed month quietly, which is the failure mode this
+ * whole remediation is about.
+ */
+export async function closePeriod(
+  db: SupabaseClient,
+  input: PeriodLockInput,
+  actor: string,
+): Promise<string> {
+  const note = input.note ?? null;
+  return input.lockedThrough === null
+    ? clearPeriodLock(db, note, actor)
+    : setPeriodLock(db, input.lockedThrough, note, actor);
 }
 
 // ---------- Bank reconciliation ---------------------------------------------

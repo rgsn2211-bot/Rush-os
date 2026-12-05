@@ -13,6 +13,7 @@ import {
   getOwnerCapital,
   getCapitalOverview,
   getUnclassifiedMovements,
+  getPeriodLockState,
 } from "@/services/money";
 import type { Purchase } from "@/types/inventory";
 import { getAllSuppliers } from "@/services/suppliers";
@@ -44,6 +45,7 @@ export default async function MoneyPage({
     capitalEntries,
     capitalOverview,
     unclassified,
+    lock,
   ] = await Promise.all([
     getMoneySummary(db),
     getAllExpenses(db),
@@ -57,6 +59,7 @@ export default async function MoneyPage({
     getOwnerCapital(db),
     getCapitalOverview(db),
     getUnclassifiedMovements(db),
+    getPeriodLockState(db),
   ]);
 
   const supplierNames = new Map(suppliers.map((s) => [s.id, s.name]));
@@ -89,6 +92,7 @@ export default async function MoneyPage({
         unclassified,
         fundingGapFils: capitalOverview.fundingGapFils,
       }}
+      lock={lock}
       periodPicker={
         <PeriodPicker
           fromInclusive={period.fromInclusive}

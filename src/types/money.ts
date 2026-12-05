@@ -106,6 +106,29 @@ export interface BalanceAdjustment {
 }
 
 /**
+ * One act of closing or re-opening the books.
+ *
+ * `lockedThrough` null means nothing is closed. One row per change rather than
+ * one per period: books are closed in order, so a single moving date is the
+ * whole state, and re-opening is a new record rather than a deletion — the fact
+ * that March was closed on the 3rd survives its re-opening on the 10th.
+ */
+export interface PeriodLock {
+  id: string;
+  lockedThrough: string | null;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** The current state of the books, with how it got there. */
+export interface PeriodLockState {
+  /** Everything on or before this date is closed. Null: nothing is. */
+  lockedThrough: string | null;
+  history: PeriodLock[];
+}
+
+/**
  * One account reconciled to one statement date.
  *
  * A sign-off, not a running figure: what the statement said, what the books

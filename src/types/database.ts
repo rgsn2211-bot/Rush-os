@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 40 tables, 4 views, 3 enums, 29 functions.
+ * 41 tables, 4 views, 3 enums, 33 functions.
  */
 
 export type Json =
@@ -972,6 +972,30 @@ export interface Database {
           updated_at?: string;
         };
       };
+      period_locks: {
+        Row: {
+          id: string;
+          seq: number;
+          locked_through: string | null;
+          note: string | null;
+          created_by: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          locked_through?: string | null;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          locked_through?: string | null;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        };
+      };
       platform_invoices: {
         Row: {
           id: string;
@@ -1783,6 +1807,11 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_note text, p_actor uuid) returns uuid */
+      clear_period_lock: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_account text, p_as_of date, p_statement_balance_fils bigint, p_clear_movement_ids uuid[], p_note text, p_actor uuid) returns uuid */
       complete_bank_reconciliation: {
         Args: Record<string, unknown>;
@@ -1790,6 +1819,11 @@ export interface Database {
       };
       /** (p_item uuid, p_date date) returns TABLE(restatement_id uuid, rate_fils numeric) */
       covering_restatement: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** () returns date */
+      current_lock_through: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
@@ -1825,6 +1859,11 @@ export interface Database {
       };
       /** (p_payment_id uuid) returns void */
       delete_settlement_payment: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_row jsonb, p_cols text) returns date */
+      earliest_date_in: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
@@ -1875,6 +1914,11 @@ export interface Database {
       };
       /** (p_id uuid, p_actor uuid) returns uuid */
       reverse_cost_restatement: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_locked_through date, p_note text, p_actor uuid) returns uuid */
+      set_period_lock: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
