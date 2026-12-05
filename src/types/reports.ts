@@ -115,6 +115,29 @@ export interface ProfitSummary {
   lossesFils: number;
   otherPlNetFils: number;
   netProfitFils: number;
+  /**
+   * What the applied cost restatements changed, positive = profit improved.
+   *
+   * **Display only.** The restated cost is already inside `cogsFils` and
+   * `lossesFils`, so this is a reconciliation line back to the original basis,
+   * never a further deduction (requirement 7).
+   */
+  costingVarianceFils: number;
+  /** Net profit on the basis the consumption was originally recorded on. */
+  netProfitOnOriginalBasisFils: number;
+}
+
+/**
+ * How much of this period's cost has been retroactively restated, and what the
+ * same period cost before it was.
+ */
+export interface CostingBasisReport {
+  /** Positive = the corrected basis costs less, so profit improved by this. */
+  varianceFils: number;
+  restatedRowCount: number;
+  restatedItemCount: number;
+  originalCogsFils: number;
+  originalLossesFils: number;
 }
 
 export interface ProfitReport {
@@ -124,6 +147,7 @@ export interface ProfitReport {
   revenue: RevenueReport;
   cogs: CogsReport;
   losses: LossReport;
+  costing: CostingBasisReport;
   expensesTotalFils: number;
   expensesByCategory: ExpenseCategoryLine[];
   fees: FeeReport;

@@ -65,12 +65,12 @@ BEGIN
                            ELSE -amount_fils END), 0)
     INTO v_alltime FROM cash_movements WHERE account = 'register';
 
-  IF v_expected <> 35000 THEN
+  IF v_expected IS DISTINCT FROM 35000 THEN
     RAISE EXCEPTION
       'expected_fils is % — the check was measured against the wrong date',
       v_expected;
   END IF;
-  IF v_actual <> 35000 OR v_diff <> 0 THEN
+  IF v_actual IS DISTINCT FROM 35000 OR v_diff IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'actual % diff % (expected 35000 / 0)', v_actual, v_diff;
   END IF;
   -- The figure the old code would have used. If these two were ever equal the
@@ -87,7 +87,7 @@ BEGIN
   -- Still recorded: it is the evidence the account was reconciled that day.
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'balance_adjustment' AND source_id = v_id;
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'a zero-difference check posted % movement(s)', v_n;
   END IF;
   RAISE NOTICE 'ok  a zero difference is recorded but moves no money';
@@ -99,7 +99,7 @@ BEGIN
                                        NULL, v_owner);
   SELECT expected_fils, diff_fils INTO v_expected, v_diff
     FROM balance_adjustments WHERE id = v_id2;
-  IF v_expected <> 30000 OR v_diff <> 0 THEN
+  IF v_expected IS DISTINCT FROM 30000 OR v_diff IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION
       'the day before the 5.000 sale expected % diff %', v_expected, v_diff;
   END IF;
@@ -113,7 +113,7 @@ BEGIN
 
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'balance_adjustment' AND source_id = v_id2;
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'a shortage posted % movements, not 1', v_n;
   END IF;
 
@@ -139,7 +139,7 @@ BEGIN
                                       're-count', v_owner);
   SELECT expected_fils, diff_fils INTO v_expected, v_diff
     FROM balance_adjustments WHERE id = v_id;
-  IF v_expected <> 31000 OR v_diff <> 0 THEN
+  IF v_expected IS DISTINCT FROM 31000 OR v_diff IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION
       're-counting the same amount still shows expected % diff %',
       v_expected, v_diff;
@@ -169,7 +169,7 @@ BEGIN
     RAISE EXCEPTION 'a register check counted bank money';
   END IF;
   SELECT expected_fils INTO v_expected FROM balance_adjustments WHERE id = v_id;
-  IF v_expected <> 100000 THEN
+  IF v_expected IS DISTINCT FROM 100000 THEN
     RAISE EXCEPTION 'the bank check expected %, not its own 100000', v_expected;
   END IF;
   RAISE NOTICE 'ok  each check sees only its own account';
@@ -193,7 +193,7 @@ BEGIN
 
   -- ---- 9. deleting a check reverses its movement, together -----------------
   SELECT count(*) INTO v_n FROM cash_movements WHERE source_id = v_id2;
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'expected the 2.000 shortage to still be posted';
   END IF;
 
@@ -203,7 +203,7 @@ BEGIN
     RAISE EXCEPTION 'the check survived its own deletion';
   END IF;
   SELECT count(*) INTO v_n FROM cash_movements WHERE source_id = v_id2;
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'deleting the check left % movement(s) behind', v_n;
   END IF;
   RAISE NOTICE 'ok  deleting a check removes its movement with it';
@@ -260,13 +260,13 @@ BEGIN
   END IF;
 
   SELECT count(*) INTO v_after FROM balance_adjustments;
-  IF v_after <> v_checks THEN
+  IF v_after IS DISTINCT FROM v_checks THEN
     RAISE EXCEPTION
       'a check survived its failed movement: % rows before, % after',
       v_checks, v_after;
   END IF;
   SELECT count(*) INTO v_after FROM cash_movements;
-  IF v_after <> v_moves THEN
+  IF v_after IS DISTINCT FROM v_moves THEN
     RAISE EXCEPTION 'the failed check left % movements, was %', v_after, v_moves;
   END IF;
   RAISE NOTICE 'ok  a failure part-way through left neither the check nor the movement';

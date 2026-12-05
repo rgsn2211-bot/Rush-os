@@ -333,6 +333,41 @@ export type InventoryUsageSource = "pos_import" | "waste" | "count";
  * with its cost, preserving which product (and product group) drove it.
  * Owner + POS Manager only; workers never read cost data.
  */
+/** Where a restatement stands. Nothing stores 'preview' — see the migration. */
+export type RestatementStatus = "preview" | "applied" | "reversed";
+
+/**
+ * One retroactive re-costing of one item over one period.
+ *
+ * Reversible, and composable with others: `originalCogsFils` on each usage row
+ * is written once and never overwritten, so any number of corrections can
+ * overlap and a full reversal always returns to what the consumption actually
+ * cost.
+ */
+export interface CostRestatement {
+  id: string;
+  /** Priority: the highest-seq applied restatement covering a row wins. */
+  seq: number;
+  inventoryItemId: string;
+  fromMethod: CostingMethod;
+  toMethod: CostingMethod;
+  /** Rates may be fractional fils — they are per base unit, not amounts. */
+  oldRateFils: number;
+  newRateFils: number;
+  periodFrom: string;
+  periodTo: string;
+  status: RestatementStatus;
+  /** Whether applying also switched the item to fixed costing at this rate. */
+  setItemFixed: boolean;
+  prevMethod: CostingMethod | null;
+  prevDefaultCostFils: number | null;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  appliedAt: string | null;
+  reversedAt: string | null;
+}
+
 export interface InventoryUsage {
   id: string;
   /** Business date of the consumption (POS report date; today for waste/counts). */
@@ -348,6 +383,18 @@ export interface InventoryUsage {
   /** Positive = consumed (COGS); negative = restored (count overage). */
   qtyBase: number;
   cogsFils: number;
+  /**
+   * What it cost when it happened, preserved by the first restatement to touch
+   * the row and never overwritten. Null = never restated.
+   */
+  originalCogsFils: number | null;
+  /**
+   * What it costs now. Null = nothing restates it. Reports must read
+   * `effectiveCogsFils`, never `cogsFils` directly.
+   */
+  restatedCogsFils: number | null;
+  /** Which restatement currently owns the row's cost. */
+  restatementId: string | null;
   /** How the stock left: a sale, legitimate use, waste, shrinkage or overage. */
   usageClass: UsageClass;
   /** Set when this row was split off another by a partial reclassification. */

@@ -75,15 +75,15 @@ BEGIN
   END IF;
 
   -- The specific facts the owner asked about, spelled out.
-  IF (v_before -> 'expense' ->> 'total_fils') <> '99500'
-     OR (v_before -> 'expense' ->> 'method') <> 'Cash'
-     OR (v_before -> 'expense' ->> 'account') <> 'register'
-     OR (v_before -> 'expense' ->> 'recognised_on') <> '2026-09-26'
-     OR (v_before -> 'expense' ->> 'due_on') <> '2026-09-30'
-     OR (v_before -> 'expense' ->> 'paid_on') <> '2026-09-26'
-     OR jsonb_array_length(v_before -> 'lines') <> 2
-     OR (v_before -> 'movements' -> 0 ->> 'account') <> 'register'
-     OR (v_before -> 'movements' -> 0 ->> 'amount_fils') <> '99500'
+  IF (v_before -> 'expense' ->> 'total_fils') IS DISTINCT FROM '99500'
+     OR (v_before -> 'expense' ->> 'method') IS DISTINCT FROM 'Cash'
+     OR (v_before -> 'expense' ->> 'account') IS DISTINCT FROM 'register'
+     OR (v_before -> 'expense' ->> 'recognised_on') IS DISTINCT FROM '2026-09-26'
+     OR (v_before -> 'expense' ->> 'due_on') IS DISTINCT FROM '2026-09-30'
+     OR (v_before -> 'expense' ->> 'paid_on') IS DISTINCT FROM '2026-09-26'
+     OR jsonb_array_length(v_before -> 'lines') IS DISTINCT FROM 2
+     OR (v_before -> 'movements' -> 0 ->> 'account') IS DISTINCT FROM 'register'
+     OR (v_before -> 'movements' -> 0 ->> 'amount_fils') IS DISTINCT FROM '99500'
   THEN
     RAISE EXCEPTION 'the previous amount, dates, method or movement is wrong';
   END IF;
@@ -156,7 +156,7 @@ BEGIN
 
   SELECT kind INTO v_kind FROM expense_edits
    WHERE expense_id = v_exp ORDER BY edited_at DESC LIMIT 1;
-  IF v_kind <> 'delete' THEN
+  IF v_kind IS DISTINCT FROM 'delete' THEN
     RAISE EXCEPTION 'the delete was not recorded (last kind = %)', v_kind;
   END IF;
   RAISE NOTICE 'ok  the trail outlives the expense and records its deletion';
@@ -218,19 +218,19 @@ BEGIN
       SELECT to_jsonb(e) AS live FROM expenses e WHERE e.id = v_restored
     ) AS live ON true
    WHERE k NOT IN ('updated_at')          -- set by the table's own trigger
-     AND coalesce(live.live ->> k, '~null~') <> coalesce(val, '~null~');
+     AND coalesce(live.live ->> k, '~null~') IS DISTINCT FROM coalesce(val, '~null~');
   IF v_diff IS NOT NULL THEN
     RAISE EXCEPTION 'the restored expense differs on: %', v_diff;
   END IF;
 
   IF (SELECT count(*) FROM expense_lines WHERE expense_id = v_restored)
-     <> jsonb_array_length(v_snap -> 'lines')
+     IS DISTINCT FROM jsonb_array_length(v_snap -> 'lines')
   THEN
     RAISE EXCEPTION 'the restored lines do not match the snapshot';
   END IF;
 
   IF (SELECT sum(amount_fils) FROM expense_lines WHERE expense_id = v_restored)
-     <> (v_e ->> 'total_fils')::bigint
+     IS DISTINCT FROM (v_e ->> 'total_fils')::bigint
   THEN
     RAISE EXCEPTION 'the restored lines do not sum to the restored total';
   END IF;
@@ -239,7 +239,7 @@ BEGIN
        WHERE source_type = 'expense' AND source_id = v_restored
          AND account = v_snap -> 'movements' -> 0 ->> 'account'
          AND amount_fils = (v_snap -> 'movements' -> 0 ->> 'amount_fils')::bigint)
-     <> 1
+     IS DISTINCT FROM 1
   THEN
     RAISE EXCEPTION 'the restored movement is not on the original account';
   END IF;
@@ -264,7 +264,7 @@ BEGIN
   EXECUTE 'set local role authenticated';
 
   SELECT count(*) INTO v_n FROM expense_edits;
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'a worker can read % audit rows', v_n;
   END IF;
 

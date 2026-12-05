@@ -343,3 +343,114 @@ describe("getProfitReport", () => {
     expect(report2.summary.netProfitFils).toBe(s.netProfitFils);
   });
 });
+
+/**
+ * The double-counting guard for requirement 7.
+ *
+ * `costingVariance` is surfaced so the owner can tie the Profit page back to the
+ * basis the consumption was originally recorded on. It must never be subtracted
+ * as well: the restated cost inside `cogsFils` and `lossesFils` already carries
+ * the whole correction.
+ *
+ * The identity below is the test. It fails if anything in the rollup deducts
+ * the variance a second time, and it also fails if any read path reaches past
+ * `effectiveCogsFils` to the raw column — because then one figure would move
+ * and the other would not.
+ */
+describe("a restatement moves the main Profit Report, exactly once", () => {
+  /** The same seed, with item1's POS and loss rows restated. */
+  function seedRestated(): FakeDb {
+    const f = seedDb();
+    // Restated to a cheaper rate: 4000 -> 2000, 1000 -> 500, 500 -> 250 on the
+    // POS rows; 200 -> 100 waste and 300 -> 150 count. Original preserved.
+    const restated: Record<string, [number, number]> = {
+      u1: [4000, 2000],
+      u2: [1000, 500],
+      u3: [500, 250],
+      u4: [200, 100],
+      u5: [300, 150],
+    };
+    for (const row of f.tables.inventory_usage) {
+      const pair = restated[row.id as string];
+      if (!pair) continue;
+      row.original_cogs_fils = pair[0];
+      row.restated_cogs_fils = pair[1];
+      row.restatement_id = "rst-1";
+    }
+    return f;
+  }
+
+  it("reports the restated cost on the normal Profit page, not in a side report", async () => {
+    const original = await getProfitReport(asClient(seedDb()), PERIOD);
+    const report = await getProfitReport(asClient(seedRestated()), PERIOD);
+
+    // COGS and losses are the CORRECTED figures, here, on the owner's own page.
+    expect(original.cogs.totalFils).toBe(5500);
+    expect(report.cogs.totalFils).toBe(2750);
+    expect(original.losses.totalFils).toBe(500);
+    expect(report.losses.totalFils).toBe(250);
+  });
+
+  it("netProfit(restated) − netProfit(original) === costingVariance, to the fil", async () => {
+    const original = await getProfitReport(asClient(seedDb()), PERIOD);
+    const report = await getProfitReport(asClient(seedRestated()), PERIOD);
+
+    const variance = report.summary.costingVarianceFils;
+    // 2750 saved on COGS + 250 on losses.
+    expect(variance).toBe(3000);
+    expect(
+      report.summary.netProfitFils - original.summary.netProfitFils,
+    ).toBe(variance);
+    // And the report says so itself, so the owner can read both bases.
+    expect(report.summary.netProfitOnOriginalBasisFils).toBe(
+      original.summary.netProfitFils,
+    );
+  });
+
+  it("attributes the restated cost per product, group and item consistently", async () => {
+    const report = await getProfitReport(asClient(seedRestated()), PERIOD);
+    const byProduct = report.cogs.byProduct.reduce((s, p) => s + p.cogsFils, 0);
+    const byGroup = report.cogs.byGroup.reduce((s, g) => s + g.cogsFils, 0);
+    const byItem = report.cogs.byItem.reduce((s, i) => s + i.cogsFils, 0);
+    // Every breakdown adds up to the same corrected total. A breakdown left on
+    // the raw column would show 5500 beside a headline of 2750.
+    expect(byGroup).toBe(2750);
+    expect(byItem).toBe(2750);
+    expect(byProduct + report.cogs.unattributedFils).toBe(2750);
+  });
+
+  it("reports how much of the period was restated, and the original basis", async () => {
+    const report = await getProfitReport(asClient(seedRestated()), PERIOD);
+    expect(report.costing.restatedRowCount).toBe(5);
+    expect(report.costing.restatedItemCount).toBe(1);
+    expect(report.costing.originalCogsFils).toBe(5500);
+    expect(report.costing.originalLossesFils).toBe(500);
+    expect(report.costing.varianceFils).toBe(3000);
+  });
+
+  it("reports a zero variance when nothing is restated", async () => {
+    const report = await getProfitReport(asClient(seedDb()), PERIOD);
+    expect(report.summary.costingVarianceFils).toBe(0);
+    expect(report.summary.netProfitOnOriginalBasisFils).toBe(
+      report.summary.netProfitFils,
+    );
+    expect(report.costing.restatedRowCount).toBe(0);
+  });
+
+  it("a restatement that costs MORE lowers profit by exactly the variance", async () => {
+    const f = seedDb();
+    for (const row of f.tables.inventory_usage) {
+      if (row.id !== "u1") continue;
+      row.original_cogs_fils = 4000;
+      row.restated_cogs_fils = 16000; // the Fairy Dish Soap shape, 4x
+      row.restatement_id = "rst-2";
+    }
+    const original = await getProfitReport(asClient(seedDb()), PERIOD);
+    const report = await getProfitReport(asClient(f), PERIOD);
+
+    expect(report.summary.costingVarianceFils).toBe(-12000);
+    expect(
+      report.summary.netProfitFils - original.summary.netProfitFils,
+    ).toBe(-12000);
+  });
+});

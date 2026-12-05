@@ -82,9 +82,30 @@ export async function reclassifyUsage(
   const movedCogsFils = Math.round((row.cogsFils * movedQty) / rowQty);
   const sign = row.qtyBase < 0 ? -1 : 1;
 
+  /*
+   * `original_cogs_fils` is apportioned the same way, when the row carries one.
+   *
+   * A restated row's original cost is the figure the Profit page reconciles
+   * back to. If the child arrived without its share, the pair would no longer
+   * sum to what the consumption actually cost, and the costing variance — which
+   * is exactly that difference — would be wrong by the child's portion.
+   *
+   * The RESTATED figures are not apportioned here: a trigger recomputes them
+   * from the restatement in force for each row, so the split halves are
+   * re-costed at the same rate and still sum correctly.
+   */
+  const movedOriginalFils =
+    row.originalCogsFils === null
+      ? null
+      : Math.round((row.originalCogsFils * movedQty) / rowQty);
+
   await updateUsageRow(db, row.id, {
     qtyBase: row.qtyBase - sign * movedQty,
     cogsFils: row.cogsFils - movedCogsFils,
+    originalCogsFils:
+      row.originalCogsFils === null
+        ? undefined
+        : row.originalCogsFils - (movedOriginalFils ?? 0),
   });
 
   await insertUsageRow(db, {
@@ -97,6 +118,7 @@ export async function reclassifyUsage(
     productGroupName: row.productGroupName,
     qtyBase: sign * movedQty,
     cogsFils: movedCogsFils,
+    originalCogsFils: movedOriginalFils,
     usageClass: input.toClass,
     reclassifiedFromId: row.id,
     reclassNote: note,
@@ -130,6 +152,13 @@ export async function revertReclassification(
       await updateUsageRow(db, parent.id, {
         qtyBase: parent.qtyBase + row.qtyBase,
         cogsFils: parent.cogsFils + row.cogsFils,
+        // And the child's share of the original cost, so merging a split back
+        // lands on exactly the figure the split started from.
+        originalCogsFils:
+          parent.originalCogsFils === null && row.originalCogsFils === null
+            ? undefined
+            : (parent.originalCogsFils ?? parent.cogsFils) +
+              (row.originalCogsFils ?? row.cogsFils),
       });
       await deleteUsageRow(db, row.id);
       return;

@@ -21,7 +21,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 4 | Cash counting (B2-6) | **Complete** |
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | **Complete** |
-| 7 | Cost restatement (B3-2) | **Next** |
+| 7 | Cost restatement (B3-2) | **In progress** — engine done, UI next |
 | 8 | Delivery platform accounting (B4) | Not started |
 | 9 | Liabilities & reporting (B5) | Not started |
 | 10 | Remainder (B6) | Not started |
@@ -1315,6 +1315,172 @@ average over a historical period is B3-2 (Phase 7), which is where the
 Both items closed: B3-4 (the three data-corrupting defects, zero-cost receipts,
 field-level validation messages) and B3-3 (cost history, backfill, panel,
 highlighting, and the B0 transaction for `updatePurchase`).
+
+---
+
+## Phase 7 — Cost restatement (B3-2) · IN PROGRESS
+
+### Done: the restatement engine, and the main Profit Report reads it
+
+#### The problem
+
+`effectiveUnitCostFils` is evaluated when stock is consumed and frozen into
+`inventory_usage.cogs_fils`. Changing an item's `costing_method` or
+`default_cost_fils` therefore fixes only the FUTURE, so a wrong average
+permanently mis-costs every past sale — and B3-1 confirmed seven items with
+wrong averages, three of them above their own highest-ever purchase price.
+
+#### Three additive columns, not a rewrite of `cogs_fils`
+
+`20260806_cost_restatement.sql`:
+
+| Column on `inventory_usage` | Meaning |
+|---|---|
+| `original_cogs_fils` | what it cost at the time. Written **once**, by the first restatement to touch the row, never overwritten |
+| `restated_cogs_fils` | what it costs now, or NULL when nothing restates it |
+| `restatement_id` | which restatement currently owns it |
+
+Plus `cost_restatements` (item, from/to method, old/new rate, period, status,
+forward-costing flag and the item's previous method, note, actor, timestamps)
+and `restatement_rows` (the audit trail of what each pass changed, from what to
+what). Two CHECK constraints keep the columns honest: the restated figure and
+its owner must both be set or both be null, and a restated row must know what it
+originally cost or a reversal would have nothing to return to.
+
+Inventory valuation is untouched — `stock_value_fils` keeps the actual cost. A
+restatement moves the P&L, never the balance sheet. Asserted.
+
+#### One rule, three callers
+
+`covering_restatement(item, date)` returns the applied restatement in force: the
+**highest-`seq`** one whose period covers the date, or nothing. That single rule
+is what makes requirement 3 work.
+
+- **Overlap composes by priority.** The later restatement wins over shared days
+  by virtue of being later, so "supersede the earlier one for the overlap" needs
+  no mutation of the earlier record.
+- **Out-of-order reversal needs no stale snapshot.** Reverse the middle of three
+  and the rows it owned fall back to the next-highest one that still covers
+  them, re-derived from the rule. Reverse all of them and they land on
+  `original_cogs_fils` to the fil.
+- `recompute_usage_restatement` and the trigger below both call it, so apply and
+  reverse cannot drift into disagreeing about what a row costs.
+
+#### The trigger, which three ordinary things needed
+
+A **BEFORE** trigger on `inventory_usage` (not AFTER — it sets the columns on
+`NEW` instead of issuing an UPDATE, so there is no recursion). Without it these
+would all silently escape an applied restatement:
+
+1. **A POS import whose report date falls inside a restated period, uploaded
+   later.** Imports are routinely days behind. Proved: removing the trigger
+   fails with "a late import restated to NULL".
+2. **A count or waste EDIT**, which deletes its ledger rows and re-inserts
+   them — the replacements would arrive un-restated.
+3. **A partial loss reclassification**, which SPLITS a row in two. The new half
+   would have no restatement at all while the parent's restated figure still
+   covered the whole original quantity, so the period would be over-costed.
+
+`loss-adjustments.ts` was also changed to apportion `original_cogs_fils` by
+quantity on a split, and to sum it back on a merge — otherwise the pair would
+stop summing to what the consumption actually cost, and the variance (which is
+exactly that difference) would be wrong by the child's share.
+
+`covering_restatement` is `SECURITY DEFINER` because the trigger fires for
+whoever writes the row, and `cost_restatements` is owner-only: the POS manager
+processes POS imports, and without it their imports would land un-restated. It
+exposes nothing new — a unit cost for an item, which they may already see.
+
+#### Requirement 2: the MAIN Profit Report, not a side report
+
+Every read path now goes through `effectiveCogsFils(row)` =
+`restated_cogs_fils ?? cogs_fils`:
+
+| File | What reads it |
+|---|---|
+| `src/services/profit.ts` | COGS total, per product, per group, per item, unattributed, waste, count shrinkage |
+| `src/services/losses.ts` | the Losses report and its per-item drill-down |
+| `src/services/usage-report.ts` | Used vs Wasted — percentages **of value** |
+| `src/services/inventory-insights.ts` | the fast-mover ranking by value consumed |
+
+A `??`, deliberately, not a `||`: an item restated to free must report zero, not
+fall back to its old cost. Unit-tested.
+
+#### Requirement 7: the variance is a reconciliation line
+
+```
+effectiveCogs   = COALESCE(restated_cogs_fils, cogs_fils)   -- one source of truth
+costingVariance = Σ(original_cogs_fils − effectiveCogs)     -- DISPLAY ONLY
+```
+
+`summary.costingVarianceFils` and `summary.netProfitOnOriginalBasisFils` are
+reported so the owner can read both bases; neither enters the arithmetic. The
+test is the identity:
+
+```
+netProfit(restated) − netProfit(original) === costingVariance
+```
+
+**Proved load-bearing:** reverting one single read path —
+`sum(posUsage.map(effectiveCogsFils))` back to `sum(posUsage.map((u) => u.cogsFils))` —
+fails three tests including that identity.
+
+#### A vacuous-test bug found and fixed across every SQL file
+
+While proving the trigger load-bearing, the test **passed with the trigger
+removed**. The reason: in plpgsql `NULL <> 120` evaluates to NULL, and `IF NULL
+THEN` is treated as FALSE — so every assertion of the form
+`IF v_x <> expected THEN RAISE` silently passed whenever the value read was
+NULL, which is exactly the failure those assertions exist to catch.
+
+**106 comparisons across all 12 SQL test files** were changed to `IS DISTINCT
+FROM`, including record fields, jsonb paths, scalar subqueries and array
+elements. All files still pass with genuine assertions, and the trigger removal
+now fails as it should.
+
+#### Changes
+
+| Path | What |
+|---|---|
+| `supabase/migrations/20260806_cost_restatement.sql` | new — tables, columns, constraints, RLS, `covering_restatement`, the trigger, `recompute_usage_restatement`, `apply_cost_restatement`, `reverse_cost_restatement` |
+| `src/lib/calculations/cost-restatement.ts` | new — `restatedCogsFils`, `effectiveCogsFils`, `costingVarianceFils`, overlap and narrowing |
+| `src/repositories/cost-restatements.ts` | new — lists, reads, the two RPC wrappers |
+| `src/services/cost-restatement.ts` | new — `previewRestatement`, `applyRestatement`, `reverseRestatement` |
+| `src/services/profit.ts` | the effective cost, plus the `costing` reconciliation block |
+| `src/services/{losses,usage-report,inventory-insights}.ts` | the same effective cost |
+| `src/services/loss-adjustments.ts` | apportions `original_cogs_fils` on a split, sums it on a merge |
+| `src/repositories/inventory-usage.ts` | maps the three columns; `getEarliestUsageDate` |
+| `src/types/{inventory,reports}.ts` | `CostRestatement`, `RestatementStatus`, `CostingBasisReport`, three fields on `InventoryUsage`, two on `ProfitSummary` |
+
+#### Verification
+
+- **`supabase/tests/cost_restatement.sql`** — 14 cases: a restatement re-costs
+  its own period and nothing else; a count overage stays a credit and waste is
+  restated with the rest; a late import is restated by the trigger; **three
+  overlapping restatements with the middle one reversed changes nothing**; a
+  full reversal lands on the original cost to the fil; the original survives any
+  number of corrections; forward costing follows the restatement and its
+  reversal; a sub-fil rate is not rounded away; an empty period and a second
+  reversal are refused; **reversing releases every row in its period, not only
+  the ones it looped over**; a failed restatement leaves nothing behind; stock
+  quantity and value are exactly as they were; a worker can neither read nor
+  apply one.
+- **Both DB guards proved load-bearing**: removing the trigger fails case 3;
+  scoping the reversal by `restatement_rows` instead of by period fails case 9b.
+- `src/lib/calculations/cost-restatement.test.ts` (20),
+  `src/services/cost-restatement.test.ts` (20), 6 new cases in `profit.test.ts`.
+- Typecheck clean, lint 0 errors (3 pre-existing warnings), **397 tests in 44
+  files**, SQL 10 files, backfill 2 files / 15 cases.
+- Types regenerated from the isolated cluster: 32 tables, 4 views, 3 enums, 13
+  functions.
+
+### Remaining in Phase 7
+
+The owner-facing UI: a restatement page reading `previewRestatement` (per-month
+ΔCOGS / ΔNet profit, per-product recipe-cost impact, the overlap decision), the
+apply and reverse actions, the restatement history on the item page, and the
+**Actual / Fixed / Variance toggle** on the Profit page reading the two stored
+bases.
 
 ---
 

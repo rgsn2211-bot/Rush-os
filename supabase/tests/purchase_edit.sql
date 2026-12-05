@@ -87,24 +87,24 @@ BEGIN
 
   SELECT stock_base_qty, stock_value_fils, last_unit_cost_fils
     INTO v_qty, v_value, v_last FROM inventory_items WHERE id = v_item;
-  IF v_qty <> 36000 OR v_value <> 1800 THEN
+  IF v_qty IS DISTINCT FROM 36000 OR v_value IS DISTINCT FROM 1800 THEN
     RAISE EXCEPTION 'after the edit stock is % / % (expected 36000 / 1800)',
       v_qty, v_value;
   END IF;
   -- Refreshed from the clean position the replacement left, per landStock.
-  IF round(v_last, 6) <> round(1800::numeric / 36000, 6) THEN
+  IF round(v_last, 6) IS DISTINCT FROM round(1800::numeric / 36000, 6) THEN
     RAISE EXCEPTION 'last_unit_cost_fils is % (expected 0.05)', v_last;
   END IF;
 
   SELECT count(*) INTO v_n FROM purchase_items WHERE purchase_id = v_pur;
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'the edit left % line(s), not 1', v_n;
   END IF;
   SELECT total_fils INTO v_total FROM purchases WHERE id = v_pur;
   SELECT count(*), coalesce(sum(amount_fils), 0) INTO v_n, v_value
     FROM cash_movements
    WHERE source_type = 'purchase_payment' AND source_id = v_pur;
-  IF v_total <> 1800 OR v_n <> 1 OR v_value <> 1800 THEN
+  IF v_total IS DISTINCT FROM 1800 OR v_n IS DISTINCT FROM 1 OR v_value IS DISTINCT FROM 1800 THEN
     RAISE EXCEPTION
       'header % with % payment(s) totalling % (expected 1800 / 1 / 1800)',
       v_total, v_n, v_value;
@@ -116,7 +116,7 @@ BEGIN
   SELECT array_agg(source_type ORDER BY seq), array_agg(occurred_on ORDER BY seq)
     INTO v_kinds, v_dates
     FROM inventory_cost_history WHERE inventory_item_id = v_item;
-  IF v_kinds <> ARRAY['purchase', 'purchase_reverse', 'purchase'] THEN
+  IF v_kinds IS DISTINCT FROM ARRAY['purchase', 'purchase_reverse', 'purchase'] THEN
     RAISE EXCEPTION 'cost history reads % (expected purchase / reverse / purchase)',
       v_kinds::text;
   END IF;
@@ -124,7 +124,7 @@ BEGIN
   -- somewhere the item actually sat for a day. Real Postgres is what makes this
   -- meaningful: both rows are written in ONE transaction, so `now()` is
   -- identical for them and only `seq` can order them.
-  IF v_dates[2] <> v_dates[3] OR v_dates[2] <> DATE '2026-07-20' THEN
+  IF v_dates[2] IS DISTINCT FROM v_dates[3] OR v_dates[2] IS DISTINCT FROM DATE '2026-07-20' THEN
     RAISE EXCEPTION 'the reversal/replacement pair is dated % and %',
       v_dates[2], v_dates[3];
   END IF;
@@ -134,7 +134,7 @@ BEGIN
     SELECT qty_after,
            sum(qty_delta) OVER (ORDER BY seq) AS running
       FROM inventory_cost_history WHERE inventory_item_id = v_item
-  ) t WHERE qty_after <> running;
+  ) t WHERE qty_after IS DISTINCT FROM running;
   IF FOUND THEN
     RAISE EXCEPTION 'the cost-history chain does not reconcile';
   END IF;
@@ -157,7 +157,7 @@ BEGIN
 
   SELECT stock_base_qty, stock_value_fils INTO v_qty, v_value
     FROM inventory_items WHERE id = v_item;
-  IF v_qty <> 0 OR v_value <> 360 THEN
+  IF v_qty IS DISTINCT FROM 0 OR v_value IS DISTINCT FROM 360 THEN
     RAISE EXCEPTION
       're-landing from zero left % / % (expected 0 / 360)', v_qty, v_value;
   END IF;
@@ -176,12 +176,12 @@ BEGIN
   SELECT is_paid, paid_method, paid_on, due_date
     INTO v_paid, v_method, v_paidon, v_bought
     FROM purchases WHERE id = v_pur;
-  IF v_n <> 0 OR v_paid OR v_method IS NOT NULL OR v_paidon IS NOT NULL THEN
+  IF v_n IS DISTINCT FROM 0 OR v_paid OR v_method IS NOT NULL OR v_paidon IS NOT NULL THEN
     RAISE EXCEPTION
       'unpaid edit left % payment(s), is_paid %, method %, paid_on %',
       v_n, v_paid, v_method, v_paidon;
   END IF;
-  IF v_bought <> DATE '2026-08-01' THEN
+  IF v_bought IS DISTINCT FROM DATE '2026-08-01' THEN
     RAISE EXCEPTION 'due date is % (expected 2026-08-01)', v_bought;
   END IF;
   RAISE NOTICE 'ok  switching to unpaid removes the payment and keeps the due date';
@@ -207,19 +207,19 @@ BEGIN
      -- Dated when the money moved, not when the goods arrived. Backdating this
      -- is what put 865.000 BHD of November payments into August periods.
      AND occurred_on = DATE '2026-11-09';
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'the unreviewed paid purchase posted % bank debit(s)', v_n;
   END IF;
   SELECT purchased_on, paid_on INTO v_bought, v_paidon
     FROM purchases WHERE id = v_item2;
-  IF v_bought <> DATE '2026-08-16' OR v_paidon <> DATE '2026-11-09' THEN
+  IF v_bought IS DISTINCT FROM DATE '2026-08-16' OR v_paidon IS DISTINCT FROM DATE '2026-11-09' THEN
     RAISE EXCEPTION 'purchased_on % / paid_on % (expected 08-16 / 11-09)',
       v_bought, v_paidon;
   END IF;
   -- A purchase awaiting review has not landed, so the edit must not move stock.
   SELECT count(*) INTO v_n FROM inventory_cost_history
    WHERE source_id = v_item2;
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'an unreviewed purchase moved stock (% history row(s))', v_n;
   END IF;
   RAISE NOTICE
@@ -254,22 +254,22 @@ BEGIN
 
   SELECT stock_base_qty, stock_value_fils INTO v_total, v_n
     FROM inventory_items WHERE id = v_item;
-  IF v_total <> v_qty OR v_n <> v_value THEN
+  IF v_total IS DISTINCT FROM v_qty OR v_n IS DISTINCT FROM v_value THEN
     RAISE EXCEPTION
       'a failed edit changed stock: % / % became % / %', v_qty, v_value,
       v_total, v_n;
   END IF;
   SELECT count(*) INTO v_n FROM purchase_items WHERE purchase_id = v_pur;
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'a failed edit left % line(s), not the original 1', v_n;
   END IF;
   SELECT total_fils INTO v_total FROM purchases WHERE id = v_pur;
-  IF v_total <> 2160 THEN
+  IF v_total IS DISTINCT FROM 2160 THEN
     RAISE EXCEPTION 'a failed edit changed the header total to %', v_total;
   END IF;
   SELECT count(*) INTO v_n FROM inventory_cost_history
    WHERE inventory_item_id = v_item AND occurred_on = DATE '2026-07-23';
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'a failed edit left % cost-history row(s) behind', v_n;
   END IF;
   RAISE NOTICE 'ok  a failure part-way through an edit leaves nothing changed';

@@ -54,7 +54,7 @@ BEGIN
   SELECT count(DISTINCT created_at) INTO v_times
     FROM inventory_cost_history
    WHERE inventory_item_id = v_item AND occurred_on = DATE '2026-12-05';
-  IF v_times <> 1 THEN
+  IF v_times IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION
       'expected one shared created_at inside the transaction, found %', v_times;
   END IF;
@@ -64,7 +64,7 @@ BEGIN
   -- Ordered by seq, the chain is in the order it was applied.
   SELECT array_agg(source_type ORDER BY seq) INTO v_kinds
     FROM inventory_cost_history WHERE inventory_item_id = v_item;
-  IF v_kinds <> ARRAY['purchase', 'purchase_reverse', 'purchase'] THEN
+  IF v_kinds IS DISTINCT FROM ARRAY['purchase', 'purchase_reverse', 'purchase'] THEN
     RAISE EXCEPTION 'seq order is %, not applied order', v_kinds;
   END IF;
   RAISE NOTICE 'ok  seq orders the chain even when created_at cannot';
@@ -78,7 +78,7 @@ BEGIN
       FROM inventory_cost_history
      WHERE inventory_item_id = v_item
   ) t WHERE qty_after IS DISTINCT FROM running;
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION '% row(s) have a position that does not follow', v_n;
   END IF;
   RAISE NOTICE 'ok  every row''s position follows from the one before it';
@@ -93,7 +93,7 @@ BEGIN
   SELECT qty_after, value_after INTO v_qty, v_val
     FROM inventory_cost_history
    WHERE inventory_item_id = v_item ORDER BY seq DESC LIMIT 1;
-  IF round((v_val::numeric / v_qty), 9) <> round(
+  IF round((v_val::numeric / v_qty), 9) IS DISTINCT FROM round(
        (SELECT avg_after FROM inventory_cost_history
          WHERE inventory_item_id = v_item ORDER BY seq DESC LIMIT 1), 9) THEN
     RAISE EXCEPTION 'the stored average does not match its own position';
@@ -134,7 +134,7 @@ BEGIN
         WHERE h.inventory_item_id = o.inventory_item_id
           AND h.seq < o.seq
      );
-  IF v_bad <> 0 THEN
+  IF v_bad IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION '% opening row(s) sort after a movement', v_bad;
   END IF;
   RAISE NOTICE 'ok  an opening position sorts before the item''s movements';
@@ -191,7 +191,7 @@ BEGIN
 
   EXECUTE 'set local role none';
 
-  IF v_seen <> 0 THEN
+  IF v_seen IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'a worker could read % cost-history row(s)', v_seen;
   END IF;
   IF NOT v_ok THEN

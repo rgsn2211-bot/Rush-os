@@ -33,7 +33,7 @@ BEGIN
 
   SELECT count(*) INTO v_n FROM settlement_payments
    WHERE amount_fils = 24565 AND received_on = DATE '2026-11-24';
-  IF v_n <> 2 THEN
+  IF v_n IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'two genuine payouts of equal value did not both record (%)', v_n;
   END IF;
   RAISE NOTICE 'ok  two 24.565 payouts on the same day both recorded';
@@ -46,7 +46,7 @@ BEGIN
 
   SELECT count(*) INTO v_n FROM settlement_payments
    WHERE amount_fils = 24565 AND idempotency_key IS NULL;
-  IF v_n <> 2 THEN
+  IF v_n IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'the index is not partial: nulls collided (%)', v_n;
   END IF;
   RAISE NOTICE 'ok  the index is partial, so unkeyed payments never collide';
@@ -75,7 +75,7 @@ BEGIN
   VALUES ('card', 'payout', 5000, '2026-11-26', 'BNK-0001', v_owner),
          ('card', 'commission', 400, '2026-11-26', 'BNK-0001', v_owner);
   SELECT count(*) INTO v_n FROM settlement_payments WHERE reference = 'BNK-0001';
-  IF v_n <> 2 THEN
+  IF v_n IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'reference is being enforced as unique; it must only advise';
   END IF;
   RAISE NOTICE 'ok  a reference advises and does not block';
@@ -99,7 +99,7 @@ BEGIN
   VALUES ('2026-09-26', 'Cash', 'register', 5000, v_owner),
          ('2026-09-26', 'Cash', 'register', 5000, v_owner);
   SELECT count(*) INTO v_n FROM expenses WHERE total_fils = 5000;
-  IF v_n <> 2 THEN
+  IF v_n IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'two separate expenses of equal value did not both record';
   END IF;
 

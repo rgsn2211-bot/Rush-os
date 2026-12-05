@@ -45,21 +45,21 @@ BEGIN
   -- ---- 1. everything lands together ---------------------------------------
   PERFORM public.approve_daily_closing(v_id, 20000, 0, 20000, v_setts, v_owner);
 
-  IF (SELECT status FROM daily_closings WHERE id = v_id) <> 'approved' THEN
+  IF (SELECT status FROM daily_closings WHERE id = v_id) IS DISTINCT FROM 'approved' THEN
     RAISE EXCEPTION 'the closing was not approved';
   END IF;
-  IF (SELECT reviewed_by FROM daily_closings WHERE id = v_id) <> v_owner THEN
+  IF (SELECT reviewed_by FROM daily_closings WHERE id = v_id) IS DISTINCT FROM v_owner THEN
     RAISE EXCEPTION 'the reviewer was not recorded';
   END IF;
 
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'daily_closing' AND source_id = v_id;
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'expected one register cash-in, found %', v_n;
   END IF;
 
   SELECT count(*) INTO v_n FROM settlements WHERE source_closing_id = v_id;
-  IF v_n <> 3 THEN
+  IF v_n IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'expected three settlements, found %', v_n;
   END IF;
   RAISE NOTICE 'ok  one call approved the day, posted the cash and all 3 owings';
@@ -69,12 +69,12 @@ BEGIN
   -- assertion on the account's whole balance would depend on which other file
   -- ran first.
   SELECT amount_fils INTO v_reg FROM cash_movements WHERE source_id = v_id;
-  IF v_reg <> 20000 THEN
+  IF v_reg IS DISTINCT FROM 20000 THEN
     RAISE EXCEPTION 'the cash-in is %, expected 20000', v_reg;
   END IF;
-  IF (SELECT direction FROM cash_movements WHERE source_id = v_id) <> 'in'
+  IF (SELECT direction FROM cash_movements WHERE source_id = v_id) IS DISTINCT FROM 'in'
      OR (SELECT account FROM cash_movements WHERE source_id = v_id)
-        <> 'register' THEN
+        IS DISTINCT FROM 'register' THEN
     RAISE EXCEPTION 'cash sales did not go IN to the register';
   END IF;
   IF (SELECT affects_pl FROM cash_movements WHERE source_id = v_id) THEN
@@ -83,7 +83,7 @@ BEGIN
     RAISE EXCEPTION 'the cash-in was flagged as a P&L event';
   END IF;
   IF (SELECT occurred_on FROM cash_movements
-       WHERE source_id = v_id) <> DATE '2026-10-01' THEN
+       WHERE source_id = v_id) IS DISTINCT FROM DATE '2026-10-01' THEN
     RAISE EXCEPTION 'the cash-in was not dated the day it belongs to';
   END IF;
   RAISE NOTICE 'ok  cash sales land in the register on the business date';
@@ -100,7 +100,7 @@ BEGIN
   END;
 
   SELECT count(*) INTO v_n FROM settlements WHERE source_closing_id = v_id;
-  IF v_n <> 3 THEN
+  IF v_n IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'the second approval duplicated settlements (% rows)', v_n;
   END IF;
   RAISE NOTICE 'ok  a second approval is refused and duplicates nothing';
@@ -119,7 +119,7 @@ BEGIN
 
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'daily_closing' AND source_id = v_id;
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'a zero cash-sales day posted a movement';
   END IF;
   -- And an uncounted drawer keeps its null variance through approval.
@@ -200,7 +200,7 @@ BEGIN
   END IF;
 
   -- The day is still pending, no cash moved, and not one settlement was left.
-  IF (SELECT status FROM daily_closings WHERE id = v_id) <> 'needs_review' THEN
+  IF (SELECT status FROM daily_closings WHERE id = v_id) IS DISTINCT FROM 'needs_review' THEN
     RAISE EXCEPTION 'the day was left approved after a failed approval';
   END IF;
   IF EXISTS (SELECT 1 FROM settlements WHERE source_closing_id = v_id) THEN
@@ -214,7 +214,7 @@ BEGIN
   SELECT coalesce(sum(CASE WHEN direction = 'in' THEN amount_fils
                            ELSE -amount_fils END), 0)
     INTO v_reg_after FROM cash_movements WHERE account = 'register';
-  IF v_reg_after <> v_reg_before THEN
+  IF v_reg_after IS DISTINCT FROM v_reg_before THEN
     RAISE EXCEPTION 'the register moved: % then %', v_reg_before, v_reg_after;
   END IF;
   RAISE NOTICE 'ok  a failure at the third settlement left zero partial state';
@@ -251,11 +251,12 @@ BEGIN
 
   -- The old three settlements are gone, replaced by one.
   SELECT count(*) INTO v_n FROM settlements WHERE source_closing_id = v_id;
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'the edit left % settlements, expected 1', v_n;
   END IF;
   IF (SELECT amount_fils FROM cash_movements
-       WHERE source_type = 'daily_closing' AND source_id = v_id) <> 25000 THEN
+       WHERE source_type = 'daily_closing' AND source_id = v_id)
+       IS DISTINCT FROM 25000 THEN
     RAISE EXCEPTION 'the register cash-in did not follow the edited figure';
   END IF;
   RAISE NOTICE 'ok  an edit replaces the day''s money effects in one step';
@@ -281,11 +282,11 @@ BEGIN
     IF sqlerrm NOT LIKE '%already been reconciled%' THEN RAISE; END IF;
   END;
 
-  IF (SELECT card_sales_fils FROM daily_closings WHERE id = v_id) <> 20000 THEN
+  IF (SELECT card_sales_fils FROM daily_closings WHERE id = v_id) IS DISTINCT FROM 20000 THEN
     RAISE EXCEPTION 'the refused edit changed the figures anyway';
   END IF;
   SELECT count(*) INTO v_n FROM settlements WHERE source_closing_id = v_id;
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'the refused edit touched the settlements';
   END IF;
   RAISE NOTICE 'ok  a day whose money is reconciled cannot be rewritten';

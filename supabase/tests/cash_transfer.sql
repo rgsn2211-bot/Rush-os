@@ -40,7 +40,7 @@ BEGIN
 
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'cash_transfer' AND source_id = v_id;
-  IF v_n <> 2 THEN
+  IF v_n IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'a transfer posted % legs, not 2', v_n;
   END IF;
 
@@ -68,7 +68,7 @@ BEGIN
                       ELSE -amount_fils END), 0)
     INTO v_bank FROM cash_movements WHERE account = 'bank';
 
-  IF v_reg <> 30000 OR v_bank <> 20000 OR v_reg + v_bank <> 50000 THEN
+  IF v_reg IS DISTINCT FROM 30000 OR v_bank IS DISTINCT FROM 20000 OR v_reg + v_bank IS DISTINCT FROM 50000 THEN
     RAISE EXCEPTION 'register % bank % (expected 30000 / 20000)', v_reg, v_bank;
   END IF;
   RAISE NOTICE 'ok  30.000 in the till, 20.000 in the bank, 50.000 in total';
@@ -132,7 +132,7 @@ BEGIN
   END IF;
 
   SELECT count(*) INTO v_after FROM cash_movements;
-  IF v_after <> v_before THEN
+  IF v_after IS DISTINCT FROM v_before THEN
     RAISE EXCEPTION
       'a half transfer survived: % rows before, % after', v_before, v_after;
   END IF;
@@ -183,7 +183,7 @@ DECLARE
 BEGIN
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_id = '33333333-3333-4333-8333-333333333333';
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION
       'expected the old path to leave exactly 1 orphan leg, found %', v_n;
   END IF;
@@ -210,7 +210,7 @@ BEGIN
   DELETE FROM cash_movements
    WHERE source_type = 'cash_transfer' AND source_id = v_id;
   SELECT count(*) INTO v_n FROM cash_movements WHERE source_id = v_id;
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'reversing a transfer left % leg(s)', v_n;
   END IF;
   RAISE NOTICE 'ok  reversing a transfer removes both legs';

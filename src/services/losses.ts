@@ -12,6 +12,7 @@ import {
 import { defaultUsageClass } from "@/services/loss-adjustments";
 import { listApprovedComplimentaryBetween } from "@/repositories/complimentary";
 import { listBalanceAdjustments } from "@/repositories/balance-adjustments";
+import { effectiveCogsFils } from "@/lib/calculations/cost-restatement";
 
 export interface LossItemLine {
   inventoryItemId: string;
@@ -107,7 +108,9 @@ export async function getItemLossDetail(
         sourceType: r.sourceType,
         usageClass: r.usageClass,
         qtyBase: r.qtyBase,
-        valueFils: r.cogsFils,
+        // The restated cost when one applies, so this drill-down and the
+        // Profit page cannot show two different figures for the same movement.
+        valueFils: effectiveCogsFils(r),
         reclassNote: r.reclassNote,
         isAdjusted: r.usageClass !== defaultUsageClass(r),
       }))
@@ -135,7 +138,7 @@ export async function getLossesReport(
     let totalFils = 0;
     for (const u of usage) {
       if (!predicate(u)) continue;
-      totalFils += u.cogsFils;
+      totalFils += effectiveCogsFils(u);
       const item = itemById.get(u.inventoryItemId);
       const line = byItem.get(u.inventoryItemId) ?? {
         inventoryItemId: u.inventoryItemId,
@@ -145,7 +148,7 @@ export async function getLossesReport(
         valueFils: 0,
       };
       line.qtyBase += u.qtyBase;
-      line.valueFils += u.cogsFils;
+      line.valueFils += effectiveCogsFils(u);
       byItem.set(u.inventoryItemId, line);
     }
     return {

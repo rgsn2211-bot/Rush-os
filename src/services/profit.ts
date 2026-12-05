@@ -19,6 +19,10 @@ import { listExpensesBetween } from "@/repositories/expenses";
 import { listAutoSettlementsBetween } from "@/repositories/settlements";
 import { listCommissionEntriesBetween } from "@/repositories/settlement-payments";
 import { listPlMovementsBetween } from "@/repositories/cash-movements";
+import {
+  costingVarianceFils,
+  effectiveCogsFils,
+} from "@/lib/calculations/cost-restatement";
 
 function daysBetween(fromInclusive: string, toExclusive: string): number {
   const from = new Date(`${fromInclusive}T00:00:00Z`).getTime();
@@ -144,9 +148,23 @@ export async function getProfitReport(
     daysInPeriod: daysBetween(fromInclusive, toExclusive),
   };
 
-  // ---- COGS (usage ledger, POS deductions only) ---------------------------
+  /*
+   * ---- COGS (usage ledger, POS deductions only) --------------------------
+   *
+   * `effectiveCogsFils` everywhere, never `u.cogsFils` directly — requirement 2.
+   * A restatement that is applied IS the cost from then on, on this page, not
+   * in a side report: COALESCE(restated_cogs_fils, cogs_fils) is the one source
+   * of truth.
+   *
+   * The difference from the original basis is reported as `costingVarianceFils`
+   * below and is NEVER subtracted again (requirement 7). The restated cost
+   * already carries the whole effect, so deducting the variance too would
+   * double-count the correction — `profit.test.ts` asserts
+   * netProfit(restated) − netProfit(original) === costingVariance, which fails
+   * the moment anything here reaches past `effectiveCogsFils`.
+   */
   const posUsage = usage.filter((u) => u.sourceType === "pos_import");
-  const cogsTotalFils = sum(posUsage.map((u) => u.cogsFils));
+  const cogsTotalFils = sum(posUsage.map(effectiveCogsFils));
 
   const productNames = new Map(products.map((p) => [p.id, p.name]));
   const itemById = new Map(items.map((i) => [i.id, i]));
@@ -180,17 +198,17 @@ export async function getProfitReport(
         salesFils: soldByProduct.get(u.productId)?.salesFils ?? 0,
         cogsFils: 0,
       };
-      line.cogsFils += u.cogsFils;
+      line.cogsFils += effectiveCogsFils(u);
       byProductMap.set(u.productId, line);
     } else {
-      unattributedFils += u.cogsFils;
+      unattributedFils += effectiveCogsFils(u);
     }
 
     const groupName = u.productId
       ? (u.productGroupName ?? "Ungrouped")
       : "Unattributed (before per-product tracking)";
     const group = byGroupMap.get(groupName) ?? { name: groupName, cogsFils: 0 };
-    group.cogsFils += u.cogsFils;
+    group.cogsFils += effectiveCogsFils(u);
     byGroupMap.set(groupName, group);
 
     const item = itemById.get(u.inventoryItemId);
@@ -202,7 +220,7 @@ export async function getProfitReport(
       cogsFils: 0,
     };
     itemLine.qtyBase += u.qtyBase;
-    itemLine.cogsFils += u.cogsFils;
+    itemLine.cogsFils += effectiveCogsFils(u);
     byItemMap.set(u.inventoryItemId, itemLine);
   }
 
@@ -224,10 +242,10 @@ export async function getProfitReport(
   // subtracted from profit — reclassification only moves value between the
   // Losses report's buckets, so net profit is unchanged by it.
   const wasteFils = sum(
-    usage.filter((u) => u.sourceType === "waste").map((u) => u.cogsFils),
+    usage.filter((u) => u.sourceType === "waste").map(effectiveCogsFils),
   );
   const countShrinkFils = sum(
-    usage.filter((u) => u.sourceType === "count").map((u) => u.cogsFils),
+    usage.filter((u) => u.sourceType === "count").map(effectiveCogsFils),
   );
   const losses = {
     wasteFils,
@@ -281,6 +299,35 @@ export async function getProfitReport(
   );
   const otherPl = { inFils, outFils, netFils: inFils - outFils };
 
+  /*
+   * ---- Costing variance — a reconciliation line, never a deduction ---------
+   *
+   * What the applied restatements changed, so the owner can see the effect and
+   * tie this page back to the basis the consumption was originally recorded on.
+   * Positive = the corrected basis costs less, so profit is that much better.
+   *
+   * It is reported and NOT used in any arithmetic below. The restated cost in
+   * `effectiveCogsFils` is already the whole correction; subtracting the
+   * variance as well would apply it twice (requirement 7).
+   */
+  const restatedRows = usage.filter((u) => u.restatementId !== null);
+  const costing = {
+    varianceFils: costingVarianceFils(usage),
+    restatedRowCount: restatedRows.length,
+    restatedItemCount: new Set(restatedRows.map((u) => u.inventoryItemId)).size,
+    /** What the same period cost on the basis it was originally recorded on. */
+    originalCogsFils: sum(
+      usage
+        .filter((u) => u.sourceType === "pos_import")
+        .map((u) => u.originalCogsFils ?? u.cogsFils),
+    ),
+    originalLossesFils: sum(
+      usage
+        .filter((u) => u.sourceType !== "pos_import")
+        .map((u) => u.originalCogsFils ?? u.cogsFils),
+    ),
+  };
+
   // ---- Rollup ---------------------------------------------------------------
   const grossProfitFils = revenue.grossSalesFils - cogs.totalFils;
   const netProfitFils =
@@ -296,6 +343,7 @@ export async function getProfitReport(
     revenue,
     cogs,
     losses,
+    costing,
     expensesTotalFils,
     expensesByCategory,
     fees,
@@ -309,6 +357,15 @@ export async function getProfitReport(
       lossesFils: losses.totalFils,
       otherPlNetFils: otherPl.netFils,
       netProfitFils,
+      /*
+       * Display only. The identity that keeps it honest:
+       *   netProfitFils − netProfitOnOriginalBasisFils === costingVarianceFils
+       * Asserted in profit.test.ts. If it ever fails, the variance has been
+       * applied twice somewhere, or a read path has gone past
+       * `effectiveCogsFils` to the raw column.
+       */
+      costingVarianceFils: costing.varianceFils,
+      netProfitOnOriginalBasisFils: netProfitFils - costing.varianceFils,
     },
   };
 }

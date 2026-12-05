@@ -20,17 +20,17 @@ DECLARE
   r record;
 BEGIN
   -- Nothing was lost in the rename.
-  IF (SELECT count(*) FROM expenses) <> 3 THEN
+  IF (SELECT count(*) FROM expenses) IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'expected 3 expenses after the migration, found %',
       (SELECT count(*) FROM expenses);
   END IF;
 
   -- 1. Paid on the spot: recognition and payment are the same day.
   SELECT * INTO r FROM expenses WHERE id = 'aaaaaaaa-0000-0000-0000-000000000001';
-  IF r.recognised_on <> DATE '2026-09-26' THEN
+  IF r.recognised_on IS DISTINCT FROM DATE '2026-09-26' THEN
     RAISE EXCEPTION 'the rename lost the date: %', r.recognised_on;
   END IF;
-  IF r.paid_on <> DATE '2026-09-26' THEN
+  IF r.paid_on IS DISTINCT FROM DATE '2026-09-26' THEN
     RAISE EXCEPTION 'same-day expense backfilled paid_on as %', r.paid_on;
   END IF;
   RAISE NOTICE 'ok  a receipt paid on the spot keeps one date in both roles';
@@ -38,10 +38,10 @@ BEGIN
   -- 2. Arrears: this is the case a naive backfill gets wrong. The cost belongs
   --    to August; the cash left on 2026-11-09, and the movement proves it.
   SELECT * INTO r FROM expenses WHERE id = 'aaaaaaaa-0000-0000-0000-000000000002';
-  IF r.recognised_on <> DATE '2026-08-16' THEN
+  IF r.recognised_on IS DISTINCT FROM DATE '2026-08-16' THEN
     RAISE EXCEPTION 'the arrears expense was re-dated to %', r.recognised_on;
   END IF;
-  IF r.paid_on <> DATE '2026-11-09' THEN
+  IF r.paid_on IS DISTINCT FROM DATE '2026-11-09' THEN
     RAISE EXCEPTION
       'paid_on came from the period (%) instead of the movement (2026-11-09)',
       r.paid_on;
@@ -51,7 +51,7 @@ BEGIN
   -- 3. No movement to read, so the recognition date stands in. Guessing any
   --    other date would invent a payment that never happened.
   SELECT * INTO r FROM expenses WHERE id = 'aaaaaaaa-0000-0000-0000-000000000003';
-  IF r.paid_on <> DATE '2026-10-05' THEN
+  IF r.paid_on IS DISTINCT FROM DATE '2026-10-05' THEN
     RAISE EXCEPTION 'a zero-value expense backfilled paid_on as %', r.paid_on;
   END IF;
   RAISE NOTICE 'ok  with no movement to read, the recognition date stands in';
@@ -65,11 +65,11 @@ BEGIN
 
   -- The movements themselves are untouched. This migration adds columns and
   -- reads the ledger; it must not write to it.
-  IF (SELECT count(*) FROM cash_movements) <> 2 THEN
+  IF (SELECT count(*) FROM cash_movements) IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'the migration changed the cash ledger (% rows)',
       (SELECT count(*) FROM cash_movements);
   END IF;
-  IF (SELECT sum(amount_fils) FROM cash_movements) <> 349500 THEN
+  IF (SELECT sum(amount_fils) FROM cash_movements) IS DISTINCT FROM 349500 THEN
     RAISE EXCEPTION 'the ledger total moved during the migration';
   END IF;
   RAISE NOTICE 'ok  the cash ledger is byte-for-byte unchanged';

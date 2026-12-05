@@ -17,6 +17,12 @@ export interface InsertInventoryUsageInput {
   qtyBase: number;
   cogsFils: number;
   usageClass: UsageClass;
+  /**
+   * Only for a row split off a restated one: its apportioned share of what the
+   * consumption actually cost. Everywhere else the database fills it in — the
+   * trigger sets it from `cogsFils` when the row lands in a restated period.
+   */
+  originalCogsFils?: number | null;
   reclassifiedFromId?: string | null;
   reclassNote?: string | null;
   reclassifiedBy?: string | null;
@@ -121,9 +127,40 @@ export async function listUsageForItemBetween(
   return rows.map(toInventoryUsage);
 }
 
+/**
+ * The first day this item was ever consumed, or null if it never was.
+ *
+ * Used to resolve "all history" into a concrete start date before a
+ * restatement is stored. A stored "null means everything" would quietly widen
+ * the restatement's scope every time a row arrived with an older report date,
+ * and the scope would stop being the one the owner approved.
+ *
+ * One row, so no paging: `limit(1)` IS the bound.
+ */
+export async function getEarliestUsageDate(
+  db: SupabaseClient,
+  inventoryItemId: string,
+): Promise<string | null> {
+  const { data, error } = await db
+    .from("inventory_usage")
+    .select("occurred_on")
+    .eq("inventory_item_id", inventoryItemId)
+    .order("occurred_on", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  return (data?.occurred_on as string | undefined) ?? null;
+}
+
 export interface UpdateUsageRowInput {
   qtyBase?: number;
   cogsFils?: number;
+  /**
+   * The cost at the time, apportioned when a row is split. Only ever set on a
+   * row that already has one — a restatement writes it first, and the database
+   * keeps it write-once otherwise.
+   */
+  originalCogsFils?: number;
   usageClass?: UsageClass;
   reclassNote?: string | null;
   reclassifiedBy?: string | null;
@@ -139,6 +176,9 @@ export async function updateUsageRow(
   const updates: Record<string, unknown> = {};
   if (input.qtyBase !== undefined) updates.qty_base = input.qtyBase;
   if (input.cogsFils !== undefined) updates.cogs_fils = input.cogsFils;
+  if (input.originalCogsFils !== undefined) {
+    updates.original_cogs_fils = input.originalCogsFils;
+  }
   if (input.usageClass !== undefined) updates.usage_class = input.usageClass;
   if (input.reclassNote !== undefined) updates.reclass_note = input.reclassNote;
   if (input.reclassifiedBy !== undefined) {
@@ -177,6 +217,7 @@ export async function insertUsageRow(
       product_group_name: input.productGroupName ?? null,
       qty_base: input.qtyBase,
       cogs_fils: input.cogsFils,
+      original_cogs_fils: input.originalCogsFils ?? null,
       usage_class: input.usageClass,
       reclassified_from_id: input.reclassifiedFromId ?? null,
       reclass_note: input.reclassNote ?? null,
@@ -243,6 +284,18 @@ function toInventoryUsage(row: any): InventoryUsage {
     productGroupName: row.product_group_name ?? null,
     qtyBase: Number(row.qty_base),
     cogsFils: Number(row.cogs_fils),
+    // Null is meaningful on all three: it means "nothing has restated this
+    // row". Number(null) would be 0 and would read as "this consumption was
+    // free", which is exactly the misreading `avgAfterFils` avoids elsewhere.
+    originalCogsFils:
+      row.original_cogs_fils === null || row.original_cogs_fils === undefined
+        ? null
+        : Number(row.original_cogs_fils),
+    restatedCogsFils:
+      row.restated_cogs_fils === null || row.restated_cogs_fils === undefined
+        ? null
+        : Number(row.restated_cogs_fils),
+    restatementId: row.restatement_id ?? null,
     usageClass: (row.usage_class ?? "sold") as UsageClass,
     reclassifiedFromId: row.reclassified_from_id ?? null,
     reclassNote: row.reclass_note ?? null,

@@ -10,6 +10,7 @@ import {
   type UsageBuckets,
   type UsageMix,
 } from "@/lib/calculations/usage-mix";
+import { effectiveCogsFils } from "@/lib/calculations/cost-restatement";
 
 export interface ItemUsageLine {
   inventoryItemId: string;
@@ -64,11 +65,14 @@ export async function getUsageReport(
   for (const row of usage) {
     const bucket = bucketFor(row.usageClass);
 
+    // Percentages OF VALUE, so they have to be the same values the Losses and
+    // Profit pages use — the restated cost where one applies.
+    const value = effectiveCogsFils(row);
     const buckets = bucketsByItem.get(row.inventoryItemId) ?? emptyBuckets();
-    buckets[bucket] += row.cogsFils;
+    buckets[bucket] += value;
     bucketsByItem.set(row.inventoryItemId, buckets);
 
-    shopBuckets[bucket] += row.cogsFils;
+    shopBuckets[bucket] += value;
 
     if (row.usageClass === "wasted" || row.usageClass === "shrinkage") {
       lostQtyByItem.set(

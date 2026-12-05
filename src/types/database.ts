@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 30 tables, 4 views, 3 enums, 10 functions.
+ * 32 tables, 4 views, 3 enums, 13 functions.
  */
 
 export type Json =
@@ -154,6 +154,68 @@ export interface Database {
           updated_at?: string;
           product_id?: string | null;
           cost_fils?: number;
+        };
+      };
+      cost_restatements: {
+        Row: {
+          id: string;
+          seq: number;
+          inventory_item_id: string;
+          from_method: string;
+          to_method: string;
+          old_rate_fils: number;
+          new_rate_fils: number;
+          period_from: string;
+          period_to: string;
+          status: string;
+          set_item_fixed: boolean;
+          prev_method: string | null;
+          prev_default_cost: number | null;
+          note: string | null;
+          created_by: string | null;
+          created_at: string;
+          applied_at: string | null;
+          reversed_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          seq?: number;
+          inventory_item_id: string;
+          from_method: string;
+          to_method: string;
+          old_rate_fils: number;
+          new_rate_fils: number;
+          period_from: string;
+          period_to: string;
+          status?: string;
+          set_item_fixed?: boolean;
+          prev_method?: string | null;
+          prev_default_cost?: number | null;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          applied_at?: string | null;
+          reversed_at?: string | null;
+        };
+        Update: {
+          id?: string;
+          seq?: number;
+          inventory_item_id?: string;
+          from_method?: string;
+          to_method?: string;
+          old_rate_fils?: number;
+          new_rate_fils?: number;
+          period_from?: string;
+          period_to?: string;
+          status?: string;
+          set_item_fixed?: boolean;
+          prev_method?: string | null;
+          prev_default_cost?: number | null;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          applied_at?: string | null;
+          reversed_at?: string | null;
         };
       };
       daily_closing_delivery_lines: {
@@ -632,6 +694,9 @@ export interface Database {
           reclass_note: string | null;
           reclassified_by: string | null;
           reclassified_at: string | null;
+          original_cogs_fils: number | null;
+          restated_cogs_fils: number | null;
+          restatement_id: string | null;
         };
         Insert: {
           id?: string;
@@ -650,6 +715,9 @@ export interface Database {
           reclass_note?: string | null;
           reclassified_by?: string | null;
           reclassified_at?: string | null;
+          original_cogs_fils?: number | null;
+          restated_cogs_fils?: number | null;
+          restatement_id?: string | null;
         };
         Update: {
           id?: string;
@@ -668,6 +736,9 @@ export interface Database {
           reclass_note?: string | null;
           reclassified_by?: string | null;
           reclassified_at?: string | null;
+          original_cogs_fils?: number | null;
+          restated_cogs_fils?: number | null;
+          restatement_id?: string | null;
         };
       };
       pos_imports: {
@@ -1105,6 +1176,26 @@ export interface Database {
           idempotency_key?: string | null;
         };
       };
+      restatement_rows: {
+        Row: {
+          restatement_id: string;
+          usage_id: string;
+          cogs_before_fils: number;
+          cogs_after_fils: number;
+        };
+        Insert: {
+          restatement_id: string;
+          usage_id: string;
+          cogs_before_fils: number;
+          cogs_after_fils: number;
+        };
+        Update: {
+          restatement_id?: string;
+          usage_id?: string;
+          cogs_before_fils?: number;
+          cogs_after_fils?: number;
+        };
+      };
       settlement_payments: {
         Row: {
           id: string;
@@ -1362,8 +1453,18 @@ export interface Database {
       };
     };
     Functions: {
+      /** (p_item_id uuid, p_from_method text, p_to_method text, p_old_rate_fils numeric, p_new_rate_fils numeric, p_period_from date, p_period_to date, p_note text, p_set_item_fixed boolean, p_actor uuid) returns uuid */
+      apply_cost_restatement: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_closing_id uuid, p_expected_fils bigint, p_variance_fils bigint, p_cash_in_fils bigint, p_settlements jsonb, p_reviewer uuid) returns uuid */
       approve_daily_closing: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_item uuid, p_date date) returns TABLE(restatement_id uuid, rate_fils numeric) */
+      covering_restatement: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
@@ -1389,6 +1490,11 @@ export interface Database {
       };
       /** (p_account text, p_occurred_on date, p_actual_fils bigint, p_affects_pl boolean, p_note text, p_actor uuid) returns uuid */
       record_balance_check: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_id uuid, p_actor uuid) returns uuid */
+      reverse_cost_restatement: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

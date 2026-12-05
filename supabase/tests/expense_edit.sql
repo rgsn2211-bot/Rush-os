@@ -48,22 +48,22 @@ BEGIN
   SELECT * INTO v_mv FROM cash_movements
    WHERE source_type = 'expense' AND source_id = v_exp;
 
-  IF v_mv.account <> 'bank' OR v_mv.method <> 'Bank transfer' THEN
+  IF v_mv.account IS DISTINCT FROM 'bank' OR v_mv.method IS DISTINCT FROM 'Bank transfer' THEN
     RAISE EXCEPTION 'method change did not move the movement: account=% method=%',
       v_mv.account, v_mv.method;
   END IF;
-  IF v_mv.amount_fils <> 99500 OR v_mv.occurred_on <> DATE '2026-09-26' THEN
+  IF v_mv.amount_fils IS DISTINCT FROM 99500 OR v_mv.occurred_on IS DISTINCT FROM DATE '2026-09-26' THEN
     RAISE EXCEPTION 'amount or date drifted during the edit';
   END IF;
 
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'expense' AND source_id = v_exp;
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'expected exactly one movement after the edit, found %', v_n;
   END IF;
 
   SELECT account INTO v_mv FROM expenses WHERE id = v_exp;
-  IF v_mv.account <> 'bank' THEN
+  IF v_mv.account IS DISTINCT FROM 'bank' THEN
     RAISE EXCEPTION 'the expense itself still says %', v_mv.account;
   END IF;
 
@@ -76,7 +76,7 @@ BEGIN
     RAISE EXCEPTION 'the expense id did not survive the edit';
   END IF;
   SELECT count(*) INTO v_n FROM expense_edits WHERE expense_id = v_exp;
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'expected one audit row, found %', v_n;
   END IF;
   -- The before snapshot must still hold the original, wrong state.
@@ -84,7 +84,7 @@ BEGIN
    WHERE expense_id = v_exp
      AND before_json #>> '{expense,account}' = 'register'
      AND after_json  #>> '{expense,account}' = 'bank';
-  IF v_n <> 1 THEN
+  IF v_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'the audit snapshots do not show register -> bank';
   END IF;
   RAISE NOTICE 'ok  the expense kept its id and the edit is on record';
@@ -97,12 +97,12 @@ BEGIN
     'Expense — Bank transfer', v_owner);
 
   SELECT count(*) INTO v_n FROM expense_lines WHERE expense_id = v_exp;
-  IF v_n <> 2 THEN RAISE EXCEPTION 'expected 2 lines, found %', v_n; END IF;
+  IF v_n IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'expected 2 lines, found %', v_n; END IF;
   SELECT sum(amount_fils) INTO v_n FROM expense_lines WHERE expense_id = v_exp;
-  IF v_n <> 100000 THEN RAISE EXCEPTION 'lines sum to %, not 100000', v_n; END IF;
+  IF v_n IS DISTINCT FROM 100000 THEN RAISE EXCEPTION 'lines sum to %, not 100000', v_n; END IF;
   SELECT amount_fils INTO v_n FROM cash_movements
    WHERE source_type = 'expense' AND source_id = v_exp;
-  IF v_n <> 100000 THEN
+  IF v_n IS DISTINCT FROM 100000 THEN
     RAISE EXCEPTION 'the movement did not follow the new total (%)', v_n;
   END IF;
   RAISE NOTICE 'ok  lines replaced and the movement followed the new total';
@@ -114,7 +114,7 @@ BEGIN
     'Expense — Bank transfer', v_owner);
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'expense' AND source_id = v_exp;
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'a zero expense should post no movement, found %', v_n;
   END IF;
   RAISE NOTICE 'ok  a zero total posts no movement';
@@ -130,16 +130,16 @@ BEGIN
     'Expense — Bank transfer', v_owner);
 
   SELECT * INTO v_mv FROM expenses WHERE id = v_exp;
-  IF v_mv.recognised_on <> DATE '2026-08-01'
-     OR v_mv.due_on <> DATE '2026-08-05'
-     OR v_mv.paid_on <> DATE '2026-11-09' THEN
+  IF v_mv.recognised_on IS DISTINCT FROM DATE '2026-08-01'
+     OR v_mv.due_on IS DISTINCT FROM DATE '2026-08-05'
+     OR v_mv.paid_on IS DISTINCT FROM DATE '2026-11-09' THEN
     RAISE EXCEPTION 'the three dates did not store separately: % / % / %',
       v_mv.recognised_on, v_mv.due_on, v_mv.paid_on;
   END IF;
 
   SELECT * INTO v_mv FROM cash_movements
    WHERE source_type = 'expense' AND source_id = v_exp;
-  IF v_mv.occurred_on <> DATE '2026-11-09' THEN
+  IF v_mv.occurred_on IS DISTINCT FROM DATE '2026-11-09' THEN
     RAISE EXCEPTION 'the movement was dated % instead of the payment date',
       v_mv.occurred_on;
   END IF;
@@ -154,7 +154,7 @@ BEGIN
 
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'expense' AND source_id = v_exp;
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'an unpaid expense posted % movements', v_n;
   END IF;
   SELECT paid_on INTO v_mv FROM expenses WHERE id = v_exp;
@@ -171,7 +171,7 @@ BEGIN
     'Expense — Bank transfer', v_owner);
   SELECT * INTO v_mv FROM cash_movements
    WHERE source_type = 'expense' AND source_id = v_exp;
-  IF v_mv.occurred_on <> DATE '2026-12-20' THEN
+  IF v_mv.occurred_on IS DISTINCT FROM DATE '2026-12-20' THEN
     RAISE EXCEPTION 'paying an unpaid expense did not post on the payment date';
   END IF;
   RAISE NOTICE 'ok  recording the payment posts the movement on that date';
@@ -252,12 +252,12 @@ BEGIN
                     WHERE m.source_type='expense' AND m.source_id = e.id))
       INTO v_now FROM expenses e WHERE e.id = v_exp;
 
-    IF v_now - 'e' <> v_snapshot - 'e'
-       OR v_now #>> '{e,spent_on}' <> v_snapshot #>> '{e,spent_on}'
-       OR v_now #>> '{e,method}'   <> v_snapshot #>> '{e,method}'
-       OR v_now #>> '{e,account}'  <> v_snapshot #>> '{e,account}'
-       OR COALESCE(v_now #>> '{e,note}', '') <> COALESCE(v_snapshot #>> '{e,note}', '')
-       OR v_now #>> '{e,total_fils}' <> v_snapshot #>> '{e,total_fils}' THEN
+    IF v_now - 'e' IS DISTINCT FROM v_snapshot - 'e'
+       OR v_now #>> '{e,spent_on}' IS DISTINCT FROM v_snapshot #>> '{e,spent_on}'
+       OR v_now #>> '{e,method}'   IS DISTINCT FROM v_snapshot #>> '{e,method}'
+       OR v_now #>> '{e,account}'  IS DISTINCT FROM v_snapshot #>> '{e,account}'
+       OR COALESCE(v_now #>> '{e,note}', '') IS DISTINCT FROM COALESCE(v_snapshot #>> '{e,note}', '')
+       OR v_now #>> '{e,total_fils}' IS DISTINCT FROM v_snapshot #>> '{e,total_fils}' THEN
       RAISE EXCEPTION 'a failed edit left partial state behind: % vs %',
         v_now, v_snapshot;
     END IF;

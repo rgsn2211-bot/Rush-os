@@ -8,6 +8,7 @@ import { addDays, todayInBahrain } from "@/lib/dates";
 import { listUsageBetween } from "@/repositories/inventory-usage";
 import { listInventoryItems } from "@/repositories/inventory-items";
 import { listSuppliers } from "@/repositories/suppliers";
+import { effectiveCogsFils } from "@/lib/calculations/cost-restatement";
 
 export interface InventoryItemInsight extends ItemInsight {
   item: InventoryItem;
@@ -60,7 +61,9 @@ export async function getInventoryInsights(
       events: (eventsByItem.get(item.id) ?? []).map((u) => ({
         occurredOn: u.occurredOn,
         qtyBase: u.qtyBase,
-        cogsFils: u.cogsFils,
+        // The restated cost where one applies: the fast-mover ranking is "what
+        // this item cost us", and it must be the same figure Profit shows.
+        cogsFils: effectiveCogsFils(u),
       })),
       today,
       stockBaseQty: item.stockBaseQty,

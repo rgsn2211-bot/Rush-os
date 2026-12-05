@@ -28,7 +28,7 @@ BEGIN
   -- ---- 1. purchases and consumption were replayed --------------------------
   SELECT count(*) INTO v_n FROM inventory_cost_history
    WHERE source_type = 'purchase';
-  IF v_n <> 3 THEN
+  IF v_n IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'expected 3 purchase rows (3 approved lines), found %', v_n;
   END IF;
 
@@ -42,7 +42,7 @@ BEGIN
 
   SELECT count(*) INTO v_n FROM inventory_cost_history
    WHERE source_type = 'pos_import';
-  IF v_n <> 2 THEN
+  IF v_n IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'expected 2 consumption rows, found %', v_n;
   END IF;
   RAISE NOTICE 'ok  approved purchases and ledger consumption were replayed';
@@ -71,8 +71,8 @@ BEGIN
       FROM inventory_items i
       LEFT JOIN inventory_cost_history h ON h.inventory_item_id = i.id
      GROUP BY i.id, i.stock_base_qty, i.stock_value_fils
-  ) t WHERE dq <> 0 OR dv <> 0;
-  IF v_n <> 0 THEN
+  ) t WHERE dq IS DISTINCT FROM 0 OR dv IS DISTINCT FROM 0;
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION '% item(s) do not reconcile with their own history', v_n;
   END IF;
   RAISE NOTICE 'ok  every item''s history sums to the stock it actually holds';
@@ -88,7 +88,7 @@ BEGIN
   IF v_open IS NULL THEN
     RAISE EXCEPTION 'the unexplainable value was smoothed into the purchases';
   END IF;
-  IF v_open <> 219 THEN
+  IF v_open IS DISTINCT FROM 219 THEN
     RAISE EXCEPTION 'the opening gap is % fils, expected 219', v_open;
   END IF;
   RAISE NOTICE
@@ -109,7 +109,7 @@ BEGIN
   SELECT qty_delta, value_delta INTO v_qty, v_val
     FROM inventory_cost_history
    WHERE inventory_item_id = 'cccccccc-0000-0000-0000-000000000003';
-  IF v_qty <> 2000 OR v_val <> 8000 THEN
+  IF v_qty IS DISTINCT FROM 2000 OR v_val IS DISTINCT FROM 8000 THEN
     RAISE EXCEPTION 'seeded stock backfilled as % / %, expected 2000 / 8000',
       v_qty, v_val;
   END IF;
@@ -122,7 +122,7 @@ BEGIN
     FROM inventory_cost_history
    WHERE inventory_item_id = 'cccccccc-0000-0000-0000-000000000004'
      AND source_type = 'purchase';
-  IF v_qty <> 1000 OR v_val <> 0 THEN
+  IF v_qty IS DISTINCT FROM 1000 OR v_val IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'the free receipt became % / %', v_qty, v_val;
   END IF;
   RAISE NOTICE 'ok  stock received at no cost stays recorded at no cost';
@@ -145,7 +145,7 @@ BEGIN
        SELECT 1 FROM inventory_cost_history h
         WHERE h.inventory_item_id = o.inventory_item_id AND h.seq < o.seq
      );
-  IF v_n <> 0 THEN
+  IF v_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION '% opening row(s) sort after a movement', v_n;
   END IF;
   -- And there is something to be wrong about.
