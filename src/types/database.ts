@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 36 tables, 4 views, 3 enums, 16 functions.
+ * 37 tables, 4 views, 3 enums, 21 functions.
  */
 
 export type Json =
@@ -1357,6 +1357,32 @@ export interface Database {
           cogs_after_fils?: number;
         };
       };
+      settlement_allocations: {
+        Row: {
+          id: string;
+          settlement_payment_id: string;
+          settlement_id: string;
+          amount_fils: number;
+          created_by: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          settlement_payment_id: string;
+          settlement_id: string;
+          amount_fils: number;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          settlement_payment_id?: string;
+          settlement_id?: string;
+          amount_fils?: number;
+          created_by?: string | null;
+          created_at?: string;
+        };
+      };
       settlement_payments: {
         Row: {
           id: string;
@@ -1424,7 +1450,7 @@ export interface Database {
           period_label: string;
           expected_fils: number;
           accrued_fee_fils: number | null;
-          actual_fils: number | null;
+          retired_fils: number;
           received_on: string | null;
           status: string;
           note: string | null;
@@ -1444,7 +1470,7 @@ export interface Database {
           period_label: string;
           expected_fils: number;
           accrued_fee_fils?: number | null;
-          actual_fils?: number | null;
+          retired_fils?: number;
           received_on?: string | null;
           status?: string;
           note?: string | null;
@@ -1464,7 +1490,7 @@ export interface Database {
           period_label?: string;
           expected_fils?: number;
           accrued_fee_fils?: number | null;
-          actual_fils?: number | null;
+          retired_fils?: number;
           received_on?: string | null;
           status?: string;
           note?: string | null;
@@ -1623,6 +1649,11 @@ export interface Database {
       };
     };
     Functions: {
+      /** (p_payment_id uuid, p_settlement_ids uuid[] DEFAULT NULL::uuid[], p_actor uuid DEFAULT NULL::uuid) returns bigint */
+      allocate_settlement_payment: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_item_id uuid, p_from_method text, p_to_method text, p_old_rate_fils numeric, p_new_rate_fils numeric, p_period_from date, p_period_to date, p_note text, p_set_item_fixed boolean, p_actor uuid) returns uuid */
       apply_cost_restatement: {
         Args: Record<string, unknown>;
@@ -1645,6 +1676,21 @@ export interface Database {
       };
       /** (p_expense_id uuid, p_actor uuid) returns uuid */
       delete_expense_with_audit: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_settlement_id uuid) returns void */
+      delete_settlement: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_payment_id uuid) returns void */
+      delete_settlement_payment: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_channel text, p_fee_kind text) returns boolean */
+      fee_is_additional_to_accrual: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
@@ -1685,6 +1731,11 @@ export interface Database {
       };
       /** (p_amount_fils bigint, p_occurred_on date, p_note text, p_actor uuid) returns uuid */
       transfer_register_to_bank: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_payment_id uuid) returns integer */
+      unallocate_settlement_payment: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

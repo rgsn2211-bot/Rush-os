@@ -55,6 +55,7 @@ export function SettlementLedger({
     receivedFils: 0,
     commissionFils: 0,
     stillOwedFils: 0,
+    outstandingDays: [],
     periodAccruedFils: 0,
     periodReceivedFils: 0,
     periodCommissionFils: 0,
@@ -88,6 +89,7 @@ export function SettlementLedger({
       ) : (
         <>
           <LedgerSummary ledger={ledger} />
+          <OutstandingDays ledger={ledger} />
           <Forms
             channel={channel}
             platform={ledger.platform}
@@ -114,7 +116,6 @@ export function SettlementLedger({
  * currently owed.
  */
 function LedgerSummary({ ledger }: { ledger: SettlementLedger }) {
-  const owedNegative = ledger.stillOwedFils < 0;
   const hasFlow =
     ledger.periodAccruedFils !== 0 ||
     ledger.periodReceivedFils !== 0 ||
@@ -137,9 +138,9 @@ function LedgerSummary({ ledger }: { ledger: SettlementLedger }) {
           color="text-rush-red"
         />
         <Tile
-          label={owedNegative ? "Over-received" : "Still owed"}
-          value={Math.abs(ledger.stillOwedFils)}
-          color={owedNegative ? "text-rush-green" : "text-rush-amber"}
+          label="Still owed"
+          value={ledger.stillOwedFils}
+          color="text-rush-amber"
           strong
         />
       </div>
@@ -169,14 +170,119 @@ function LedgerSummary({ ledger }: { ledger: SettlementLedger }) {
         </>
       )}
 
-      {owedNegative && (
-        <p className="text-rush-red mt-3 text-xs font-semibold">
-          More has been received than was ever accrued. Either a payout was
-          entered twice, or the per-day amounts this channel accrued are too
-          low. It is shown rather than hidden at zero.
-        </p>
-      )}
+      <p className="text-ink-3 mt-3 text-xs">
+        Still owed is the sum of what is left on each individual day, listed
+        below — not the three figures above subtracted from one another.
+      </p>
     </div>
+  );
+}
+
+/**
+ * The days with money still on them, oldest first.
+ *
+ * This list is the point of the whole change. The channel total was already
+ * roughly right; what the owner could not do was ask a platform about a
+ * specific day, because all 560 accrued days read `pending` whether they had
+ * been paid or not. Jahez has owed 10.385 BHD across nine days since
+ * 2026-07-13 — five months — and nothing on any screen said which nine.
+ *
+ * Only the oldest few are shown with a count of the rest: a long tail of
+ * recent days is normal (platforms pay in arrears) and burying the aged ones
+ * under it would defeat the purpose.
+ */
+function OutstandingDays({ ledger }: { ledger: SettlementLedger }) {
+  const [expanded, setExpanded] = useState(false);
+  const days = ledger.outstandingDays;
+  if (days.length === 0) {
+    return (
+      <Card className="mb-5 p-4">
+        <p className="text-rush-green text-sm font-semibold">
+          Every accrued day has been settled.
+        </p>
+      </Card>
+    );
+  }
+
+  const shown = expanded ? days : days.slice(0, 5);
+  // A platform paying in arrears always has recent days outstanding; a day
+  // older than this is one to ask about.
+  const AGED_DAYS = 30;
+  const aged = days.filter((d) => d.ageDays >= AGED_DAYS);
+
+  return (
+    <Card className="mb-5 p-0">
+      <div className="border-line-2 flex items-center justify-between border-b px-4 py-3">
+        <div>
+          <div className="text-[13px] font-bold">
+            {days.length} day{days.length === 1 ? "" : "s"} still owed
+          </div>
+          <div className="text-ink-3 text-xs">
+            {aged.length > 0
+              ? `${aged.length} of them older than ${AGED_DAYS} days`
+              : "all within the last month"}
+          </div>
+        </div>
+        <div className="text-rush-amber font-mono text-[15px] font-bold">
+          {formatFils(ledger.stillOwedFils)}
+        </div>
+      </div>
+
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-line-2 text-ink-3 border-b text-left text-xs">
+            <th className="px-4 py-2 font-semibold">Sales date</th>
+            <th className="px-4 py-2 text-right font-semibold">Accrued</th>
+            <th className="px-4 py-2 text-right font-semibold">Settled</th>
+            <th className="px-4 py-2 text-right font-semibold">Outstanding</th>
+            <th className="px-4 py-2 text-right font-semibold">Age</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((d) => (
+            <tr
+              key={d.settlementId}
+              className="border-line-2 border-b last:border-0"
+            >
+              <td className="px-4 py-2 font-semibold">{d.salesDate}</td>
+              <td className="px-4 py-2 text-right font-mono">
+                {formatFils(d.expectedFils)}
+              </td>
+              <td className="text-ink-3 px-4 py-2 text-right font-mono">
+                {d.retiredFils > 0 ? formatFils(d.retiredFils) : "—"}
+              </td>
+              <td className="text-rush-amber px-4 py-2 text-right font-mono font-bold">
+                {formatFils(d.outstandingFils)}
+              </td>
+              <td
+                className={`px-4 py-2 text-right ${
+                  d.ageDays >= AGED_DAYS ? "text-rush-red font-semibold" : "text-ink-3"
+                }`}
+              >
+                {d.ageDays}d
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {days.length > 5 && (
+        <button
+          onClick={() => setExpanded(!expanded)}
+          className="text-navy border-line-2 w-full border-t px-4 py-2.5 text-xs font-semibold"
+        >
+          {expanded
+            ? "Show fewer"
+            : `Show all ${days.length} days`}
+        </button>
+      )}
+
+      <p className="text-ink-3 border-line-2 border-t px-4 py-2.5 text-xs">
+        A day is settled by the cash that arrived for it plus anything the
+        provider kept out of what it owed. Recording a payout clears the oldest
+        days first.
+      </p>
+    </Card>
   );
 }
 
@@ -279,6 +385,7 @@ function PayoutForm({
   const [error, setError] = useState<string | null>(null);
   // One key per attempt, so a double-click records one payout.
   const [submitKey, setSubmitKey] = useState(newIdempotencyKey);
+  const [unallocated, setUnallocated] = useState<number | null>(null);
 
   // Advisory only. Two payouts of 24.565 BHD were recorded on 2026-11-24 and
   // both were genuine, so nothing here matches on amount or date — only on a
@@ -305,8 +412,8 @@ function PayoutForm({
       }),
     });
     setLoading(false);
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
       setError(typeof data.error === "string" ? data.error : "Failed to save");
       return;
     }
@@ -314,8 +421,42 @@ function PayoutForm({
     // same day records too.
     setSubmitKey(newIdempotencyKey());
     setReference("");
+
+    // Money that matched no outstanding day. The payout is saved and the bank
+    // credited either way — it did arrive — but the owner is told, because the
+    // alternative is a figure that stops reconciling with no sign of when.
+    if (typeof data.unallocatedFils === "number" && data.unallocatedFils > 0) {
+      setUnallocated(data.unallocatedFils);
+      router.refresh();
+      return;
+    }
     onDone();
     router.refresh();
+  }
+
+  if (unallocated !== null) {
+    return (
+      <Card>
+        <CardContent>
+          <p className="text-rush-amber text-sm font-bold">
+            {formatFils(unallocated)} BHD of this payout matched no outstanding
+            day.
+          </p>
+          <p className="text-ink-3 mt-2 text-sm">
+            The payout is recorded and the bank credited — the money did arrive.
+            But this channel had less outstanding than was paid, which usually
+            means one of three things: a day&apos;s sales were never closed, so
+            no accrual exists for them; this payout has already been entered;
+            or the platform paid for days that have not happened yet. The
+            unmatched amount is held here rather than spread over days it may
+            not belong to.
+          </p>
+          <Button className="mt-3" onClick={() => { setUnallocated(null); onDone(); }}>
+            Got it
+          </Button>
+        </CardContent>
+      </Card>
+    );
   }
 
   return (
@@ -323,7 +464,7 @@ function PayoutForm({
       <CardContent>
         <p className="text-ink-3 mb-3 text-sm">
           The amount you received and the date it landed — not the days it was
-          for. It posts to the bank and lowers what&apos;s still owed.
+          for. It posts to the bank, and clears the oldest days still owed.
         </p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
           <div>

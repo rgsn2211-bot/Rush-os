@@ -1,4 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  allocateSettlementPayment,
+  deleteSettlementAtomic,
+  deleteSettlementPaymentAtomic,
+} from "@/repositories/settlement-allocations";
 import type {
   CashMovement,
   ExpenseWithLines,
@@ -15,7 +20,6 @@ import type {
   CashMovementCreateInput,
   CashTransferInput,
   SettlementCreateInput,
-  SettlementConfirmInput,
   SettlementPayoutInput,
   SettlementCommissionInput,
   PlatformInvoiceCreateInput,
@@ -40,6 +44,7 @@ import {
 } from "@/lib/dates";
 import {
   apportionToPeriod,
+  daysInclusive,
   paymentWindow,
 } from "@/lib/calculations/fee-apportionment";
 import {
@@ -73,9 +78,7 @@ import {
   listSettlements,
   listSettlementsThrough,
   getSettlement,
-  confirmSettlementReceived,
-  deleteSettlement,
-  sumPendingSettlements,
+
 } from "@/repositories/settlements";
 import {
   insertRecurringCost,
@@ -93,8 +96,6 @@ import { invoiceStatus } from "@/lib/calculations/settlement-fees";
 import {
   insertSettlementPayment,
   listSettlementPaymentsThrough,
-  getSettlementPayment,
-  deleteSettlementPayment,
 } from "@/repositories/settlement-payments";
 import {
   recordBalanceCheck,
@@ -660,121 +661,36 @@ export async function getAllSettlements(
   return listSettlements(db);
 }
 
-export async function confirmSettlement(
-  db: SupabaseClient,
-  id: string,
-  input: SettlementConfirmInput,
-  createdBy: string,
-): Promise<void> {
-  const existing = await getSettlement(db, id);
-  if (!existing) throw new Error("Settlement not found");
-  if (existing.status === "received") {
-    throw new Error("Settlement already confirmed");
-  }
-  const actualFils = bhdToFils(input.actualBhd);
-  // What the platform actually kept. Given explicitly when the owner knows it,
-  // otherwise derived as the shortfall against what was expected. Either way it
-  // goes to `received_fee_fils` and the accrual the P&L reads stays put.
-  const receivedFeeFils =
-    input.feeBhd === undefined
-      ? Math.max(0, existing.expectedFils - actualFils)
-      : bhdToFils(input.feeBhd);
-  await confirmSettlementReceived(
-    db,
-    id,
-    actualFils,
-    receivedFeeFils,
-    input.receivedOn,
-  );
-
-  // Money has arrived in the bank — post it so total money updates.
-  if (actualFils > 0) {
-    await insertCashMovement(db, {
-      direction: "in",
-      reason: `Settlement received — ${existing.platform ?? existing.channel}`,
-      amountFils: actualFils,
-      method: "Bank transfer",
-      occurredOn: input.receivedOn,
-      affectsPl: false,
-      account: "bank",
-      sourceType: "settlement",
-      sourceId: id,
-      createdBy,
-    });
-  }
-}
+/**
+ * `confirmSettlement` and `reconcileSettlements` lived here, and they are gone.
+ *
+ * Between them they were the intended way to retire an accrual: confirm one day
+ * against a received amount, or spread a lump sum across several days in
+ * proportion to what each expected. No screen ever called either — both were
+ * reachable only by hand-written HTTP — while the owner used the pooled payment
+ * ledger, which never touched `settlements`. That is how 560 of 561 accrued
+ * days read `pending` with 4.9 of 5.56 million fils already in the bank.
+ *
+ * Retiring now happens where the money is recorded: `recordPayout` and
+ * `recordCommission` allocate against the outstanding days. Proportional
+ * spreading went with them — it invented a correspondence between a lump sum
+ * and the days inside it, where oldest-first invents nothing and is how a
+ * receivable actually clears.
+ */
 
 /**
- * Reconcile several pending settlements at once (e.g. all of one platform's
- * days, paid together). The owner enters the total actually received; it is
- * distributed across the selected settlements proportionally to expected, and
- * the shortfall on each becomes its fee/commission. One bank cash-in is posted
- * for the total received.
+ * Delete an accrued day.
+ *
+ * Refuses a day money has been allocated to: the receipt is the record to
+ * correct, not the accrual behind it. Reverses the per-settlement bank cash-in
+ * that the retired confirm path used to post — the old version deleted the row
+ * and left that money in the bank unexplained.
  */
-export async function reconcileSettlements(
-  db: SupabaseClient,
-  ids: string[],
-  receivedTotalBhd: number,
-  receivedOn: string,
-  createdBy: string,
-): Promise<void> {
-  if (ids.length === 0) throw new Error("Select at least one settlement");
-
-  const settlements: Settlement[] = [];
-  for (const id of ids) {
-    const s = await getSettlement(db, id);
-    if (!s) throw new Error("Settlement not found");
-    if (s.status === "received") {
-      throw new Error("A selected settlement is already received");
-    }
-    settlements.push(s);
-  }
-
-  const receivedTotalFils = bhdToFils(receivedTotalBhd);
-  const expectedTotal = settlements.reduce((sum, s) => sum + s.expectedFils, 0);
-
-  let allocated = 0;
-  for (let i = 0; i < settlements.length; i++) {
-    const s = settlements[i];
-    const isLast = i === settlements.length - 1;
-    // Last row absorbs the rounding remainder so shares sum to the total.
-    const share = isLast
-      ? receivedTotalFils - allocated
-      : expectedTotal > 0
-        ? Math.round((receivedTotalFils * s.expectedFils) / expectedTotal)
-        : 0;
-    allocated += share;
-    const receivedFeeFils = Math.max(0, s.expectedFils - share);
-    await confirmSettlementReceived(
-      db,
-      s.id,
-      share,
-      receivedFeeFils,
-      receivedOn,
-    );
-  }
-
-  if (receivedTotalFils > 0) {
-    const dayCount = settlements.length;
-    await insertCashMovement(db, {
-      direction: "in",
-      reason: `Settlement payout (${dayCount} day${dayCount !== 1 ? "s" : ""})`,
-      amountFils: receivedTotalFils,
-      method: "Bank transfer",
-      occurredOn: receivedOn,
-      affectsPl: false,
-      account: "bank",
-      sourceType: "settlement_reconcile",
-      createdBy,
-    });
-  }
-}
-
 export async function removeSettlement(
   db: SupabaseClient,
   id: string,
 ): Promise<void> {
-  return deleteSettlement(db, id);
+  return deleteSettlementAtomic(db, id);
 }
 
 // ---------- Settlement payments ledger (card + delivery) --------------------
@@ -785,12 +701,21 @@ export async function removeSettlement(
 // A payout records money that arrived (posts a bank cash-in); a commission
 // records the fee the provider kept (no cash moves). Both draw down still-owed.
 
-/** Record a payout received — posts the money into the bank. */
+/**
+ * Record a payout received: post the money into the bank, and retire the
+ * accrued days it paid for.
+ *
+ * `unallocatedFils` is money this payout could not place against any
+ * outstanding day. Nearly always zero. When it is not, something is wrong —
+ * an accrual is missing, this payout is a duplicate, or the platform paid ahead
+ * — and the caller shows it rather than discarding it. Silently absorbing it is
+ * how a receivable stops reconciling.
+ */
 export async function recordPayout(
   db: SupabaseClient,
   input: SettlementPayoutInput,
   createdBy: string,
-): Promise<SettlementPayment> {
+): Promise<{ payment: SettlementPayment; unallocatedFils: number }> {
   const amountFils = bhdToFils(input.amountBhd);
   const { record: payment, replayed } = await insertSettlementPayment(db, {
     channel: input.channel,
@@ -804,10 +729,11 @@ export async function recordPayout(
     createdBy,
   });
 
-  // A replay means this submission was already processed and its bank cash-in
-  // already posted. Posting again is precisely the double-credit the key exists
-  // to prevent, so the first attempt's payment is returned untouched.
-  if (replayed) return payment;
+  // A replay means this submission was already processed: its bank cash-in is
+  // posted and its days are retired. Doing either again is the double-credit
+  // the key exists to prevent, so the first attempt's payment is returned
+  // untouched.
+  if (replayed) return { payment, unallocatedFils: 0 };
 
   if (amountFils > 0) {
     await insertCashMovement(db, {
@@ -824,16 +750,32 @@ export async function recordPayout(
     });
   }
 
-  return payment;
+  const unallocatedFils = await allocateSettlementPayment(
+    db,
+    payment.id,
+    createdBy,
+    input.settlementIds,
+  );
+
+  return { payment, unallocatedFils };
 }
 
-/** Record commission kept by the provider — reduces still-owed, no cash moves. */
+/**
+ * Record a charge the provider kept. No cash moves — the money never arrived.
+ *
+ * It retires the accrued days it was kept from, but only when it is additional
+ * to what those days already net off: a card processing fee is (card accrues
+ * gross), a delivery per-order commission is not (the delivery accrual is
+ * already net of it). `feeReachesPl` decides, and the same answer governs the
+ * P&L — so a charge cannot both reduce profit and leave the receivable alone,
+ * nor the reverse.
+ */
 export async function recordCommission(
   db: SupabaseClient,
   input: SettlementCommissionInput,
   createdBy: string,
-): Promise<SettlementPayment> {
-  const { record } = await insertSettlementPayment(db, {
+): Promise<{ payment: SettlementPayment; unallocatedFils: number }> {
+  const { record, replayed } = await insertSettlementPayment(db, {
     channel: input.channel,
     platform: input.platform ?? null,
     kind: "commission",
@@ -848,20 +790,29 @@ export async function recordCommission(
     idempotencyKey: input.idempotencyKey ?? null,
     createdBy,
   });
-  return record;
+  if (replayed) return { payment: record, unallocatedFils: 0 };
+
+  const unallocatedFils = await allocateSettlementPayment(
+    db,
+    record.id,
+    createdBy,
+  );
+  return { payment: record, unallocatedFils };
 }
 
-/** Delete a ledger entry; for payouts, reverse the bank cash-in. */
+/**
+ * Delete a ledger entry, un-retire the days it paid for, and reverse its bank
+ * cash-in — in one transaction (B0).
+ *
+ * Three writes that must not split. The old version did them as separate calls
+ * with the delete first, so a failure afterwards left the money in the bank and
+ * the days marked received with no record behind them.
+ */
 export async function removeSettlementPayment(
   db: SupabaseClient,
   id: string,
 ): Promise<void> {
-  const existing = await getSettlementPayment(db, id);
-  if (!existing) throw new Error("Settlement entry not found");
-  await deleteSettlementPayment(db, id);
-  if (existing.kind === "payout") {
-    await deleteCashMovementsBySource(db, "settlement_payout", id);
-  }
+  await deleteSettlementPaymentAtomic(db, id);
 }
 
 /**
@@ -909,6 +860,7 @@ export async function getSettlementLedgers(
         receivedFils: 0,
         commissionFils: 0,
         stillOwedFils: 0,
+        outstandingDays: [],
         periodAccruedFils: 0,
         periodReceivedFils: 0,
         periodCommissionFils: 0,
@@ -923,13 +875,33 @@ export async function getSettlementLedgers(
   const isLedgerChannel = (c: string): c is LedgerChannel =>
     c === "card" || c === "delivery" || c === "benefitpay";
 
-  // Accrued: what the platform owes from sales it has taken. Pending rows only
-  // — a settlement already confirmed received has left the receivable.
+  // Accrued, and what is left on each day after the receipts that retired it.
+  //
+  // `stillOwedFils` used to be `pooled pending expected − payouts −
+  // commissions`: a subtraction across three independent totals, which is why
+  // it could be right in aggregate while every day said `pending`, and why a
+  // delivery day was reduced twice by a commission its accrual already netted
+  // off. It is now the sum of what is outstanding on each individual day, which
+  // is also the list the owner can act on.
   for (const settle of settlements) {
     if (!isLedgerChannel(settle.channel)) continue;
     const platform = settle.channel === "delivery" ? settle.platform : null;
     const l = ensure(settle.channel, platform);
-    if (settle.status === "pending") l.shouldHaveFils += settle.expectedFils;
+    l.shouldHaveFils += settle.expectedFils;
+
+    const outstandingFils = settle.expectedFils - settle.retiredFils;
+    if (outstandingFils > 0) {
+      l.stillOwedFils += outstandingFils;
+      l.outstandingDays.push({
+        settlementId: settle.id,
+        salesDate: settle.salesDate,
+        expectedFils: settle.expectedFils,
+        retiredFils: settle.retiredFils,
+        outstandingFils,
+        ageDays: daysInclusive(settle.salesDate, asOf) - 1,
+      });
+    }
+
     if (
       settle.salesDate >= flowFrom &&
       settle.salesDate < flowToExclusive
@@ -966,7 +938,8 @@ export async function getSettlementLedgers(
   }
 
   for (const l of ledgers.values()) {
-    l.stillOwedFils = l.shouldHaveFils - l.receivedFils - l.commissionFils;
+    // Oldest first: the one at the top is the one to ask about.
+    l.outstandingDays.sort((a, b) => a.salesDate.localeCompare(b.salesDate));
     l.payments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
@@ -989,27 +962,21 @@ export async function getSettlementLedgers(
 export async function getCashFlowProjection(
   db: SupabaseClient,
 ): Promise<CashFlowProjection> {
-  const [availableNowFils, pendingAllFils, ledgers, payables] =
-    await Promise.all([
-      getCashPosition(db),
-      sumPendingSettlements(db),
-      getSettlementLedgers(db),
-      getPayables(db),
-    ]);
+  const [availableNowFils, ledgers, payables] = await Promise.all([
+    getCashPosition(db),
+    getSettlementLedgers(db),
+    getPayables(db),
+  ]);
 
-  const cardDeliveryPendingFils = ledgers.reduce(
-    (sum, l) => sum + l.shouldHaveFils,
-    0,
-  );
-  // No Math.max(0, ...) here. An over-received channel means the accrual is
-  // wrong or a payout was entered twice; clamping it to zero makes the
-  // projection look reasonable and hides the discrepancy for good.
-  const cardDeliveryOwedFils = ledgers.reduce(
+  // Every settlement channel is a ledger channel — the table's own CHECK says
+  // so — so this was `allPending − ledgerPending + ledgerOwed`, where the first
+  // two cancelled by construction. Summing what is outstanding on each day says
+  // the same thing without the cancellation, and without needing the gross
+  // pending total that made the old figure read as a 5,558 BHD receivable.
+  const expectedIncomingFils = ledgers.reduce(
     (sum, l) => sum + l.stillOwedFils,
     0,
   );
-  const expectedIncomingFils =
-    pendingAllFils - cardDeliveryPendingFils + cardDeliveryOwedFils;
 
   const upcomingOutgoingFils = payables.reduce(
     (sum, p) => sum + p.totalFils,

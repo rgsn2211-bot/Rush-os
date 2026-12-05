@@ -28,7 +28,7 @@ describe("two payments that look identical both record", () => {
   it("records both 24.565 BHD card payouts of the same day", async () => {
     const f = makeFakeDb({ settlement_payments: [], cash_movements: [] });
 
-    const first = await recordPayout(
+    const { payment: first } = await recordPayout(
       db(f),
       {
         channel: "card",
@@ -38,7 +38,7 @@ describe("two payments that look identical both record", () => {
       },
       OWNER,
     );
-    const second = await recordPayout(
+    const { payment: second } = await recordPayout(
       db(f),
       {
         channel: "card",
@@ -99,7 +99,7 @@ describe("a repeated submission records once", () => {
     // A double-click, or a retry after a timeout: the same key, twice.
     const f = makeFakeDb({ settlement_payments: [], cash_movements: [] });
 
-    const first = await recordPayout(
+    const { payment: first } = await recordPayout(
       db(f),
       {
         channel: "card",
@@ -109,7 +109,7 @@ describe("a repeated submission records once", () => {
       },
       OWNER,
     );
-    const replay = await recordPayout(
+    const { payment: replay } = await recordPayout(
       db(f),
       {
         channel: "card",

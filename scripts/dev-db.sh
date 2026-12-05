@@ -198,6 +198,7 @@ BACKFILLS=(
   "20260804 pre_cost_history.sql 20260804_inventory_cost_history.sql cost_history.sql"
   "20260807 pre_settlement_dates.sql 20260807_settlement_dates.sql settlement_dates.sql"
   "20260809 pre_fee_kinds.sql 20260809_platform_fee_kinds.sql fee_kinds.sql"
+  "20260810 pre_settlement_allocations.sql 20260810_settlement_allocations.sql settlement_allocations.sql"
 )
 
 cmd_backfill() {

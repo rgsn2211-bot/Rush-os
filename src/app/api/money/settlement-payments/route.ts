@@ -20,13 +20,23 @@ export async function POST(request: NextRequest) {
       if (!parsed.success) {
         return Response.json({ error: parsed.error.flatten() }, { status: 400 });
       }
-      await recordCommission(db, parsed.data, authUser.id);
+      const { unallocatedFils } = await recordCommission(
+        db,
+        parsed.data,
+        authUser.id,
+      );
+      return Response.json({ success: true, unallocatedFils }, { status: 201 });
     } else if (kind === "payout") {
       const parsed = settlementPayoutSchema.safeParse(body);
       if (!parsed.success) {
         return Response.json({ error: parsed.error.flatten() }, { status: 400 });
       }
-      await recordPayout(db, parsed.data, authUser.id);
+      const { unallocatedFils } = await recordPayout(
+        db,
+        parsed.data,
+        authUser.id,
+      );
+      return Response.json({ success: true, unallocatedFils }, { status: 201 });
     } else {
       return Response.json(
         { error: "kind must be 'payout' or 'commission'" },

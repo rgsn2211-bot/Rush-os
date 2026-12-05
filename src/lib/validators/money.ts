@@ -112,28 +112,21 @@ export const settlementCreateSchema = z.object({
 });
 export type SettlementCreateInput = z.infer<typeof settlementCreateSchema>;
 
-export const settlementConfirmSchema = z.object({
-  actualBhd: moneyBhd,
-  feeBhd: moneyBhd.optional(),
-  receivedOn: dateStr,
-});
-export type SettlementConfirmInput = z.infer<typeof settlementConfirmSchema>;
 
-export const settlementReconcileSchema = z.object({
-  ids: z.array(z.string().uuid()).min(1, "Select at least one settlement"),
-  receivedTotalBhd: moneyBhd,
-  receivedOn: dateStr,
-});
-export type SettlementReconcileInput = z.infer<
-  typeof settlementReconcileSchema
->;
 
-/** Record a settlement payout received — amount + date received only. */
+/**
+ * Record a settlement payout received.
+ *
+ * `settlementIds` is optional and names the accrued days this payment covers,
+ * for an owner reconciling against a statement that lists them. Left out, the
+ * days are matched oldest-first and never past the receipt's own date.
+ */
 export const settlementPayoutSchema = z.object({
   channel: z.enum(["card", "delivery", "benefitpay"]),
   platform: z.string().trim().min(1).optional(),
   amountBhd: moneyBhd.refine((v) => v > 0, "Amount must be greater than 0"),
   receivedOn: dateStr,
+  settlementIds: z.array(z.string().uuid()).min(1).optional(),
   note: z.string().trim().optional(),
   reference: paymentReference,
   idempotencyKey,

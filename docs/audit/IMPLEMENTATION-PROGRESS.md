@@ -1534,71 +1534,30 @@ basis is the default, and the original stays readable — is met.
 
 ## Next step
 
-**Phase 7 — B3-2, retroactive fixed-cost restatement.** The `cost_restatements`
-table, the additive `original_cogs_fils` / `restated_cogs_fils` /
-`restatement_id` columns on `inventory_usage`, the mandatory preview, and the
-integration into the **main** Profit Report (requirement 2) — `effectiveCogs =
-COALESCE(restated_cogs_fils, cogs_fils)` as the single source of truth, with
-`costingVariance` surfaced for display only and a test asserting
-`netProfit(restated) − netProfit(original) == costingVariance` so it can never
-be double-applied (requirement 7). Then multiple and overlapping restatements
-(requirement 3): `original_cogs_fils` written once and never overwritten,
-overlap detected rather than silently merged, and a test that applies three
-overlapping restatements, reverses the middle one, and lands back on
-`original_cogs_fils` to the fil. Plus the B0 transaction for apply/reverse.
+**Phase 9 — liabilities and reporting (B5-1, B5-2, B5-3).**
 
-B3-1's confirmed items are the first subjects: the three averages **above their
-highest-ever purchase price**, which B3-3 now flags but cannot fix.
+- **B5-1** dated opening balances per account (`account_opening_balances`), as a
+  general accounting feature: a new financial year, a new account, a register
+  float. **Explicitly not** for the current discrepancy — A1 showed the register
+  reconciles without one, and none is to be invented.
+- **B5-2** expense payment states and real A/P (expenses have no paid flag at
+  all today, so an unpaid bill either is invisible or debits cash immediately);
+  typed owner contribution and withdrawal (517.060 BHD of injections are
+  free-text movements and a 20 BHD draw sits in `register_cash_outs` as "sent
+  boss benefit"); bank reconciliation as a first-class feature with as-of
+  balances; period close and lock.
+- **B5-3** rename "Gross sales" (it sums tendered amounts — it is net revenue);
+  decide and document `revenue.discountFils` (681.291 BHD captured) and
+  `cashVarianceFils`, both displayed but absent from the rollup; missing-COGS
+  and incomplete-closing warnings; packaging cost (only 4 packaging items appear
+  in any recipe across 151 products); one expense-category vocabulary; and the
+  `timestamptz`-versus-naive-date comparisons in `complimentary.ts` and
+  `waste.ts` that shift their window by 3 hours.
 
-Then Phases 8, 9, 10 in roadmap order. **Phase 5 (Part A historical
-corrections) stays skipped** pending separate approval.
+Then **Phase 10 (B6)**. **Phase 5 (Part A historical corrections) stays skipped**
+pending separate explicit approval.
 
-### Migrations awaiting the owner's approval
-
-**Fourteen** new, plus one edited, all tested on the isolated cluster. **None is
-applied to production** (requirement 10).
-
-| Migration | What it adds |
-|---|---|
-| `20260727_expense_edit.sql` | `expense_edits`, the atomic edit function, drops the `method` default |
-| `20260728_expense_three_dates.sql` | `recognised_on` / `due_on` / `paid_on` + backfill |
-| `20260729_idempotency_and_references.sql` | idempotency keys and payment references |
-| `20260730_atomic_cash_transfer.sql` | `transfer_register_to_bank` |
-| `20260731_expense_audit_integrity.sql` | append-only audit trail, audited delete |
-| `20260801_optional_cash_count.sql` | `cash_counted_fils` nullable + the variance-needs-a-count CHECK |
-| `20260802_atomic_closing_approval.sql` | `approve_daily_closing`, `update_daily_closing_with_effects`, internal `post_closing_effects` |
-| `20260803_dated_balance_check.sql` | `record_balance_check` (dated expectation), `delete_balance_check` |
-| `20260804_inventory_cost_history.sql` | `inventory_cost_history` + the three-step backfill |
-| `20260805_atomic_purchase_edit.sql` | `update_purchase_with_effects`, internal `apply_stock_delta` |
-| `20260806_cost_restatement.sql` | `cost_restatements`, `restatement_rows`, the three additive `inventory_usage` columns, apply/reverse functions |
-| `20260807_settlement_dates.sql` | `settlements.sales_date` NOT NULL, dated commission periods and payout dates, the `settlement_payments_dated` CHECK |
-| `20260808_delivery_rate_history.sql` | `fee_fils` split into `accrued_fee_fils` / `received_fee_fils`, `delivery_platform_rates`, `platform_rate_on`, rate snapshots on closing lines, `recompute_platform_commission` + reversal |
-| `20260809_platform_fee_kinds.sql` | `settlement_payments.fee_kind` + backfill, `platform_invoices`, `invoice_id` |
-
-`20260625_seed_and_complimentary.sql` is **modified**, not new (commit `96ca3fd`,
-to make the chain replayable from empty). It is idempotent and a no-op against a
-database that already has it applied, but it is a change to an applied migration
-and should be reviewed as one.
-
-Until they are applied, the features that depend on them cannot work against
-production: the PATCH route, the three-date expense form, the idempotency
-columns, atomic transfers, the audited delete, an uncounted drawer, atomic EOD
-approval, the dated balance check, the cost breakdown panel, atomic purchase
-editing, cost restatement, dated settlement reports, rate history and the
-commission correction, and typed fee kinds with platform invoices.
-
-Three of them **rename or retype a column** (`spent_on` → `recognised_on`,
-`fee_fils` → `accrued_fee_fils`, `cash_counted_fils` made nullable) and so must
-be applied together with the application code that reads them; the rest are
-additive and can land independently.
-
-Per AGENTS.md, read the relevant guide under `node_modules/next/dist/docs/`
-before touching routes or components — this Next.js version differs from
-training data.
-
----
-
-## Phase 8 — Delivery platform accounting (B4) · IN PROGRESS
+## Phase 8 — Delivery platform accounting (B4) · COMPLETE
 
 Roadmap order: B4-4 → B4-3 → B4-2 → B4-1 (+B0 for reconciliation). Dates first,
 because a rate correction and a reconciliation both have to say *which period*,
@@ -1919,9 +1878,216 @@ otherwise.
   untyped, and — three negative cases — that an untyped charge, a payout carrying
   a kind, and an unknown kind are all refused.
 
-### Remaining in Phase 8
+### B4-1 — a payout retires the days it paid for
 
-B4-1: payouts retire accruals, real receivables per channel and platform,
-`removeSettlement` reversing its bank cash-in, `source_id` on
-`settlement_reconcile` movements, the BenefitPay investigation note, +B0
-atomicity for reconciliation.
+#### The problem
+
+560 of 561 accrued days said `pending`. 4.9 of the 5.56 million fils accrued had
+already arrived.
+
+The cause was two mechanisms for one event. Accruals were meant to be retired a
+day at a time through `confirmSettlement`, or several at once through
+`reconcileSettlements` — and **no screen has ever called either**. Both were
+reachable only by hand-written HTTP. What the owner actually uses is the pooled
+payment ledger: one `settlement_payments` row per bank credit, because platforms
+pay in lump sums covering many days. Those rows never touched `settlements`.
+
+So the channel totals were roughly right while every individual day was wrong,
+and an outstanding receivable you cannot date is one you cannot chase. Jahez has
+owed 10.385 BHD across nine days since **2026-07-13** — five months — and nothing
+on any screen said which nine. `recompute_platform_commission`'s pending-only
+guard also protected nothing, because every day qualified.
+
+#### One mechanism, and the allocation ledger
+
+`settlement_allocations` records which receipt retired which day and by how
+much. A receipt allocates itself FIFO against the outstanding days, splitting
+the last one it reaches. What is outstanding on a day is `expected_fils -
+retired_fils`; the channel receivable is the sum of those, **not**
+`pooled accrual − received − commission`.
+
+`confirmSettlement` and `reconcileSettlements` are **deleted** with their
+routes, schemas and `confirmSettlementReceived`. Proportional spreading went
+with them: it invented a correspondence between a lump sum and the days inside
+it, where oldest-first invents nothing and is how a receivable actually clears.
+
+Two rules the function will not bend:
+
+- **It never reaches past the receipt's own date.** You cannot be paid for sales
+  that have not happened, and a payout running forward would quietly absorb
+  money no accrued day was waiting for. When the owner names the days
+  explicitly, their choice wins and the cap does not apply.
+- **Money it cannot place is returned, not swallowed.** `allocate_settlement_payment`
+  returns the unplaced remainder, `recordPayout` passes it up, and the form says
+  so in words: a day never closed, a payout entered twice, or payment in
+  advance. The old `Math.max(0, …)` that hid this is what B4-4 removed from the
+  projection; this is the same principle at the point the money is recorded.
+
+#### A finding: the delivery receivable was understated by 236,392 fils
+
+Which charges retire a receivable is the same question B4-2 asked of the P&L,
+and deliberately the same answer — `feeReachesPl`, implemented again in SQL as
+`fee_is_additional_to_accrual` because the allocation function cannot call
+TypeScript. Is the charge **additional** to what the accrual already nets off?
+
+- A card or BenefitPay processing fee is. Those channels accrue GROSS, so the
+  processor's cut is part of what settles the day.
+- A delivery per-order commission is **not**. A delivery day accrues NET of it.
+
+The pooled formula subtracted every commission entry, so a recorded delivery
+per-order commission was written off the receivable **a second time**. Recomputed
+from live data today:
+
+| | Accrued pending | Payouts | Charges | Old still-owed | Corrected |
+|---|---:|---:|---:|---:|---:|
+| Card | 4,194,275 | 3,827,339 | 125,909 | 241,027 | 241,027 |
+| BenefitPay | 284,488 | 36,900 | 41,757 | 205,831 | 205,831 |
+| Talabat | 507,584 | 286,936 | 204,462 | 16,186 | **220,648** |
+| Beanz | 383,148 | 344,773 | 31,930 | 6,445 | **38,375** |
+| Keeta | 178,811 | 170,114 | 0 | 8,697 | 8,697 |
+| Jahez | 10,385 | 0 | 0 | 10,385 | 10,385 |
+| **Total** | **5,558,691** | **4,666,062** | **404,058** | **488,571** | **724,963** |
+
+The difference is **236,392 fils** — Talabat 204,462 plus Beanz 31,930 — which
+is *exactly* the figure B4-2 found was reducing no month's profit. The same
+money was invisible to the P&L and subtracted twice from the receivable, and one
+typing decision settles both. It cannot be had both ways: a charge typed as a
+subscription reduces profit **and** retires the receivable; one left as a
+per-order commission does neither. That is what one shared predicate buys.
+
+For context on the other direction: the Money overview's "still owed" read
+**5,558,691** fils before B4-4, because the gross pending sum counted every day
+ever accrued as still incoming. The true receivable is 724,963 — 13% of it.
+`sumPendingSettlements` has been deleted; the cash-flow projection used to get a
+sensible answer only by subtracting that figure back out again, two terms that
+cancelled by construction.
+
+#### BenefitPay, which this makes visible but cannot settle
+
+BenefitPay now shows **123 outstanding days, 205,831 fils, nothing received
+since 2026-07-31** — every one of them flagged over 30 days old, the oldest
+about 155 days. That is the single largest unexplained receivable and the
+software can now name every day in it.
+
+What it still **cannot** do is say whether the rail has genuinely not paid or
+the receipts reached the bank and were never entered. That needs the bank
+statement from 2026-09-17 onward (A4), which is owner input, not code. Recorded
+here rather than resolved; the list is what makes the question answerable.
+
+#### What the roadmap asked for that turned out to be moot
+
+`settlement_reconcile` cash movements were flagged as untraceable for carrying
+no `source_id`. Production holds **zero** of them — the path that would create
+one was never used, and it is now deleted. Nothing to retrofit. Said plainly in
+the migration rather than fixed invisibly.
+
+#### `actual_fils` → `retired_fils`, and a status that cannot lie
+
+A rename, not a column beside it. `actual_fils` meant the cash that arrived;
+the new figure is how much of the day has been retired, which includes a fee the
+provider kept. A card day can be fully settled with the processor's cut making
+up the difference, so those are different quantities, and the rename made the
+compiler find every reader — as with `fee_fils` → `accrued_fee_fils` in B4-3.
+
+`settlements.status` stays **stored** where B4-2's invoice status is derived, and
+for a stated reason: it is indexed, read by the accrual recompute and the
+closing-edit guard, and a receivable is walked far more often than it is
+written. The answer to "a stored status is a second copy of a sum" is not always
+to derive it — here the database **refuses to let the two disagree**:
+
+```sql
+CHECK ((status <> 'received' OR retired_fils >= expected_fils)
+   AND (status <> 'pending'  OR retired_fils <  expected_fils
+        OR expected_fils = 0))
+```
+
+Written as two one-directional implications, because a `CASE` whose result can
+be NULL is accepted by Postgres — which `settlement_payments_fee_kind` had just
+demonstrated.
+
+#### B0 — deleting a receipt is one transaction
+
+Un-retire the days, reverse the bank cash-in, delete the entry.
+`delete_settlement_payment` does all three or none. The old path did them as
+separate calls **with the delete first**, so a failure afterwards left money in
+the bank and days marked received with no record behind them.
+`delete_settlement` likewise refuses a day money has been allocated to — the
+receipt is the record to correct — and reverses the per-settlement movement the
+retired confirm path used to post, which `removeSettlement` used to leave
+behind.
+
+#### Changes
+
+- **`supabase/migrations/20260810_settlement_allocations.sql`** (new) — the
+  rename and its CHECK, `settlement_allocations` (RLS owner-only),
+  `fee_is_additional_to_accrual`, `allocate_settlement_payment`,
+  `unallocate_settlement_payment`, `delete_settlement_payment`,
+  `delete_settlement`, and the historical replay.
+- **`src/repositories/settlement-allocations.ts`** (new) — the four RPCs and the
+  allocation reads.
+- **`src/repositories/settlements.ts`** — `retiredFils` in the mapper;
+  `confirmSettlementReceived`, `deleteSettlement` and `sumPendingSettlements`
+  deleted, each with a note saying why.
+- **`src/repositories/settlement-payments.ts`** — `getSettlementPayment` and
+  `deleteSettlementPayment` deleted.
+- **`src/services/money.ts`** — `confirmSettlement` and `reconcileSettlements`
+  deleted; `recordPayout` and `recordCommission` allocate and return the
+  remainder; `removeSettlementPayment` and `removeSettlement` go through the
+  atomic functions; `getSettlementLedgers` builds `stillOwedFils` and
+  `outstandingDays` from the days themselves; the projection's cancelling terms
+  removed.
+- **`src/lib/validators/money.ts`** — optional `settlementIds` on a payout;
+  `settlementConfirmSchema` and `settlementReconcileSchema` deleted.
+- **Routes** — `POST /api/money/settlements/reconcile` and `PATCH
+  /api/money/settlements/[id]` removed; the payments route returns
+  `unallocatedFils`.
+- **UI** — an outstanding-days panel on every settlement ledger: count, how
+  many over 30 days, per-day accrued / settled / outstanding / age with aged
+  days in red, five shown by default. The payout form explains unmatched money
+  instead of saving silently. The summary's "Over-received" state is gone — the
+  figure cannot go negative now, and the discrepancy is attached to the payout
+  that caused it.
+
+#### Verification of B4-1
+
+- Typecheck clean, lint 0 errors (4 warnings, 3 pre-existing), **488 tests in 48
+  files**, **12 SQL files** green including the new `settlement_allocations.sql`
+  (16 cases), **5 backfill files** green including its 8 assertions, types
+  regenerated from the isolated cluster (37 tables, 21 functions), `next build`
+  compiles.
+- The SQL cases prove: oldest-first with the last day split; a day dated by the
+  receipt that finished it; automatic matching refusing to reach past the
+  receipt's date while an explicit choice is honoured; a kept fee settling the
+  gross it was kept from; a per-order commission retiring nothing; a receipt
+  refusing to be allocated twice; an undo restoring the day exactly; a day
+  part-paid by two receipts tracking each; deletion un-retiring and reversing
+  together; an allocated day refusing to be deleted; the status CHECK rejecting
+  a lie; a worker blocked under a real role switch; and the functions granted
+  rather than public.
+- The backfill replays 4 receipts in the fixture and reports the one that
+  matched nothing. It asserts the card receivable survives **to the fil**, that
+  the delivery one is corrected rather than preserved, that no day or receipt is
+  over-allocated, that `retired_fils` agrees with the allocation rows for every
+  day, and that **no cash movement was posted** — a reconstruction that credited
+  the bank would have double-counted every payout.
+- **Two tests had to be rewritten rather than kept.** Five ledger cases asserted
+  the pooled subtraction, which no longer exists; they now assert what the
+  service decides (that it asks for the allocation, and that the ledger reads
+  each day's own retired figure from seeded fixtures), with the database
+  behaviour proved in SQL. The one asserting a negative still-owed is replaced
+  by one asserting the remainder comes back from the allocation instead. The
+  delivery double-subtraction is pinned **both ways**, so neither case can pass
+  by the ledger ignoring every charge.
+- Isolating the SQL test mattered: run on the `card` channel it failed, because
+  FIFO allocation reached the days other files had left pending in the shared
+  cluster. Each block now uses a delivery platform of its own, matched exactly.
+
+### Phase 8 summary
+
+B4-4 (dates on every settlement row), B4-3 (effective-dated rates and a
+correction for past accruals), B4-2 (typed fee kinds that reach the P&L) and
+B4-1 (receipts retiring accruals, real dated receivables) are complete. Delivery
+and settlement accounting now has: a date on every row a report filters on, the
+rate that applied on the day, a type on every charge that decides one way
+whether it is additional to the accrual, and a receivable that names the days
+behind it.

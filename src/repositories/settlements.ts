@@ -152,53 +152,30 @@ export async function getSettlement(
 }
 
 /**
- * Mark a settlement received.
- *
- * Writes `received_fee_fils` — what the platform actually kept — and leaves
- * `accrued_fee_fils` alone. The two used to be one column: confirming a receipt
- * overwrote the accrual, and since `expected_fils` is already net of commission
- * the overwritten value was normally 0, so confirming a payout erased a closed
- * month's commission expense and raised its profit after the fact.
+ * `confirmSettlementReceived` lived here: it set a day to `received`, wrote
+ * `actual_fils` and dated it, and was called only by `confirmSettlement` — a
+ * service with no screen behind it. Retiring an accrual now happens one way, by
+ * allocating a receipt to it (`settlement-allocations.ts`), because two ways to
+ * record the same event is precisely how 560 of 561 days came to say `pending`
+ * while the money was in the bank.
  */
-export async function confirmSettlementReceived(
-  db: SupabaseClient,
-  id: string,
-  actualFils: number,
-  receivedFeeFils: number | null,
-  receivedOn: string,
-): Promise<void> {
-  const { error } = await db
-    .from("settlements")
-    .update({
-      status: "received",
-      actual_fils: actualFils,
-      received_fee_fils: receivedFeeFils,
-      received_on: receivedOn,
-    })
-    .eq("id", id);
 
-  if (error) throw error;
-}
+/**
+ * `deleteSettlement` was a bare row delete. A day confirmed through the old
+ * path had posted a bank cash-in, and deleting the row left that money in the
+ * bank with nothing to explain it. Deletion now goes through
+ * `deleteSettlementAtomic` in `settlement-allocations.ts`, which reverses the
+ * movement and refuses a day that money has been allocated to.
+ */
 
-export async function deleteSettlement(
-  db: SupabaseClient,
-  id: string,
-): Promise<void> {
-  const { error } = await db.from("settlements").delete().eq("id", id);
-  if (error) throw error;
-}
-
-/** Total expected from settlements still pending, in fils. */
-export async function sumPendingSettlements(
-  db: SupabaseClient,
-): Promise<number> {
-  const data = await fetchAllPaged<DbRow>(() =>
-    orderedById(
-      db.from("settlements").select("expected_fils").eq("status", "pending"),
-    ),
-  );
-  return data.reduce((sum, r) => sum + Number(r.expected_fils), 0);
-}
+/**
+ * `sumPendingSettlements` lived here: the gross sum of every pending day's
+ * expected amount. With receipts never retiring a day it counted all 5,558 BHD
+ * ever accrued as still incoming, against a real receivable of about 725, and
+ * the cash-flow projection only got a sensible answer by subtracting it again.
+ * The receivable is now the sum of what is outstanding on each day — see
+ * `getSettlementLedgers`.
+ */
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function toSettlement(row: any): Settlement {
@@ -212,7 +189,7 @@ function toSettlement(row: any): Settlement {
       row.accrued_fee_fils === null ? null : Number(row.accrued_fee_fils),
     receivedFeeFils:
       row.received_fee_fils === null ? null : Number(row.received_fee_fils),
-    actualFils: row.actual_fils === null ? null : Number(row.actual_fils),
+    retiredFils: Number(row.retired_fils ?? 0),
     receivedOn: row.received_on,
     status: row.status,
     note: row.note,

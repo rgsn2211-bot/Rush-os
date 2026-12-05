@@ -146,28 +146,13 @@ export async function listSettlementPaymentsThrough(
   return [...payouts, ...commissions].map(toSettlementPayment);
 }
 
-export async function getSettlementPayment(
-  db: SupabaseClient,
-  id: string,
-): Promise<SettlementPayment | null> {
-  const { data, error } = await db
-    .from("settlement_payments")
-    .select("*")
-    .eq("id", id)
-    .single();
-
-  if (error && error.code === "PGRST116") return null;
-  if (error) throw error;
-  return toSettlementPayment(data);
-}
-
-export async function deleteSettlementPayment(
-  db: SupabaseClient,
-  id: string,
-): Promise<void> {
-  const { error } = await db.from("settlement_payments").delete().eq("id", id);
-  if (error) throw error;
-}
+/**
+ * `getSettlementPayment` and `deleteSettlementPayment` lived here. Deleting a
+ * ledger entry has to un-retire the days it paid for, reverse its bank cash-in
+ * and remove the row together, which three chained PostgREST calls cannot do —
+ * so it goes through `delete_settlement_payment`. See
+ * `settlement-allocations.ts`.
+ */
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function toSettlementPayment(row: any): SettlementPayment {

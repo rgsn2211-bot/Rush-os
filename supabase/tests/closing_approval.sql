@@ -264,7 +264,7 @@ BEGIN
   -- ---- 8. a reconciled day refuses to be edited ---------------------------
   -- The settlement has been received into the bank; rewriting the day would
   -- leave that bank credit pointing at a settlement that no longer exists.
-  UPDATE settlements SET status = 'received', actual_fils = 20000
+  UPDATE settlements SET status = 'received', retired_fils = 20000
    WHERE source_closing_id = v_id;
 
   BEGIN

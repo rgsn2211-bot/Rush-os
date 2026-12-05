@@ -202,7 +202,7 @@ BEGIN
   -- ---- 9. a reconciled day is never re-accrued ---------------------------
   -- Its money has arrived and its receivable is closed. Moving the expected
   -- amount afterwards would make the ledger disagree with the bank.
-  UPDATE settlements SET status = 'received', actual_fils = 180000,
+  UPDATE settlements SET status = 'received', retired_fils = 180000,
          received_on = '2026-11-20' WHERE id = v_s2;
   BEGIN
     PERFORM public.recompute_platform_commission(
@@ -221,7 +221,7 @@ BEGIN
   -- ---- 10. a missing rate stops the whole run ----------------------------
   -- Not "charge zero for that day". Partial silence is how the original fault
   -- stayed invisible.
-  UPDATE settlements SET status = 'pending', actual_fils = NULL,
+  UPDATE settlements SET status = 'pending', retired_fils = 0,
          received_on = NULL WHERE id = v_s2;
   DELETE FROM delivery_platform_rates
    WHERE platform_id = v_plat AND effective_from = '2026-07-01';

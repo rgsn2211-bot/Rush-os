@@ -138,6 +138,31 @@ export interface RecurringCost {
 export type SettlementChannel = "card" | "benefitpay" | "delivery";
 export type SettlementStatus = "pending" | "received";
 
+/**
+ * One receipt retiring part or all of one accrued day. The receivable ledger:
+ * these rows are what make `settlements.retired_fils` explicable, and what let
+ * a receipt be taken back without guessing which days it had covered.
+ */
+export interface SettlementAllocation {
+  id: string;
+  settlementPaymentId: string;
+  settlementId: string;
+  amountFils: number;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** An accrued day with money still outstanding on it, and how long for. */
+export interface OutstandingDay {
+  settlementId: string;
+  salesDate: string;
+  expectedFils: number;
+  retiredFils: number;
+  outstandingFils: number;
+  /** Days between the sale and the as-at date. The thing worth chasing. */
+  ageDays: number;
+}
+
 export interface Settlement {
   id: string;
   channel: SettlementChannel;
@@ -154,7 +179,18 @@ export interface Settlement {
   accruedFeeFils: number | null;
   /** What the platform actually kept, learned on receipt. Reporting only. */
   receivedFeeFils: number | null;
-  actualFils: number | null;
+  /**
+   * How much of this day has been retired by receipts: cash received plus any
+   * fee the provider kept out of what it owed. `expectedFils - retiredFils` is
+   * what is still outstanding on the day.
+   *
+   * Was `actualFils`, which meant only the cash. The two are different
+   * quantities on a channel that accrues gross — a card day can be fully
+   * settled with the processor's cut making up the difference — and one column
+   * meaning both is the drift that put `fee_fils` and `spent_on` wrong.
+   * Maintained only by the allocation functions.
+   */
+  retiredFils: number;
   receivedOn: string | null;
   status: SettlementStatus;
   note: string | null;
@@ -233,10 +269,29 @@ export interface SettlementLedger {
    * month's slice of it under that label is how 5,520.729 BHD came to be read
    * as a current debt.
    */
+  /** Everything the channel ever owed, from the sales it took through `asOf`. */
   shouldHaveFils: number;
+  /** Cash that arrived, from the recorded payouts. */
   receivedFils: number;
+  /** Charges the provider kept, from the recorded commission entries. */
   commissionFils: number;
+  /**
+   * What is still outstanding: the sum of `expected − retired` over each
+   * individual day, not `shouldHave − received − commission`.
+   *
+   * The pooled subtraction could be right in total while every day read
+   * `pending`, and it reduced a delivery day twice by a per-order commission
+   * its net accrual already included. Summing the days gives the same answer
+   * where the old one was right, a corrected one where it was not, and names
+   * the days behind it.
+   */
   stillOwedFils: number;
+  /**
+   * The days with money still on them, oldest first. A receivable you cannot
+   * date is one you cannot chase: nine Jahez days have been outstanding since
+   * 2026-07-13 and nothing distinguished them from the paid ones.
+   */
+  outstandingDays: OutstandingDay[];
   /** FLOWS, inside the period only: what accrued, arrived and was kept in it. */
   periodAccruedFils: number;
   periodReceivedFils: number;
