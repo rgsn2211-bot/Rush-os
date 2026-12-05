@@ -7,6 +7,16 @@ import {
   recordOpeningBalance,
 } from "@/repositories/opening-balances";
 import {
+  listOwnerCapital,
+  recordOwnerCapitalEntry,
+  classifyCashMovementAsCapital,
+  deleteOwnerCapitalEntry,
+} from "@/repositories/owner-capital";
+import {
+  capitalPositionOf,
+  fundingGapFils,
+} from "@/lib/calculations/owner-capital";
+import {
   allocateSettlementPayment,
   deleteSettlementAtomic,
   deleteSettlementPaymentAtomic,
@@ -20,6 +30,8 @@ import type {
   PlatformInvoice,
   PlatformInvoiceRow,
   OpeningBalance,
+  OwnerCapitalEntry,
+  CapitalPosition,
   Payable,
   PayableAgeing,
 } from "@/types/money";
@@ -36,6 +48,8 @@ import type {
   RecurringCostCreateInput,
   PurchasePayInput,
   OpeningBalanceInput,
+  OwnerCapitalInput,
+  CapitalClassifyInput,
   ExpensePayInput,
 } from "@/lib/validators/money";
 import type {
@@ -449,6 +463,7 @@ function describeSource(sourceType: string): string {
     balance_adjustment: "balance check",
     cash_transfer: "register-to-bank transfer",
     opening_balance: "opening balance",
+    owner_capital: "owner money record",
   };
   return names[sourceType] ?? sourceType.replace(/_/g, " ");
 }
@@ -1159,6 +1174,137 @@ export async function removeOpeningBalance(
   return deleteOpeningBalance(db, id);
 }
 
+// ---------- Owner capital ---------------------------------------------------
+
+/**
+ * Every classified movement of the owner's own money, newest first.
+ *
+ * Only what the owner has classified. The shop's existing 517.060 BHD of
+ * injections are still three manual movements whose only type is the free-text
+ * word "Owner injection": reclassifying them from here would be a historical
+ * correction, which needs the owner's approval, and doing it by string match
+ * would be guessing at what the roadmap says must be decided per record.
+ * `getUnclassifiedMovements` is how the owner does it themselves.
+ */
+export async function getOwnerCapital(
+  db: SupabaseClient,
+): Promise<OwnerCapitalEntry[]> {
+  return listOwnerCapital(db);
+}
+
+/** Contributions, withdrawals and the net of the two. */
+export async function getCapitalPosition(
+  db: SupabaseClient,
+): Promise<CapitalPosition> {
+  return capitalPositionOf(await listOwnerCapital(db));
+}
+
+/**
+ * How much of the money put into the shop has left the accounts.
+ *
+ * Read together the figures answer a question the Money page could not: the
+ * owner has put in X, the accounts hold Y, so X − Y has gone into stock, into
+ * sales the apps have not paid for, and into losses.
+ */
+export async function getCapitalOverview(db: SupabaseClient): Promise<{
+  position: CapitalPosition;
+  totalMoneyFils: number;
+  openingBalanceFils: number;
+  fundingGapFils: number;
+}> {
+  const [entries, balances, opening] = await Promise.all([
+    listOwnerCapital(db),
+    getAccountBalances(db),
+    listOpeningBalances(db),
+  ]);
+  const position = capitalPositionOf(entries);
+  const totalMoneyFils =
+    balances.registerBalanceFils + balances.bankBalanceFils;
+  const openingBalanceFils = opening.reduce((sum, o) => sum + o.amountFils, 0);
+  return {
+    position,
+    totalMoneyFils,
+    openingBalanceFils,
+    fundingGapFils: fundingGapFils({
+      netCapitalFils: position.netFils,
+      openingBalanceFils,
+      totalMoneyFils,
+    }),
+  };
+}
+
+/**
+ * Manual movements carrying no classification — candidates for owner capital.
+ *
+ * Deliberately not filtered by what the reason says. Matching 'Owner injection'
+ * would miss 'owner injection' and a typo, and would wrongly claim a movement
+ * the owner never meant as capital; requirement 4 is explicit that this kind of
+ * reclassification is decided one record at a time, not guessed in bulk. There
+ * are five such movements in the live data, so the complete list is also the
+ * short one.
+ *
+ * A movement marked as affecting the P&L is left out, because classifying one
+ * is refused: capital is not trading, and the flag has to come off first.
+ */
+export async function getUnclassifiedMovements(
+  db: SupabaseClient,
+): Promise<CashMovement[]> {
+  const all = await listCashMovements(db);
+  return all.filter((m) => m.sourceType === null && !m.affectsPl);
+}
+
+/** Record money the owner put in or took out, with its ledger movement. */
+export async function recordOwnerCapital(
+  db: SupabaseClient,
+  input: OwnerCapitalInput,
+  createdBy: string,
+): Promise<string> {
+  return recordOwnerCapitalEntry(db, {
+    kind: input.kind,
+    account: input.account,
+    amountFils: bhdToFils(input.amountBhd),
+    occurredOn: input.occurredOn,
+    note: input.note ?? null,
+    actor: createdBy,
+  });
+}
+
+/**
+ * Label a movement that is already recorded as owner capital.
+ *
+ * Takes no amount, date, account or kind: all four come from the movement
+ * itself, so the label cannot disagree with the money. Posts nothing and
+ * deletes nothing — the money moved when it moved, and is already in every
+ * balance and every closed month.
+ */
+export async function classifyMovementAsCapital(
+  db: SupabaseClient,
+  movementId: string,
+  input: CapitalClassifyInput,
+  actor: string,
+): Promise<string> {
+  return classifyCashMovementAsCapital(
+    db,
+    movementId,
+    input.note ?? null,
+    actor,
+  );
+}
+
+/**
+ * Remove a capital entry.
+ *
+ * If it posted its own movement, that goes too. If it only labelled a movement
+ * that was already there, the movement stays and loses its label: the money
+ * genuinely moved, and removing a label must never destroy a recorded payment.
+ */
+export async function removeOwnerCapital(
+  db: SupabaseClient,
+  id: string,
+): Promise<void> {
+  return deleteOwnerCapitalEntry(db, id);
+}
+
 // ---------- Overview summary ------------------------------------------------
 
 /**
@@ -1201,12 +1347,14 @@ export async function getMoneySummary(
     payables,
     expensesMonthFils,
     approvedPurchases,
+    capital,
   ] = await Promise.all([
     getRegisterBalance(db),
     getBankBalance(db),
     getPayables(db),
     sumExpensesBetween(db, from, to),
     getApprovedPurchases(db),
+    listOwnerCapital(db),
   ]);
 
   const totalMoneyFils = registerBalanceFils + bankBalanceFils;
@@ -1223,6 +1371,7 @@ export async function getMoneySummary(
     payablesFils,
     expensesMonthFils,
     inventoryPurchasesMonthFils,
+    netCapitalFils: capitalPositionOf(capital).netFils,
   };
 }
 

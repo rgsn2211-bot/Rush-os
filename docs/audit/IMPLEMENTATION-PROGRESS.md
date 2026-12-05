@@ -2235,10 +2235,181 @@ the same three safeguards B2-2 put on every other form that moves money out.
   that paying goes through the atomic function with the cost **staying in its own
   period** while the money moves on the date given.
 
+### B5-2b — owner capital as a type, not a word
+
+#### The problem
+
+The owner has put 517.060 BHD into this shop. The books know it only as three
+manual cash movements whose `reason` column happens to read the free-text string
+`Owner injection`. A 20.000 BHD draw was taken through the worker cash-out
+screen, where it reads `took cash sent boss benefit (Jassim)` and is
+indistinguishable, to the database, from paying a plumber. Grounded afresh
+against live data, not taken from the audit: three rows, 517,060 fils, all on
+2026-07-01, `affects_pl = false`; two `register_cash_outs` rows of 20,000 each,
+one voided and one approved.
+
+Three consequences, all of them real:
+
+1. **Nothing can total it.** Asking "how much of my own money is in this shop"
+   means matching a string. The form offered `Owner injection` in a dropdown,
+   but the API accepts any non-empty text, so `owner injection`, `my money` and
+   a typo were all equally valid and none of them added up.
+2. **The P&L flag was a free checkbox on the same form.** A contribution saved
+   with `affects_pl = true` becomes revenue; a withdrawal becomes an expense.
+   The fault this remediation exists for was a wrong default on a dropdown, so a
+   checkbox that can turn the owner's own money into profit is not theoretical.
+3. **It is the figure that explains the business.** The accounts show a 749.464
+   BHD loss and −288.836 BHD on hand. Neither says where the shop's money came
+   from. Net capital introduced is the line that joins them.
+
+#### What was built
+
+`owner_capital_entries` — `kind` (contribution / withdrawal, nothing else: a
+third kind would be a loan, which is a liability and belongs with payables),
+account, a **positive** amount with the direction carried by `kind`, the date
+the money moved, and `adopted_movement`. Owner-only RLS. Each entry owns exactly
+one tagged `owner_capital` cash movement, so every existing balance path picks
+it up unchanged — the same shape as `balance_adjustments` and B5-1's opening
+balances.
+
+**Capital can never reach the P&L, and the database says so**, not the code:
+
+```sql
+CHECK (source_type IS DISTINCT FROM 'owner_capital' OR affects_pl IS NOT TRUE)
+```
+
+Written NULL-safe deliberately. `affects_pl` is NOT NULL today, so
+`affects_pl = false` would do; if a later migration relaxes that, `= false` on a
+NULL yields NULL and **Postgres accepts a row whose CHECK is NULL** — the exact
+trap that let an untyped platform charge through the `fee_kind` constraint in
+B4-2. That is three-valued logic's third bug in this remediation, so this one is
+written in a form that cannot return NULL. Proved load-bearing: dropping the
+constraint fails SQL case 5.
+
+**`classify_cash_movement_as_capital` is the interesting one.** The shop's
+existing owner money is already in the ledger, already in every balance and
+every closed month. So classifying **adopts** the movement: it creates the entry
+and re-tags the row. It posts nothing and deletes nothing — the money moved when
+it moved, for the amount it moved, and only the label was missing. Deleting and
+re-posting would replace a correct row with a newer one saying the same thing;
+posting a second would double the money.
+
+It takes **no kind parameter**. An `in` movement can only be a contribution and
+an `out` movement can only be a withdrawal, so the kind is read off the
+movement; amount, account and date come from it too. The entry is incapable of
+disagreeing with the money it describes, and the UI is one button whose label
+states which it is. A movement already carrying a `source_type` is refused —
+stealing it would leave an expense or a settlement pointing at a movement that
+no longer points back. A movement marked as affecting profit is refused rather
+than silently cleared: the owner has already read that figure in a report.
+
+`adopted_movement` decides what removal means, and both directions are
+destructive if confused:
+
+| Entry | Remove |
+|---|---|
+| posted its own movement | the movement goes too — it existed only because this record said so |
+| adopted an existing one | it stays, un-labelled — the money genuinely moved |
+
+Deleting an adopted movement would destroy a genuine recorded payment, which is
+exactly how the 20.000 BHD withdrawal lost its ledger entry (B2-3). Removing a
+label must never destroy a movement.
+
+**This migration classifies nothing.** The three injection movements and the
+20.000 draw stay as they are. Reclassifying them is a historical correction
+(Part A, phase 5, owner-approved), and a migration that string-matched
+`Owner injection` would be doing by guess what requirement 4 says must be done
+by decision. The owner classifies each movement themselves, one click at a time,
+and can undo it — because the operation moves no money. Same discipline as
+B5-1's opening balances, which also seed nothing.
+
+The candidate list is **not filtered by what the reason says**. Matching
+`Owner injection` would miss `owner injection` and a typo, and would present a
+movement the owner never meant as capital as though the software had decided.
+There are five unlabelled movements in the live data, so the complete list is
+also the short one.
+
+#### The bridge figure
+
+`fundingGapFils` = `opening + net capital − money on hand`. Every fil in an
+account arrived one of three ways — already there, put in by the owner, or
+brought in by trading — so rearranging that identity gives exactly the net cash
+trading has consumed. On the live figures: 497.060 put in, −288.836 on hand,
+**785.896 BHD has left the accounts**.
+
+It is **not** labelled a loss, and the UI says so in words: cash also leaves
+into stock on the shelves and into sales the delivery apps have not paid for,
+and both come back. Mislabelling a figure is the fault B5-3 exists to fix
+("Gross sales" is net revenue), so this one is named for what it is. The opening
+balance is in the formula although both accounts have none today: the moment
+B5-1's feature is used, omitting it would overstate the gap by the float.
+
+#### Changes
+
+- **`supabase/migrations/20260812_owner_capital.sql`** (new) — the table, the
+  P&L constraint, `record_owner_capital`, `classify_cash_movement_as_capital`,
+  `delete_owner_capital`. Seeds and classifies nothing.
+- **`src/lib/calculations/owner-capital.ts`** (new) — `capitalPositionOf`,
+  `fundingGapFils`. 9 tests.
+- **`src/repositories/owner-capital.ts`** (new) — all three writes go through
+  the Postgres functions.
+- **`src/services/money.ts`** — `getOwnerCapital`, `getCapitalPosition`,
+  `getCapitalOverview`, `getUnclassifiedMovements`, `recordOwnerCapital`,
+  `classifyMovementAsCapital`, `removeOwnerCapital`; `netCapitalFils` on
+  `MoneySummary`; `owner_capital` in `describeSource`. 14 tests.
+- **`src/lib/validators/money.ts`** — `ownerCapitalSchema` (no `affectsPl`
+  field: capital is never trading, and offering the choice is how 517.060 BHD
+  could have been booked as revenue), `capitalClassifySchema` (a note and
+  nothing else).
+- **`src/app/api/money/capital/route.ts`**,
+  **`.../capital/[id]/route.ts`**,
+  **`.../cash-movements/[id]/classify/route.ts`** (new).
+- **`src/features/money/capital-panel.tsx`** (new) — on the existing Cash Log
+  tab, above the movements it describes and beside the ones awaiting a label. No
+  new route, no nav change (requirement 5). The withdrawal form reuses the three
+  B2-2 safeguards: named account, current → projected, explicit overdraw
+  confirmation.
+- **`src/features/money/money-dashboard.tsx`** — the panel on Cash Log, and one
+  "My own money in" tile on the Overview beside the figures it explains.
+- **`src/features/money/cash-movement-form.tsx`** — `Owner injection` and
+  `Owner withdrawal` **removed** from the generic reason lists. Leaving a second
+  route in would recreate the problem: two ways to record one thing, one of them
+  with an "Affects P&L" checkbox a few lines below.
+- **`src/types/database.ts`** — regenerated from the dev cluster: 39 tables,
+  26 functions.
+
+#### Verification of B5-2b
+
+- Typecheck clean, lint 0 errors and the **3 pre-existing** warnings, **541
+  tests in 53 files**, **14 SQL files** and 5 backfill files green, `next build`
+  compiles with the three new routes.
+- **18 SQL cases** against a real Postgres, including: the balance measured
+  before and after a classification and required not to move by one fil; the
+  movement's row identity checked so it is adopted rather than replaced; the
+  entry's kind, amount, account and date each checked against the movement they
+  came from; removal asserted to take a self-posted movement and to **keep** an
+  adopted one; a worker refused by RLS under `set local role authenticated`
+  (the suite runs as superuser, so a JWT claim alone proves nothing).
+- All three new application guards were proved able to fail: dropping the
+  `affects_pl` filter, the `source_type` filter, or the opening balance from the
+  funding gap each fails a named test.
+
 ### Remaining in Phase 9
 
-B5-2b (typed owner capital), B5-2c (bank reconciliation with as-of balances),
-B5-2d (period close and lock), then B5-3 (reporting corrections).
+B5-2c (bank reconciliation with as-of balances), B5-2d (period close and lock),
+then B5-3 (reporting corrections).
+
+#### Noted while here, not fixed
+
+- The 2026-06-30 register→bank deposit (491,024 fils) is **two untagged
+  movements**, predating B2-3's `cash_transfer` tagging. `removeCashTransfer`
+  cannot reverse them as a pair, and because B2-3's guard only refuses *tagged*
+  movements, either leg can still be deleted on its own — leaving the two
+  accounts permanently disagreeing by 491.024 BHD. Re-tagging them is a
+  historical correction (phase 5).
+- `register_cash_outs` has **no business date at all**, only `created_at`. The
+  B2-5 separation of recognition from payment has not reached that table, so a
+  cash-out submitted late is dated the day it was typed.
 
 ### Migrations awaiting the owner's approval
 

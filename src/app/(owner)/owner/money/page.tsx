@@ -10,6 +10,9 @@ import {
   getSettlementLedgers,
   getCashFlowProjection,
   getAllRecurringCosts,
+  getOwnerCapital,
+  getCapitalOverview,
+  getUnclassifiedMovements,
 } from "@/services/money";
 import type { Purchase } from "@/types/inventory";
 import { getAllSuppliers } from "@/services/suppliers";
@@ -38,6 +41,9 @@ export default async function MoneyPage({
     ledgers,
     projection,
     recurringCosts,
+    capitalEntries,
+    capitalOverview,
+    unclassified,
   ] = await Promise.all([
     getMoneySummary(db),
     getAllExpenses(db),
@@ -48,6 +54,9 @@ export default async function MoneyPage({
     getSettlementLedgers(db, period),
     getCashFlowProjection(db),
     getAllRecurringCosts(db),
+    getOwnerCapital(db),
+    getCapitalOverview(db),
+    getUnclassifiedMovements(db),
   ]);
 
   const supplierNames = new Map(suppliers.map((s) => [s.id, s.name]));
@@ -74,6 +83,12 @@ export default async function MoneyPage({
       ledgers={ledgers}
       projection={projection}
       recurringCosts={recurringCosts}
+      capital={{
+        position: capitalOverview.position,
+        entries: capitalEntries,
+        unclassified,
+        fundingGapFils: capitalOverview.fundingGapFils,
+      }}
       periodPicker={
         <PeriodPicker
           fromInclusive={period.fromInclusive}

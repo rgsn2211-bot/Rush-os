@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 38 tables, 4 views, 3 enums, 23 functions.
+ * 39 tables, 4 views, 3 enums, 26 functions.
  */
 
 export type Json =
@@ -890,6 +890,44 @@ export interface Database {
           restatement_id?: string | null;
         };
       };
+      owner_capital_entries: {
+        Row: {
+          id: string;
+          kind: string;
+          account: string;
+          amount_fils: number;
+          occurred_on: string;
+          note: string | null;
+          adopted_movement: boolean;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          kind: string;
+          account: string;
+          amount_fils: number;
+          occurred_on: string;
+          note?: string | null;
+          adopted_movement?: boolean;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          kind?: string;
+          account?: string;
+          amount_fils?: number;
+          occurred_on?: string;
+          note?: string | null;
+          adopted_movement?: boolean;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+      };
       platform_invoices: {
         Row: {
           id: string;
@@ -1696,6 +1734,11 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_movement_id uuid, p_note text, p_actor uuid) returns uuid */
+      classify_cash_movement_as_capital: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_item uuid, p_date date) returns TABLE(restatement_id uuid, rate_fils numeric) */
       covering_restatement: {
         Args: Record<string, unknown>;
@@ -1713,6 +1756,11 @@ export interface Database {
       };
       /** (p_id uuid) returns void */
       delete_opening_balance: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_id uuid) returns void */
+      delete_owner_capital: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
@@ -1758,6 +1806,11 @@ export interface Database {
       };
       /** (p_account text, p_effective_on date, p_amount_fils bigint, p_note text, p_actor uuid) returns uuid */
       record_opening_balance: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_kind text, p_account text, p_amount_fils bigint, p_occurred_on date, p_note text, p_actor uuid) returns uuid */
+      record_owner_capital: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

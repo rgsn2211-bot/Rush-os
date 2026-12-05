@@ -99,6 +99,47 @@ export interface BalanceAdjustment {
   createdAt: string;
 }
 
+/** Money the owner put in, or money the owner took out. Nothing else. */
+export type OwnerCapitalKind = "contribution" | "withdrawal";
+
+/**
+ * One movement of the owner's own money into or out of the shop.
+ *
+ * Capital is neither income nor a cost: putting money in is not a sale and
+ * taking it out is not an expense, so a capital entry never reaches the P&L.
+ * The database enforces that rather than trusting the code to remember it.
+ *
+ * Until this type existed the only record of the owner's 517.060 BHD was the
+ * free-text word "Owner injection" in a movement's reason, which nothing could
+ * total and any typo could break.
+ */
+export interface OwnerCapitalEntry {
+  id: string;
+  kind: OwnerCapitalKind;
+  account: CashAccount;
+  /** Always positive; `kind` carries the direction. */
+  amountFils: number;
+  occurredOn: string;
+  note: string | null;
+  /**
+   * True when this entry labelled a movement that was already in the ledger,
+   * rather than posting one of its own. Removing such an entry drops the label
+   * and keeps the movement — the money genuinely moved.
+   */
+  adoptedMovement: boolean;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** How much of the owner's own money is in the shop. */
+export interface CapitalPosition {
+  contributedFils: number;
+  withdrawnFils: number;
+  /** Contributions − withdrawals. What the owner has put in, net. */
+  netFils: number;
+  entryCount: number;
+}
+
 /**
  * What an account held before the ledger began: a register float, a bank
  * account that already had money in it, the start of a new set of books.
@@ -392,6 +433,12 @@ export interface MoneySummary {
   expensesMonthFils: number;
   /** Inventory purchases recorded this calendar month. */
   inventoryPurchasesMonthFils: number;
+  /**
+   * The owner's own money in the shop, net of withdrawals — classified
+   * entries only. Reads 0 until the owner types the movements that are
+   * currently nothing but the words "Owner injection".
+   */
+  netCapitalFils: number;
 }
 
 /** A platform statement as stored. */

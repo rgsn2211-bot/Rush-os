@@ -145,6 +145,34 @@ export const openingBalanceSchema = z.object({
 export type OpeningBalanceInput = z.infer<typeof openingBalanceSchema>;
 
 /**
+ * Money the owner put into or took out of the shop.
+ *
+ * `amountBhd` is positive and the kind carries the direction, so there is no
+ * such thing as a negative contribution. There is no `affectsPl`: capital is
+ * never trading, and offering the choice is how a 517.060 BHD injection could
+ * have been recorded as revenue.
+ */
+export const ownerCapitalSchema = z.object({
+  kind: z.enum(["contribution", "withdrawal"]),
+  account: z.enum(["register", "bank"]),
+  amountBhd: moneyBhd.refine((v) => v > 0, "Amount must be greater than 0"),
+  occurredOn: dateStr,
+  note: z.string().trim().max(500).optional(),
+});
+export type OwnerCapitalInput = z.infer<typeof ownerCapitalSchema>;
+
+/**
+ * Label an already-recorded cash movement as owner capital.
+ *
+ * Only a note: the kind follows from the movement's direction and everything
+ * else is already recorded, so there is nothing for the caller to get wrong.
+ */
+export const capitalClassifySchema = z.object({
+  note: z.string().trim().max(500).optional(),
+});
+export type CapitalClassifyInput = z.infer<typeof capitalClassifySchema>;
+
+/**
  * Record a settlement payout received.
  *
  * `settlementIds` is optional and names the accrued days this payment covers,

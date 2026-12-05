@@ -11,11 +11,14 @@ import type {
   CashFlowProjection,
   RecurringCost,
   PayableAgeing,
+  CapitalPosition,
+  OwnerCapitalEntry,
 } from "@/types/money";
 import type { PurchaseRow } from "@/features/money/types";
 import { formatFils } from "@/lib/calculations/currency";
 import { PAYMENT_METHODS } from "@/types/money";
 import { PayablesView } from "@/features/money/payables-view";
+import { CapitalPanel } from "@/features/money/capital-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import { MetricCard } from "@/components/ui/metric-card";
 import { Card, CardContent } from "@/components/ui/card";
@@ -50,6 +53,12 @@ interface Props {
   periodPicker: ReactNode;
   projection: CashFlowProjection;
   recurringCosts: RecurringCost[];
+  capital: {
+    position: CapitalPosition;
+    entries: OwnerCapitalEntry[];
+    unclassified: CashMovement[];
+    fundingGapFils: number;
+  };
 }
 
 type Tab = "overview" | "cashflow" | "moneyout" | "cashlog" | "upcoming";
@@ -79,6 +88,7 @@ export function MoneyDashboard({
   ledgers,
   projection,
   recurringCosts,
+  capital,
   periodPicker,
 }: Props) {
   const router = useRouter();
@@ -176,6 +186,7 @@ export function MoneyDashboard({
         <CashLog
           movements={cashMovements}
           summary={summary}
+          capital={capital}
           onNew={() => setForm("movement")}
           onTransfer={() => setForm("transfer")}
           onRefresh={() => router.refresh()}
@@ -250,7 +261,7 @@ function Overview({
         />
       </div>
 
-      <div className="mb-6 grid grid-cols-2 gap-3.5">
+      <div className="mb-6 grid grid-cols-2 gap-3.5 sm:grid-cols-3">
         <MetricCard
           label="Expenses (month)"
           value={`${formatFils(summary.expensesMonthFils)} BHD`}
@@ -258,6 +269,16 @@ function Overview({
         <MetricCard
           label="Inventory purchases (month)"
           value={`${formatFils(summary.inventoryPurchasesMonthFils)} BHD`}
+        />
+        {/*
+          Where the money came from, beside how much there is. Total money and
+          the Profit page never answered it: the shop can show a balance and a
+          loss while nothing says the owner is funding both.
+        */}
+        <MetricCard
+          label="My own money in"
+          value={`${formatFils(summary.netCapitalFils)} BHD`}
+          accent="var(--color-rush-blue)"
         />
       </div>
 
@@ -597,12 +618,19 @@ function ExpenseListView({
 function CashLog({
   movements,
   summary,
+  capital,
   onNew,
   onTransfer,
   onRefresh,
 }: {
   movements: CashMovement[];
   summary: MoneySummary;
+  capital: {
+    position: CapitalPosition;
+    entries: OwnerCapitalEntry[];
+    unclassified: CashMovement[];
+    fundingGapFils: number;
+  };
   onNew: () => void;
   onTransfer: () => void;
   onRefresh: () => void;
@@ -651,6 +679,17 @@ function CashLog({
           accent="var(--color-rush-green)"
         />
       </div>
+      {/* The owner's own money, above the movements it describes. */}
+      <CapitalPanel
+        position={capital.position}
+        entries={capital.entries}
+        unclassified={capital.unclassified}
+        totalMoneyFils={summary.totalMoneyFils}
+        fundingGapFils={capital.fundingGapFils}
+        registerBalanceFils={summary.registerBalanceFils}
+        bankBalanceFils={summary.bankBalanceFils}
+      />
+
       <div className="mb-4 flex items-center justify-between">
         <p className="text-ink-3 text-sm">
           Manual money in/out — the source of truth for cash position.

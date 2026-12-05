@@ -16,14 +16,15 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Check } from "lucide-react";
 
-const IN_REASONS = [
-  "Owner injection",
-  "Loan received",
-  "Bank transfer in",
-  "Other income",
-];
+// "Owner injection" and "Owner withdrawal" used to head these two lists, and
+// that is all the shop's 517.060 BHD of owner money ever was: a word in a text
+// column that nothing could total. They are gone from here because the Cash Log
+// now has a typed entry for owner money, and leaving a second route in would
+// recreate the problem — two ways to record one thing, one of them with an
+// "Affects P&L" checkbox a few lines below that would book the owner's own
+// money as revenue.
+const IN_REASONS = ["Loan received", "Bank transfer in", "Other income"];
 const OUT_REASONS = [
-  "Owner withdrawal",
   "Loan payment",
   "Bank transfer out",
   "Other cash movement",
@@ -117,7 +118,8 @@ export function CashMovementForm({
       </button>
       <h1 className="text-ink mb-1 text-2xl font-bold">Manual Cash Movement</h1>
       <p className="text-ink-2 mb-5 text-sm">
-        Money in/out not tied to a sale or purchase.
+        Money in/out not tied to a sale or purchase. For money you put in or
+        took out yourself, use <strong>My Own Money</strong> on the Cash Log.
       </p>
 
       <Card>
