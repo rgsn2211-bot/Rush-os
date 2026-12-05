@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 39 tables, 4 views, 3 enums, 26 functions.
+ * 40 tables, 4 views, 3 enums, 29 functions.
  */
 
 export type Json =
@@ -88,6 +88,47 @@ export interface Database {
           created_at?: string;
         };
       };
+      bank_reconciliations: {
+        Row: {
+          id: string;
+          account: string;
+          as_of: string;
+          statement_balance_fils: number;
+          book_balance_fils: number;
+          cleared_balance_fils: number;
+          unexplained_fils: number;
+          note: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          account: string;
+          as_of: string;
+          statement_balance_fils: number;
+          book_balance_fils: number;
+          cleared_balance_fils: number;
+          unexplained_fils: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          account?: string;
+          as_of?: string;
+          statement_balance_fils?: number;
+          book_balance_fils?: number;
+          cleared_balance_fils?: number;
+          unexplained_fils?: number;
+          note?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+      };
       cash_movements: {
         Row: {
           id: string;
@@ -104,6 +145,7 @@ export interface Database {
           account: string;
           source_type: string | null;
           source_id: string | null;
+          cleared_on: string | null;
         };
         Insert: {
           id?: string;
@@ -120,6 +162,7 @@ export interface Database {
           account?: string;
           source_type?: string | null;
           source_id?: string | null;
+          cleared_on?: string | null;
         };
         Update: {
           id?: string;
@@ -136,6 +179,7 @@ export interface Database {
           account?: string;
           source_type?: string | null;
           source_id?: string | null;
+          cleared_on?: string | null;
         };
       };
       commission_recompute_rows: {
@@ -1739,6 +1783,11 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_account text, p_as_of date, p_statement_balance_fils bigint, p_clear_movement_ids uuid[], p_note text, p_actor uuid) returns uuid */
+      complete_bank_reconciliation: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_item uuid, p_date date) returns TABLE(restatement_id uuid, rate_fils numeric) */
       covering_restatement: {
         Args: Record<string, unknown>;
@@ -1746,6 +1795,11 @@ export interface Database {
       };
       /** (p_id uuid) returns uuid */
       delete_balance_check: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_id uuid) returns void */
+      delete_bank_reconciliation: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
@@ -1831,6 +1885,11 @@ export interface Database {
       };
       /** (p_payment_id uuid) returns integer */
       unallocate_settlement_payment: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_movement_id uuid) returns void */
+      unclear_cash_movement: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

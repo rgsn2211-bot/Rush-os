@@ -2394,10 +2394,146 @@ B5-1's feature is used, omitting it would overstate the gap by the float.
   `affects_pl` filter, the `source_type` filter, or the opening balance from the
   funding gap each fails a named test.
 
+### B5-2c — bank reconciliation: explain the gap instead of writing it off
+
+#### The problem, measured
+
+"Adjust Balances" (B2-6) asks what an account really holds, logs the difference
+and posts it. That is a balance **check**, and it is useful. It is not a
+reconciliation, because it cannot say *which transactions* the difference is
+made of — so the difference becomes one lump with a note.
+
+Both bank checks in five months did exactly that:
+
+| Date | Expected | Counted | Diff | Note |
+|---|---:|---:|---:|---|
+| 2026-08-06 | 282,684 | 280,356 | −2,328 | "end of july check" |
+| 2026-09-17 | 591,771 | 420,000 | −171,771 | "170 bhd old brazil beans bill" |
+
+Queried against the live ledger: those two movements are the **whole** of the
+Profit report's "other P&L" line — `affects_pl` and not an expense returns
+exactly two rows, 174,099 fils out. So **174.099 BHD of this shop's recorded
+loss is, in substance, "we do not know"**.
+
+Look closely at the second. The owner named a 170 BHD bill; the gap was 171.771.
+**Even their own explanation leaves 1,771 fils unaccounted for**, and it went
+into the loss unnoticed because there was nothing to subtract it from. And the
+170 BHD was presumably a real supplier bill: as a write-off it sits in "other"
+in September, where as an expense it would have been in the right category in
+the month it belonged to.
+
+#### What a reconciliation adds
+
+One fact per movement: **did the bank show it**. With that, a gap decomposes,
+and each part has a different answer:
+
+| | |
+|---|---|
+| in the books, not yet on the statement | an outstanding item. Fine. Wait. |
+| on the statement, not in the books | a missing transaction. **Record it.** |
+| neither | genuinely unexplained |
+
+`cash_movements.cleared_on` carries it, so three figures stay apart:
+
+```
+book balance    = every movement up to the date      (what the books say)
+cleared balance = movements the bank has shown        (what the bank says)
+statement − cleared = what nothing in the books explains
+```
+
+A clean reconciliation is one where the last figure is zero. NULL is the
+default, because nobody has checked any existing movement against a statement —
+defaulting to a date would have the first reconciliation agree with the bank
+about five months it never saw.
+
+**This posts nothing. Deliberately.** The balance-adjustment path is still
+there for a residue the owner decides to absorb, and it already asks for the
+date and the P&L flag. A reconciliation that absorbed its own residue would be
+the feature it replaces wearing a better name. Instead the page names the
+residue and says where it should go — with the 174.099 BHD figure in the copy,
+so the cost of writing it off is on screen at the moment of the decision.
+
+#### Design notes
+
+**`bank_reconciliations` stores its figures although both are derivable** —
+the opposite of the rule applied everywhere else in this codebase, where a
+derived total is never stored because it would be free to drift. Here the drift
+**is** the finding: a movement dated before the statement date and entered
+afterwards changes the book balance behind a completed reconciliation, so the
+conclusion rests on numbers that no longer hold. Both figures are kept,
+recomputed on read, and the difference is reported. `UNIQUE (account, as_of)`
+— one statement date, one sign-off; re-doing it replaces it.
+
+**Drift is measured at the sign-off's own date**, not the date being viewed.
+Comparing it with a later date's figures would report a difference every time
+anything happened afterwards, and the warning would mean nothing. Proved:
+switching it to the viewed date fails that test.
+
+**Removing a sign-off keeps every clearing mark.** They are facts about what the
+bank showed, not property of the record that noted them down — the same
+reasoning as B5-2b's labels keeping their cash movement. Un-clearing five
+months of work because a conclusion was withdrawn would destroy the work
+instead of the conclusion.
+
+**A batch with one bad id clears none of it** (B0). The function validates every
+id before it updates anything, so this holds today without needing a rollback;
+the test asserts the observable property rather than the mechanism, so it keeps
+holding if the validation moves — and fails loudly if the batch is ever split
+into separate repository calls, which is how it would be lost.
+
+The statement balance is **required and signed**. Required because a missing
+balance treated as zero would report the whole account as unexplained; signed
+because the live bank account is overdrawn and clamping at zero would make every
+reconciliation of it report a gap the size of the overdraft.
+
+#### Changes
+
+- **`supabase/migrations/20260813_bank_reconciliation.sql`** (new) —
+  `cash_movements.cleared_on`, `bank_reconciliations`,
+  `complete_bank_reconciliation`, `unclear_cash_movement`,
+  `delete_bank_reconciliation`. Marks nothing cleared.
+- **`src/lib/calculations/reconciliation.ts`** (new) — `reconciliationOf`,
+  `unexplainedFils`, `driftOf`. 12 tests.
+- **`src/repositories/bank-reconciliations.ts`** (new);
+  `clearedOn` on the cash-movement mapper.
+- **`src/services/money.ts`** — `getReconciliationWorksheet`,
+  `getBankReconciliations`, `completeReconciliation`, `unclearMovement`,
+  `removeReconciliation`. 13 tests.
+- **`src/lib/validators/money.ts`** — `reconciliationSchema`.
+- **`src/app/api/money/reconciliation/route.ts`**, **`.../[id]/route.ts`**,
+  **`.../cash-movements/[id]/unclear/route.ts`** (new).
+- **`src/features/money/reconcile-view.tsx`** and
+  **`src/app/(owner)/owner/money/reconcile/page.tsx`** (new) — account and
+  statement date in the URL so the server computes for the date they belong to.
+  Reached from a "Reconcile" button beside the existing "Adjust Balances" one on
+  the Cash Log, exactly parallel to it. The owner bottom nav is untouched
+  (requirement 5).
+- **`src/types/database.ts`** — 40 tables, 29 functions.
+
+#### Verification of B5-2c
+
+- Typecheck clean, lint 0 errors and the **3 pre-existing** warnings, **566
+  tests in 55 files**, **15 SQL files** and 5 backfill files green, `next build`
+  compiles with the new page and two new routes.
+- **16 SQL cases**, dated in 2025 — which no other test file uses — so the
+  balances are asserted exactly rather than as deltas despite the shared
+  cluster. Including: the live 171.771 shape decomposed, then the missing
+  transaction recorded and the gap closing to zero **without a write-off**; an
+  outstanding item asserted to be outstanding and **not** unexplained; a
+  movement from the other account refused; one dated after the statement
+  refused; a batch with one bad id clearing none; a sign-off surviving an
+  un-tick with the two figures then disagreeing; deletion keeping the marks.
+- The reconciliation identity `book − cleared === outstandingNet` is asserted in
+  a unit test: it is what makes the three figures on screen add up, and without
+  it the owner would see a gap with no list behind it — the situation that let
+  174.099 BHD be written off.
+- Both key guards proved able to fail: measuring drift at the viewed date, and
+  counting a movement cleared on a *later* statement as cleared now, each fail a
+  named test.
+
 ### Remaining in Phase 9
 
-B5-2c (bank reconciliation with as-of balances), B5-2d (period close and lock),
-then B5-3 (reporting corrections).
+B5-2d (period close and lock), then B5-3 (reporting corrections).
 
 #### Noted while here, not fixed
 

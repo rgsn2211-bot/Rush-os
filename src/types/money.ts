@@ -75,6 +75,12 @@ export interface CashMovement {
   account: CashAccount;
   /** Feature that posted this movement (e.g. "expense"); null for manual. */
   sourceType: string | null;
+  /**
+   * The statement date on which the bank (or a till count) showed this
+   * movement. Null means it has not been seen on a statement yet, which is
+   * every movement in the books before B5-2c.
+   */
+  clearedOn: string | null;
   sourceId: string | null;
   note: string | null;
   createdBy: string | null;
@@ -97,6 +103,65 @@ export interface BalanceAdjustment {
   occurredOn: string;
   createdBy: string | null;
   createdAt: string;
+}
+
+/**
+ * One account reconciled to one statement date.
+ *
+ * A sign-off, not a running figure: what the statement said, what the books
+ * said, and what neither explained, as they stood at the moment it was
+ * completed. Posts nothing — the point of a reconciliation is to decompose a
+ * difference, and the two balance checks in the live books absorbed 174.099 BHD
+ * into the P&L between them precisely because nothing could.
+ */
+export interface BankReconciliation {
+  id: string;
+  account: CashAccount;
+  /** The statement's closing date. */
+  asOf: string;
+  /** Signed: an account can be overdrawn. */
+  statementBalanceFils: number;
+  bookBalanceFils: number;
+  clearedBalanceFils: number;
+  /** statement − cleared. Zero is a clean reconciliation. */
+  unexplainedFils: number;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * A sign-off's stored figures against the same figures recomputed now.
+ *
+ * Non-zero means a movement was entered or edited behind a completed
+ * reconciliation — backdated before its statement date, or un-cleared after
+ * it. The conclusion was reached on numbers that no longer hold, which is
+ * worth saying out loud rather than quietly recomputing.
+ */
+export interface ReconciliationDrift {
+  bookDeltaFils: number;
+  clearedDeltaFils: number;
+}
+
+/** What the owner needs in front of them to reconcile an account. */
+export interface ReconciliationWorksheet {
+  account: CashAccount;
+  asOf: string;
+  /** Every movement dated up to `asOf`: the books. */
+  bookBalanceFils: number;
+  /** Those the bank has shown by `asOf`: what the statement should say. */
+  clearedBalanceFils: number;
+  /** The movements behind that figure, so a mistaken tick can be undone. */
+  cleared: CashMovement[];
+  /** Recorded but not yet on a statement. The legitimate part of a gap. */
+  outstanding: CashMovement[];
+  /** Signed net of `outstanding`; equals book − cleared. */
+  outstandingNetFils: number;
+  /** The most recent sign-off for this account, if there is one. */
+  last: BankReconciliation | null;
+  /** Set when `last` no longer agrees with the ledger it described. */
+  drift: ReconciliationDrift | null;
 }
 
 /** Money the owner put in, or money the owner took out. Nothing else. */

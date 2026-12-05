@@ -696,6 +696,12 @@ function CashLog({
         </p>
         <div className="flex gap-2">
           <Link
+            href="/owner/money/reconcile"
+            className="border-line bg-card text-ink hover:bg-bg hover:border-ink-3 inline-flex h-8 items-center rounded-lg border px-3 text-xs font-semibold transition-colors"
+          >
+            Reconcile
+          </Link>
+          <Link
             href="/owner/money/adjust"
             className="border-line bg-card text-ink hover:bg-bg hover:border-ink-3 inline-flex h-8 items-center rounded-lg border px-3 text-xs font-semibold transition-colors"
           >

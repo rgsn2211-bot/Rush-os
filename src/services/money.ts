@@ -7,6 +7,16 @@ import {
   recordOpeningBalance,
 } from "@/repositories/opening-balances";
 import {
+  listBankReconciliations,
+  completeBankReconciliation,
+  unclearCashMovement,
+  deleteBankReconciliation,
+} from "@/repositories/bank-reconciliations";
+import {
+  reconciliationOf,
+  driftOf,
+} from "@/lib/calculations/reconciliation";
+import {
   listOwnerCapital,
   recordOwnerCapitalEntry,
   classifyCashMovementAsCapital,
@@ -30,6 +40,8 @@ import type {
   PlatformInvoice,
   PlatformInvoiceRow,
   OpeningBalance,
+  BankReconciliation,
+  ReconciliationWorksheet,
   OwnerCapitalEntry,
   CapitalPosition,
   Payable,
@@ -48,6 +60,7 @@ import type {
   RecurringCostCreateInput,
   PurchasePayInput,
   OpeningBalanceInput,
+  ReconciliationInput,
   OwnerCapitalInput,
   CapitalClassifyInput,
   ExpensePayInput,
@@ -1251,6 +1264,112 @@ export async function getUnclassifiedMovements(
 ): Promise<CashMovement[]> {
   const all = await listCashMovements(db);
   return all.filter((m) => m.sourceType === null && !m.affectsPl);
+}
+
+// ---------- Bank reconciliation ---------------------------------------------
+
+/**
+ * Everything needed to reconcile one account to one statement date.
+ *
+ * Three figures kept apart: what the books say, what the bank has confirmed,
+ * and the items in between. "Adjust Balances" has only the first and the
+ * owner's count, so a difference can only be absorbed — which is how 174.099
+ * BHD became the whole of the Profit report's "other P&L" line, 171.771 of it
+ * against a note naming a 170.000 bill and leaving 1.771 unexplained by its own
+ * author.
+ *
+ * `asOf` is given, never read from the clock. A statement dated the 17th has to
+ * be compared with the 17th, and measuring a past statement against today's
+ * balance is the bug B2-6 fixed in the balance check.
+ */
+export async function getReconciliationWorksheet(
+  db: SupabaseClient,
+  account: CashAccount,
+  asOf: string,
+): Promise<ReconciliationWorksheet> {
+  const [movements, signoffs] = await Promise.all([
+    listCashMovements(db),
+    listBankReconciliations(db),
+  ]);
+
+  const computed = reconciliationOf({ movements, account, asOf });
+  const last = signoffs.find((r) => r.account === account) ?? null;
+
+  // The drift is measured at the SIGN-OFF's own date, not at `asOf`: the
+  // question is whether that conclusion still holds, and comparing it with a
+  // different date's figures would report a difference for every later day.
+  const drift = last
+    ? driftOf(
+        last,
+        reconciliationOf({ movements, account, asOf: last.asOf }),
+      )
+    : null;
+
+  return {
+    account,
+    asOf,
+    bookBalanceFils: computed.bookBalanceFils,
+    clearedBalanceFils: computed.clearedBalanceFils,
+    cleared: computed.cleared,
+    outstanding: computed.outstanding,
+    outstandingNetFils: computed.outstandingNetFils,
+    last,
+    drift,
+  };
+}
+
+/** Every sign-off, newest statement first. */
+export async function getBankReconciliations(
+  db: SupabaseClient,
+): Promise<BankReconciliation[]> {
+  return listBankReconciliations(db);
+}
+
+/**
+ * Mark the statement's movements cleared and record the sign-off.
+ *
+ * Posts no cash movement, deliberately. A residue is for the owner to explain:
+ * record the transaction the bank shows and the books do not, tick off more
+ * lines, or — last — absorb it through the balance-adjustment path, which
+ * already asks for the date and whether it hits the P&L. A reconciliation that
+ * absorbed its own residue would be the feature it replaces.
+ */
+export async function completeReconciliation(
+  db: SupabaseClient,
+  input: ReconciliationInput,
+  actor: string,
+): Promise<string> {
+  return completeBankReconciliation(db, {
+    account: input.account,
+    asOf: input.asOf,
+    statementBalanceFils: bhdToFils(input.statementBalanceBhd),
+    clearMovementIds: input.clearMovementIds,
+    note: input.note ?? null,
+    actor,
+  });
+}
+
+/** Take a clearing mark back off one movement. */
+export async function unclearMovement(
+  db: SupabaseClient,
+  movementId: string,
+): Promise<void> {
+  return unclearCashMovement(db, movementId);
+}
+
+/**
+ * Remove a sign-off, keeping every clearing mark it made.
+ *
+ * Those marks record what the bank showed. Un-clearing them because the
+ * conclusion was withdrawn would throw away the work rather than the
+ * conclusion — the same reason removing an owner-capital label keeps its cash
+ * movement.
+ */
+export async function removeReconciliation(
+  db: SupabaseClient,
+  id: string,
+): Promise<void> {
+  return deleteBankReconciliation(db, id);
 }
 
 /** Record money the owner put in or took out, with its ledger movement. */

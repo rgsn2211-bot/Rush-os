@@ -173,6 +173,24 @@ export const capitalClassifySchema = z.object({
 export type CapitalClassifyInput = z.infer<typeof capitalClassifySchema>;
 
 /**
+ * Reconcile one account to one statement date.
+ *
+ * `statementBalanceBhd` is signed and may be zero — an emptied account
+ * reconciling to nothing is a real statement — so it cannot use `moneyBhd`,
+ * which refuses negatives. It is also REQUIRED: a missing balance treated as
+ * zero would report the whole account as unexplained.
+ */
+export const reconciliationSchema = z.object({
+  account: z.enum(["register", "bank"]),
+  asOf: dateStr,
+  statementBalanceBhd: z.number().finite(),
+  /** The movements the statement shows. Empty is valid: nothing ticked yet. */
+  clearMovementIds: z.array(z.string().uuid()).max(2000).default([]),
+  note: z.string().trim().max(500).optional(),
+});
+export type ReconciliationInput = z.infer<typeof reconciliationSchema>;
+
+/**
  * Record a settlement payout received.
  *
  * `settlementIds` is optional and names the accrued days this payment covers,

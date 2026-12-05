@@ -292,6 +292,7 @@ function toCashMovement(row: any): CashMovement {
     account: row.account ?? "register",
     sourceType: row.source_type ?? null,
     sourceId: row.source_id ?? null,
+    clearedOn: row.cleared_on ?? null,
     note: row.note,
     createdBy: row.created_by,
     createdAt: row.created_at,
