@@ -24,7 +24,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 7 | Cost restatement (B3-2) | **Complete** |
 | 8 | Delivery platform accounting (B4) | **Complete** |
 | 9 | Liabilities & reporting (B5) | **Complete** |
-| 10 | Remainder (B6) | Not started |
+| 10 | Remainder (B6) | **In progress** — profit-to-cash done |
 
 ## Isolated environment — now available, with limits
 
@@ -3004,6 +3004,108 @@ before touching routes or components — this Next.js version differs from
 training data.
 
 ---
+
+---
+
+## Phase 10 — Remainder (B6) · IN PROGRESS
+
+B6 is the P2/P3 list: reports and conveniences, not correctness defects. It is
+worked through by value to a one-shop owner, not top to bottom, and some of it
+is deliberately **not** built — see "Not building" at the end.
+
+### First, a correction
+
+This file's own next-step note said the Delivery "Report" tab "reads dead
+legacy columns and shows Received 0.000 against lifetime Pending". **It did,
+and it does not any more** — Phase 8 rewrote it to read the settlement ledger.
+Verified today against production: 33 delivery payout rows totalling 801,823
+fils (Beanz 344,773 · Talabat 286,936 · Keeta 170,114) are what the tab now
+reports, and Jahez, which the audit found had never paid, correctly shows none.
+The note was carried over from the roadmap's P3 list without re-checking it.
+
+That is the second claim in this file corrected by re-measuring rather than
+re-reading (the other being the `importsCount` check in B5-3b). Both were mine.
+
+### B6-1 — from profit to cash
+
+The audit turned on one question: the Profit report said one thing and the
+Money page said another, and **both were right**. Without a statement joining
+them the owner is left picking which number to believe, and the whole
+remediation does not fix that by itself — it makes each side correct and leaves
+the gap between them unexplained.
+
+The November 2026 shape, read from production: revenue 1,002,050 fils of which
+**only 39,500 was cash in the till**; expenses 600,000 recognised against
+**865,000 actually paid**; stock 484,630 received against **289,955 paid for**;
+746,756 of settlement payouts banked. Net change in money: **−368,699**.
+
+The statement that falls out:
+
+```
+Net profit for the period                 −234.946
+Sales counted but not yet in the bank      −35.794
+Stock paid for vs stock used up           +167.041
+Bills charged vs bills paid               −265.000
+Your own money in and out                   +0.000
+Other money movements                       +0.000
+Change in money you hold                  −368.699
+   held at the start 79.863 → at the end −288.836 BHD
+```
+
+#### It closes by construction, and that is the design
+
+Each line is `what cash did − what profit said` for one category, and the
+categories partition both sides:
+
+```
+netProfit = R − C − E − F − L + O
+Δcash     = S + K + X + Cap + Oth
+
+sales = S − (R − F)   stock = K + C + L   expenses = X + E
+capital = Cap         other = Oth − O
+
+netProfit + Σlines = S + K + X + Cap + Oth = Δcash
+```
+
+So the residual is zero **whenever the cash partition is exhaustive**, which
+makes a non-zero residual a finding rather than rounding noise: it means the
+opening and closing balances disagree with the movements between them. It is
+shown in an amber notice, never absorbed. Opening and closing come from
+`getBalanceAsOf`, deliberately not from summing the period's own movements, so
+the two really are independent and the check has something to catch.
+
+A source type the bridge does not have a line for still lands in "Other" — the
+total stays right — but it is **named** underneath, because money moving for a
+reason the statement cannot describe should not pass in silence. Untagged
+movements (anything predating B2-3) are expected and are not named.
+
+An identity test asserts the whole construction over arbitrary figures: if a
+line is ever added, removed or mis-signed, it fails whatever the numbers are.
+
+#### Files
+
+- **New:** `src/lib/calculations/cash-bridge.ts` + test,
+  `src/services/cash-bridge.ts` + test,
+  `src/features/profit/cash-bridge-view.tsx`.
+- **Modified:** `src/repositories/cash-movements.ts`
+  (`listCashMovementsBetween`), `src/app/(owner)/owner/profit/page.tsx`,
+  `src/features/profit/profit-report-view.tsx`.
+- **Migrations:** none.
+
+It sits at the foot of the **Profit** page, not under Money: profit is where
+the confusing figure is, and the answer to "but the bank says otherwise"
+belongs beside it rather than in a section the owner would have to know to go
+looking for. The page computes the profit report once and hands it to
+`getCashBridge`, so the most expensive read in the application does not run
+twice.
+
+#### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings)
+  · **645 tests in 62 files pass** (16 new) · `next build` compiles 91 pages ·
+  rendered and read at 900px with no console errors.
+- The November reconciliation above is a test fixture, every figure of it read
+  from production today.
 
 ## Next step
 

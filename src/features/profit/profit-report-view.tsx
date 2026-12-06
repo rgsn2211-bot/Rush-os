@@ -4,6 +4,8 @@ import { formatFils } from "@/lib/calculations/currency";
 import { Card } from "@/components/ui/card";
 import { MetricCard } from "@/components/ui/metric-card";
 import { CoverageWarning } from "./coverage-warning";
+import { CashBridgeView } from "./cash-bridge-view";
+import type { CashBridge } from "@/lib/calculations/cash-bridge";
 
 const GREEN = "var(--color-rush-green, #1a7f4b)";
 const RED = "var(--color-rush-red, #c0392b)";
@@ -52,7 +54,13 @@ function SectionCard({
 const TH = "text-ink-3 px-4 py-2.5 text-xs font-semibold uppercase";
 const TD = "px-4 py-2.5 text-sm";
 
-export function ProfitReportView({ report }: { report: ProfitReport }) {
+export function ProfitReportView({
+  report,
+  bridge,
+}: {
+  report: ProfitReport;
+  bridge: CashBridge;
+}) {
   const { revenue, coverage, cogs, losses, costing, fees, otherPl, summary } =
     report;
   const net = summary.netProfitFils;
@@ -523,6 +531,9 @@ export function ProfitReportView({ report }: { report: ProfitReport }) {
           </SectionCard>
         </div>
       </div>
+
+      {/* Last: the answer to "but the bank says otherwise" */}
+      <CashBridgeView bridge={bridge} />
     </div>
   );
 }

@@ -118,6 +118,30 @@ export async function listPlMovementsBetween(
   return data.map(toCashMovement);
 }
 
+/**
+ * Every cash movement in the window, both accounts, whatever posted it.
+ *
+ * `listPlMovementsBetween` takes only the ones flagged as affecting profit.
+ * The profit-to-cash bridge needs the rest as well — the whole point is the
+ * money that moved without touching the P&L.
+ */
+export async function listCashMovementsBetween(
+  db: SupabaseClient,
+  fromInclusive: string,
+  toExclusive: string,
+): Promise<CashMovement[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("cash_movements")
+        .select("*")
+        .gte("occurred_on", fromInclusive)
+        .lt("occurred_on", toExclusive),
+    ),
+  );
+  return data.map(toCashMovement);
+}
+
 export async function deleteCashMovement(
   db: SupabaseClient,
   id: string,
