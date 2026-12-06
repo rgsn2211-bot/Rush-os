@@ -31,8 +31,9 @@ Worse than failing: there is one case where new code against an old database
 (`commissionEntries.filter(c => c.channel !== "delivery")`); the new rule asks
 `feeReachesPl(channel, kind)`, which returns `false` when `kind` is `null`.
 Before `20260809` runs, every `fee_kind` is `null`, so the new code would
-silently drop **167,666 fils (167.666 BHD)** of card and BenefitPay processing
-fees out of the P&L and report a *better* profit than the truth.
+silently drop **every** card and BenefitPay processing fee out of the P&L and
+report a *better* profit than the truth — **90,871 fils** of it inside the
+audited 1 Aug – 3 Dec window, **167,666 fils** across all time.
 
 **Therefore: a short maintenance window is mandatory.** Put the app in
 maintenance, back up, run all twenty migrations, deploy, verify, reopen. The
@@ -67,9 +68,17 @@ closed month**: it preserves today's delivery figure exactly and makes the
 correction *possible*. If that 180.000 was really a subscription, **you** re-type
 it as `subscription` and only then does it reduce profit.
 
-What `20260809` does change on day one is the card and BenefitPay side:
-125,909 + 41,757 = **167,666 fils** of processing fees that were invisible now
-reach the P&L. That makes profit *worse* by 167.666 BHD, correctly.
+**And `20260809` changes nothing else either.** I also wrote that it brings
+167,666 fils of card and BenefitPay fees into the P&L for the first time. It
+does not: the *old* rule excluded fees by channel and therefore already
+**included** every card and BenefitPay entry. Verified row by row against
+production — see §4a. The fee line for 1 Aug – 3 Dec is **90,871 fils before the
+migration and 90,871 after**, and the profit figure does not move.
+
+167,666 is simply the total card and BenefitPay fee ever recorded. 90,871 of it
+already sits inside the audited window and is already in the −749.464. The other
+76,795 belongs to **July**, outside that window, where it reduced July's profit
+both before and after.
 
 ---
 
@@ -518,6 +527,102 @@ one-off pass in §9.
 
 ---
 
+## 4a. Reconciling −749.464 BHD with the 167.666 BHD of fees
+
+You asked about an apparent inconsistency between these two numbers. You were
+right to: **I had it wrong, and the error had reached a verification criterion
+in §7 that would have made you halt the deployment for no reason.** Here is the
+whole thing, computed from production read-only.
+
+There are exactly ten recorded fee entries in the database. Every one has both
+period dates — **none is dateless.** Under the old rule a fee reached the P&L if
+its `period_to` fell inside the window and its channel was not `delivery`; under
+the new rule a fee is apportioned across the days of its window and reaches the
+P&L unless it is an `order_commission` on `delivery`. For 1 Aug – 3 Dec 2026:
+
+| Channel | Label | Amount | Window | Old rule | New rule | Δ |
+|---|---|---:|---|---:|---:|---:|
+| benefitpay | Fee | 41,757 | 01 Jul – 31 Jul | 0 | 0 | 0 |
+| card | Processing fee | 35,038 | 01 Jul – 31 Jul | 0 | 0 | 0 |
+| card | Processing fee | 43,771 | 01 Aug – 17 Sep | 43,771 | 43,771 | 0 |
+| card | Processing fee | 9,300 | 17 Sep – 30 Sep | 9,300 | 9,300 | 0 |
+| card | Processing fee | 20,000 | 01 Oct – 31 Oct | 20,000 | 20,000 | 0 |
+| card | Processing fee | 17,800 | 01 Nov – 30 Nov | 17,800 | 17,800 | 0 |
+| delivery | Fixed fee | 18,630 | 16 Jul | 0 | 0 | 0 |
+| delivery | Fixed fee | 24,462 | 01 Jul – 31 Jul | 0 | 0 | 0 |
+| delivery | Commission | 13,300 | 01 Jul – 02 Aug | 0 | 0 | 0 |
+| delivery | Commission | 180,000 | 01 Aug – 01 Dec | 0 | 0 | 0 |
+| | **Total reaching the P&L** | | | **90,871** | **90,871** | **0** |
+
+**Every delta is zero. The profit figure does not move.**
+
+And 90,871 is exactly the "other fees 90,871" line in the audited −749.464
+breakdown, which independently confirms that breakdown:
+
+```
+revenue 4,697,219 − COGS 1,480,274 − expenses 3,310,280
+− delivery fees 269,380 − other fees 90,871 − losses 121,779
++ other P&L (−174,099)                        = −749,464 fils
+```
+
+### So where did 167.666 come from, and what does it actually mean?
+
+**167,666 = 125,909 card + 41,757 BenefitPay = every card and BenefitPay fee
+ever recorded.** Three separate things were true of it, and I collapsed them
+into one wrong claim:
+
+1. **It was never invisible.** The old rule excluded `delivery` only, so card
+   and BenefitPay fees always reached the P&L. My "invisible to the P&L" line
+   belongs to the **delivery** 236,392, not to this.
+2. **90,871 of it is inside the audited window** and already reduced the
+   −749.464. The remaining **76,795** (BenefitPay 41,757 + card 35,038) is
+   **July's**, outside the window — it reduced July, before and after.
+3. **Its one real significance is the deploy-order hazard.** New code on an
+   unmigrated database sees `fee_kind = null`, `feeReachesPl` returns false, and
+   *all* of it drops out: 90,871 missing from the audited window, 167,666 across
+   all time. That is still the reason the maintenance window is mandatory — the
+   hazard is real, its size in the audited period is 90.871 BHD, not 167.666.
+
+### Expected post-migration profit, 1 Aug – 3 Dec
+
+**−749,464 fils (−749.464 BHD). Unchanged.** Nothing in the twenty migrations
+moves it:
+
+| Candidate | Moves profit? | Why not |
+|---|---|---|
+| `20260809` fee kinds | **No** | P&L-neutral on the conservative backfill, proven above |
+| B4-4 apportionment | **No** for this period | Changes *which month* a straddling fee lands in; the period total is identical. All ten windows happen to sit inside single months bar two July ones that fall outside the window entirely |
+| `20260815` net sales rename | **No** | A label. The number is the same |
+| `20260728` three dates | **No** | The P&L keys on `recognised_on`, which is the renamed `spent_on` — same value |
+| Pagination (already deployed? **no**) | **Yes — this is the one** | The +638.472 the app shows today becomes −749.464. That change is the Phase 1 code, not a migration |
+| `20260810` allocations | **No** | Receivables and the balance sheet, not the P&L |
+
+**The one figure that does change on deploy is profit itself, from +638.472 to
+−749.464, and it changes because of pagination.** The fee work is neutral.
+
+### What *would* move it, and must not be done blind
+
+Re-typing the 180,000 Talabat row from `order_commission` to `subscription`
+would put the whole 180,000 into the window (its 01 Aug – 01 Dec span sits
+entirely inside it), taking profit to **−929.464**. Do not do it without the
+statements, and the evidence says it is not a clean subscription:
+
+- Talabat already accrues **264,856** of per-order commission (772,440 gross at
+  31% + 100 fils × 254 orders — verified to the fil against `settlements`).
+  Treating the 180,000 as commission too would double-count, which is exactly
+  why `order_commission` on delivery is excluded.
+- A 25 BHD/month subscription across 01 Aug – 01 Dec is **100,000–125,000 fils**
+  depending on how the months are counted. The row is **180,000**. So
+  **55,000–80,000 of it is something else.**
+
+The right move is therefore not to reclassify the row but to **split** it once
+the Talabat statements are in hand — one `subscription` entry for the verified
+monthly charge and the remainder typed for what it turns out to be.
+`platform_invoices` plus per-kind fee entries supports exactly that, and the
+staging rehearsal below exercises it.
+
+---
+
 ## 5. The twenty pending migrations
 
 **Count confirmed against production, read-only:** 37 applied in production, 57
@@ -586,7 +691,7 @@ needs no window of its own.
 | `20260807` `sales_date` | **0 settlements need it** | Already correct; the migration is a no-op on live data |
 | `20260808` rate snapshots | 284 delivery lines | Snapshot = the rate actually used at accrual, not today's rate |
 | `20260808`/`20260810` dates | 10 commissions, 177 payouts already dated | Both no-ops |
-| `20260809` `fee_kind` | delivery Commission 193,300 + Fixed fee 43,092 → `order_commission`; card Processing 125,909 + BenefitPay Fee 41,757 → `processing` | Simulated read-only. Delivery total = **236,392**, matching the roadmap exactly, and it stays out of the P&L. Card/BenefitPay **167,666** newly reaches the P&L |
+| `20260809` `fee_kind` | delivery Commission 193,300 + Fixed fee 43,092 → `order_commission`; card Processing 125,909 + BenefitPay Fee 41,757 → `processing` | Simulated read-only. Delivery total = **236,392**, matching the roadmap, and it stays out of the P&L exactly as before. Card/BenefitPay **167,666** also reaches the P&L exactly as before — the migration is **P&L-neutral**; see §4a |
 | `20260810` `retired_fils` | **560 settlements get 0** | Correct: nothing has been allocated yet. This is the value that makes the §9 pass necessary |
 
 **The `fee_kind` backfill is deliberately conservative.** An unlabelled delivery
@@ -734,9 +839,9 @@ Run these and compare against the figures from stage 2.5:
 
 1. **Profit, 1 Aug – 3 Dec, must still read −749.464 BHD.** If it moved, the
    migration moved a closed month and you stop.
-2. **Card and BenefitPay fees must now appear in the P&L** — profit should be
-   **167.666 BHD worse** than before for the affected periods, and no other line
-   should move. This is the one intended change.
+2. **The fee line must be unchanged.** Recorded fees for 1 Aug – 3 Dec must read
+   **90,871 fils** before and after. If this moves, something re-typed a fee and
+   you stop. (It is *not* expected to get 167.666 BHD worse — see §4a.)
 3. **Delivery commission must be unchanged.** `20260809` must not move it.
 4. **Register and bank balances unchanged** (−41.429 / −247.407). No migration
    touches the ledger.
@@ -771,8 +876,7 @@ These were **reporting** defects. The underlying rows were always right.
 |---|---|---|
 | COGS and losses truncating at 14 August | **1,387.936 BHD** of reported profit | Phase 1 pagination. Profit goes from +638.472 to −749.464 |
 | `pos_sales_rows` truncating at 1,000 of 2,728 | per-product attribution | Phase 1 |
-| Card and BenefitPay fees invisible to the P&L | **167.666 BHD** | `20260809` + `feeReachesPl` |
-| Fees bucketed wholly into `period_to` | month-boundary distortion | `20260807` / B4-4 |
+| Fees landing wholly in the month their period *ended* | month-boundary distortion, and the whole-period total unchanged | `fee-apportionment.ts` / B4-4 |
 | Lifetime figures shown in period-looking tables | all Money and Delivery pages | B4-4 date filters |
 | Delivery "Report" tab reading dead columns, Received 0.000 | the whole tab | Phase 8 |
 | "Gross sales" that was really net | a label on every report | `20260815` |
@@ -920,7 +1024,7 @@ production. Nothing happens until you say so.
 | Risk | Severity | Mitigation |
 |---|---|---|
 | **Four renames break whichever side is behind** | **High** | Maintenance window, §7 stage 3–4. Do not split migrate and deploy |
-| **New code on an unmigrated DB silently drops 167,666 of fees** | **High** | Same window. This one fails *quietly*, which is why the window is not optional |
+| **New code on an unmigrated DB silently drops every card/BenefitPay fee** | **High** | Same window — 90,871 inside the audited period, 167,666 all time. This one fails *quietly*, which is why the window is not optional |
 | No down-migrations | Medium | Nothing is destructive; backup with a **verified** restore, §7 stage 2 |
 | 20 migrations in one run | Medium | Each is transactional; stop on the first failure, do not retry blindly |
 | `20260625` was edited post-apply | Low | Guarded by an `IF EXISTS … RETURN`; `db push` matches on version. Verified both ways |
