@@ -3640,3 +3640,69 @@ and `next build` ✓ compiled successfully with 92 pages generated.
 
 No production migration was applied, no production record was modified, nothing
 was merged and nothing was deployed.
+
+---
+
+## Staging rehearsal — 2026-12-06
+
+Owner instructions: **`docs/audit/STAGING-SETUP.md`**. Tooling:
+`scripts/staging.sh` (`rehearse | migrate | verify | allocate-preview |
+corrections | backup-restore | cap-check`), `supabase/staging-seed.sql`,
+`supabase/staging-verify.sql`, `supabase/staging-corrections-preview.sql`,
+`scripts/staging-cap-check.mjs`.
+
+### A privilege escalation was found and fixed (`20260817`)
+
+`is_owner()` and `is_pos_manager()` — the functions every RLS policy is written
+in terms of — were `SECURITY DEFINER` with `search_path = public` and read
+`profiles` unqualified. Postgres searches the temporary schema first unless
+`pg_temp` is named, so a temp table called `profiles` made any caller the owner.
+Demonstrated on the seeded database as a worker: nothing visible, three
+statements, then every settlement, expense and cash movement. Not reachable
+through PostgREST, which runs no DDL, but reachable by anything that can run SQL
+as `authenticated`. Fixed by naming `pg_temp` last, with the exploit kept as a
+regression test and a guard that fails any future definer function written the
+unsafe way. Two older functions (`handle_new_user`, `promote_first_user`) had no
+`search_path` at all and are fixed in the same migration.
+
+The earlier review said two `SECURITY DEFINER` functions exist. There are six —
+the security pass had been scoped to the migrations this remediation added.
+
+### Two more review claims corrected
+
+- "284 delivery lines get rate snapshots": they get the accrued **fee**
+  backfilled, while `commission_bps` stays NULL on history, because the
+  platform's rate at the time was never recorded and a line's single fee figure
+  cannot be split back into a percentage and a per-order fee without inventing
+  one of them.
+- SQL case count: 201 cases in 18 files, not 186 in 16.
+
+### Rehearsal result
+
+Seeded at production's shape and at the schema production actually has, then
+migrated:
+
+- 22 migrations apply cleanly.
+- `20260810`'s allocation backfill replayed **183 receipts, 0 fils unplaced**.
+- **29 verification checks pass**, including the four renames (present under the
+  new name, absent under the old), the `fee_kind` mapping against production's
+  real labels, the fee line **unchanged both ways**, one bank movement per
+  payout with none duplicated, and `expense_edits` refusing both an update and a
+  delete.
+- Backup restores with no errors, all 13 tables matching.
+- 201 SQL cases in 18 files; 703 tests in 67 files; typecheck clean;
+  `next build` green.
+
+### Still outstanding, and it needs the owner
+
+A staging Supabase project. The 1,000-row PostgREST cap, real JWT
+authentication, an end-to-end run of the app and Postgres 17.6 cannot be tested
+on the local plain-Postgres cluster. Steps are in `STAGING-SETUP.md`; no
+service-role key or management token is required or will be requested.
+
+### Exact next step
+
+Wait for the staging project's connection string and anon key, then
+`scripts/staging.sh migrate && verify && cap-check`, create the three logins and
+hand over a preview URL. Phase 5 (Part A historical corrections) and the Talabat
+split stay skipped pending separate explicit approval.

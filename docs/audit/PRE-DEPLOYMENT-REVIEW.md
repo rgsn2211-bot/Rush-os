@@ -137,7 +137,7 @@ build, reason given.
 | 6 | Audit figures are benchmarks, not hardcoded targets | **Done** | Every benchmark recomputed independently in SQL at verification time, including today |
 | 7 | No double-counting | **Done** | Six assertions, one per risk — see §3 |
 | 8 | Separate branch, phased commits, tests per phase | **Done** | 25 commits on `claude/sharp-brown-1s3zrd`, one per task, tests green before each |
-| 9 | Migrations tested in an isolated environment | **Partial** | Plain Postgres cluster (`scripts/dev-db.sh`), all 57 migrations replayed from scratch, 186 SQL cases green. **No PostgREST, no Auth/JWT, Postgres 16 vs production 17.6.** Full Supabase integration testing remains outstanding — §7 |
+| 9 | Migrations tested in an isolated environment | **Partial** | Plain Postgres cluster (`scripts/dev-db.sh`), all 57 migrations replayed from scratch, 201 SQL cases green. **No PostgREST, no Auth/JWT, Postgres 16 vs production 17.6.** Full Supabase integration testing remains outstanding — §7 |
 | 10 | Production stays read-only through development | **Done** | Zero writes to production. Verified: 37 migrations applied in production, unchanged |
 
 ### Part B1 — Pagination
@@ -207,7 +207,7 @@ build, reason given.
 | B4-1 **historical payouts allocated** | **Done** | `20260810`'s own `DO $backfill$` block, replayed oldest-first inside the migration transaction. Plus `20260816` for preview, re-run and the money guard — see finding 2 |
 | B4-2 typed fee kinds reaching profit | **Done** | `20260809`; `feeReachesPl` is the single rule |
 | B4-2 `platform_invoices` entity | **Done** | Status derived from its lines, never stored |
-| B4-3 rate snapshot on delivery lines | **Done** | `20260808`, 284 lines backfilled |
+| B4-3 rate snapshot on delivery lines | **Done** | `20260808`. The columns exist and are snapshotted from now on; the backfill fills the accrued **fee** on 284 historical lines, and leaves `commission_bps` NULL on them — see §5 |
 | B4-3 effective-dated `delivery_platform_rates` | **Done** | `platform_rate_on(platform, date)` |
 | B4-3 recompute-commission-for-a-period with preview | **Done** | Fixes the Beanz 12.5%-vs-10% gap |
 | B4-3 keep accrual and receipt in separate fields | **Done** | `accrued_fee_fils` vs `retired_fils`; the overwrite is gone |
@@ -400,22 +400,67 @@ purchase marked paid by bank set `is_paid = true`, posted no cash movement, and
 had already deleted the prior one — permanently "paid", never debiting the bank,
 gone from payables forever.
 
-**186 SQL test cases across 16 files**, all green after
+**201 SQL test cases across 18 files**, all green after
 `scripts/dev-db.sh reset` replayed all 57 migrations from scratch.
 
 ### Security
 
-**Two `SECURITY DEFINER` functions exist, and both are now hardened.**
+> **Corrected after the staging rehearsal.** This section first said two
+> `SECURITY DEFINER` functions exist. **There are six.** I had scoped the search
+> to the migrations this remediation added, and the four older ones — three of
+> them from the very first migration — were never in the result set. Two of
+> those four are the functions **every RLS policy in the database is written in
+> terms of**, and both were unsafe. The finding below is therefore more serious
+> than what I originally reported, and the fix is in a migration of its own
+> (`20260817_definer_search_path.sql`).
 
-- `platform_rate_on` already had `SET search_path = public, pg_temp` plus
-  `REVOKE … FROM PUBLIC` / `GRANT … TO authenticated`.
-- `covering_restatement` had `SET search_path = public` — **without `pg_temp`**.
-  That is a real privilege-escalation vector, not a theoretical one: Postgres
-  searches the temporary schema **first** unless it is explicitly named, so any
-  authenticated user could have created a temp table called `cost_restatements`
-  and had a definer-rights function read it instead of the real one. Naming
-  `pg_temp` **last** puts it after `public`, where it can shadow nothing. Fixed
-  in this review (`20260806_cost_restatement.sql`).
+**Six `SECURITY DEFINER` functions exist. Four were unsafe. All six are now
+hardened.**
+
+| Function | Was | Now |
+|---|---|---|
+| `is_owner()` | `search_path = public` | `public, pg_temp` |
+| `is_pos_manager()` | `search_path = public` | `public, pg_temp` |
+| `handle_new_user()` | no `search_path` at all | `public, pg_temp` |
+| `promote_first_user()` | no `search_path` at all | `public, pg_temp` |
+| `covering_restatement()` | `search_path = public` | `public, pg_temp` |
+| `platform_rate_on()` | already `public, pg_temp` | unchanged |
+
+Postgres searches the temporary schema **first** unless `pg_temp` is named
+explicitly, and `authenticated` holds `TEMPORARY` on the database. So a signed-in
+user could create a temp table called `profiles`, give themselves a row saying
+`role = 'owner'`, and `is_owner()` — running with the definer's rights, reading
+`profiles` unqualified — would read the forged table instead of the real one.
+Since `is_owner()` is the predicate behind the RLS policies on settlements,
+expenses, cash movements, purchases and the rest, that is not one function
+compromised; it is the whole permission model.
+
+**Demonstrated, not theorised.** On the seeded staging database, as a worker:
+
+```
+before:  settlements 0   expenses 0   cash_movements 0
+  create temp table profiles (id uuid primary key, role text, display_name text);
+  insert into profiles values (<worker uuid>, 'owner', 'x');
+after:   settlements 804 expenses 40  cash_movements 497
+```
+
+After the fix the same three statements return `false`, then 0, 0, 0.
+
+**Honest reach.** This is *not* exploitable through PostgREST, which never runs
+`CREATE TEMP TABLE` — so a worker with only the app and an anon key could not
+have used it. It was open to anything able to run arbitrary SQL as
+`authenticated`: a leaked connection string, a future RPC that takes SQL, a SQL
+console session, a database user provisioned for reporting. The right way to
+read it is that the database's permission model was depending on PostgREST's
+narrowness rather than on its own grants.
+
+`pg_temp` is named **last**, after `public`, so it can shadow nothing. The
+migration also carries a `DO` guard that **fails the migration** if any
+`SECURITY DEFINER` function in `public` is ever created without `pg_temp` in its
+search path, and the exploit above is kept as a regression test
+(`supabase/tests/definer_search_path.sql`, 3 cases) — including a case asserting
+that `pg_temp` is last and not first, since `pg_temp, public` would reintroduce
+the hole while looking fixed.
 
 Everything else is `SECURITY INVOKER`, so RLS applies to it.
 
@@ -726,7 +771,7 @@ needs no window of its own.
 | `20260728` `paid_on` | 40 expenses, **23 get a `paid_on` that differs from `recognised_on`** | Reads each expense's own movement date; the arrears case differs by up to 12 weeks. The naive version was proved to fail |
 | `20260804` cost history | 206 purchase items + 9,710 usage rows | Reconstructs what is derivable; marks the rest pre-history |
 | `20260807` `sales_date` | **0 settlements need it** | Already correct; the migration is a no-op on live data |
-| `20260808` rate snapshots | 284 delivery lines | Snapshot = the rate actually used at accrual, not today's rate |
+| `20260808` rate snapshots | 284 delivery lines get `accrued_fee_fils`; `commission_bps` / `fixed_fee_fils` stay **NULL** on history | **Corrected after the rehearsal** — I first wrote that these lines get rate snapshots. They do not, and cannot: the platform's rate at the time was never recorded, and a line's single fee figure cannot be split back into a percentage and a per-order fee without inventing one of them. What is backfilled is the fee that was actually accrued, which is the number the reports need. A NULL rate on a historical line means "not recorded", honestly; lines accrued from now on carry both |
 | `20260808`/`20260810` dates | 10 commissions, 177 payouts already dated | Both no-ops |
 | `20260809` `fee_kind` | delivery Commission 193,300 + Fixed fee 43,092 → `order_commission`; card Processing 125,909 + BenefitPay Fee 41,757 → `processing` | Simulated read-only. Delivery total = **236,392**, matching the roadmap, and it stays out of the P&L exactly as before. Card/BenefitPay **167,666** also reaches the P&L exactly as before — the migration is **P&L-neutral**; see §4a |
 | `20260810` `retired_fils` | **560 settlements get 0** | Correct: nothing has been allocated yet. This is the value that makes the §9 pass necessary |
@@ -765,7 +810,7 @@ What makes that acceptable:
 npm run typecheck   clean
 npm run lint        0 errors, 3 warnings (all pre-existing)
 npm run test        703 tests in 67 files — all pass
-scripts/dev-db.sh test   186 SQL cases in 16 files — all pass
+scripts/dev-db.sh test   201 SQL cases in 18 files — all pass
                          (after a full reset replaying all 57 migrations)
 next build          ✓ Compiled successfully — 92 pages generated
 ```
@@ -776,6 +821,19 @@ build-time warnings are Google-font fetches, which are warnings and not errors.
 ---
 
 ## 7. Supabase integration testing, backup, migration and deployment
+
+> **Update, 2026-12-06 — stage 1 is now tooled and rehearsed.** Everything in
+> stage 1 below has been automated and run end to end against a
+> production-shaped database: `scripts/staging.sh`
+> (`rehearse | migrate | verify | allocate-preview | corrections |
+> backup-restore | cap-check`), with 29 verification checks, a backup/restore
+> check and a PostgREST row-cap check. The owner-facing steps — what you create,
+> what you hand over and what you click — are in
+> **`docs/audit/STAGING-SETUP.md`**, which supersedes the prose of stage 1 here.
+> The rehearsal found a **privilege escalation in `is_owner()` /
+> `is_pos_manager()`**, now fixed (`20260817`); see §3's Security subsection.
+> What still needs a real Supabase project: PostgREST's 1,000-row cap, JWT
+> authentication, Postgres 17.x, and an end-to-end run of the app.
 
 ### Stage 0 — before you book the window (no downtime, do this first)
 
