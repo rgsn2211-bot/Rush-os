@@ -24,7 +24,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 7 | Cost restatement (B3-2) | **Complete** |
 | 8 | Delivery platform accounting (B4) | **Complete** |
 | 9 | Liabilities & reporting (B5) | **Complete** |
-| 10 | Remainder (B6) | **In progress** — cash bridge, channel profit, trend, shelf money done |
+| 10 | Remainder (B6) | **Complete** |
 
 ## Isolated environment — now available, with limits
 
@@ -3007,7 +3007,7 @@ training data.
 
 ---
 
-## Phase 10 — Remainder (B6) · IN PROGRESS
+## Phase 10 — Remainder (B6) · COMPLETE
 
 B6 is the P2/P3 list: reports and conveniences, not correctness defects. It is
 worked through by value to a one-shop owner, not top to bottom, and some of it
@@ -3475,20 +3475,99 @@ the decision is the owner's.
   (506 days of cover, 253,223 of excess) so a change to the arithmetic has to
   explain itself against a real item.
 
+### B6-5 — What is deliberately not being built · DONE
+
+The B6 list closes here rather than trailing off. Every P2/P3 item the roadmap
+named has a verdict below, and where a verdict is "cannot", the reason was
+re-measured against production today rather than carried forward from the
+roadmap's own prose.
+
+#### Built, and where
+
+| Roadmap item | Where it landed |
+|---|---|
+| Profit-to-cash reconciliation | B6-1, the cash bridge on the Profit page |
+| Cash flow statement | B6-1, plus the existing Money → Cash Flow |
+| Channel and platform profitability | B6-2 |
+| Month and year comparisons | B6-3, `/owner/profit/trend` |
+| Slow-moving and overstock alerts | B6-4 |
+| Inventory turnover | B6-4, as days of cover per item |
+| Automated reconciliation checks | B5-2c bank reconciliation, Money → Adjust Balances, and the cash bridge's residual |
+| Delivery "Report" tab | Phase 8 — the roadmap's P3 entry was already out of date |
+
+**Inventory turnover is deliberately reported as days of cover, not a ratio.**
+The shop holds 1,001.148 BHD of stock against 311.858 of 30-day COGS — 3.2
+months on hand, a turnover near 3.7× a year. That single number is an
+abstraction a café owner cannot act on. "28 bags of white chocolate powder
+will last about a year and five months, and 253.223 BHD of it is more than
+you can use" is the same arithmetic pointed at a decision. Two thirds of the
+shop's entire stock value sits in the thirteen items B6-4 lists.
+
+**Year-on-year comparison is not built because there is no prior year.** The
+first closing is 2026-07-01. The trend takes up to twelve months and will
+show a second year when one exists; nothing needs changing then.
+
+#### Not built, with the reason
+
+- **Full balance sheet.** The pieces exist — two cash accounts, stock value,
+  payables, owner capital — and assembling them into a statement would need
+  fixed assets, accumulated depreciation and an equity roll-forward that the
+  shop records nowhere. A balance sheet with an invented equity line is worse
+  than none, and the owner's real question ("what do I have, what do I owe")
+  is answered by Money → Overview and Money → Money Out already.
+- **Budget vs actual.** There is no budget. Building the comparison would mean
+  building budget entry first, and on a five-month-old shop whose revenue has
+  moved 44% a budget set from this history would be a guess compared against
+  itself. The trend's break-even line answers the same question from the
+  shop's own numbers, with nothing to maintain.
+- **Exports.** Deferred, not refused: the figures that matter are now correct,
+  and an export of wrong numbers was the thing worth avoiding. Worth building
+  when an accountant actually asks for a file, because the format they want
+  decides the work.
+- **Document attachments.** Storage, upload limits, retention and a permission
+  model for a feature whose only use so far is "keep the supplier invoice".
+  Not worth it against the rest of this list for a one-shop owner.
+- **Discount profitability — cannot be derived from what is recorded.**
+  Verified today: 903.071 BHD of discounts across all 157 approved days, held
+  as **one `discount_fils` total per day** on `daily_closings`.
+  `pos_sales_rows` carries `qty_sold` and `amount_fils` per item and **no
+  discount column at all**, so there is no per-product or per-reason split to
+  report. Any breakdown would be apportionment presented as measurement. The
+  day total is already surfaced on the Profit page, labelled as sitting inside
+  net sales.
+- **Supplier price history — blocked by coverage, and the fix is data entry.**
+  Verified today: **27 of 105 live purchases carry a `supplier_id`**, across 8
+  suppliers. A price-per-supplier-over-time chart on 26% coverage would show
+  gaps that read as "this supplier stopped selling it" when they mean "nobody
+  filled the field". The per-item cost history built in B3-3 already shows
+  every purchase's converted cost per base unit with the average before and
+  after, which is the part of the question that can be answered honestly from
+  the data. Making supplier mandatory on new purchases would unblock the rest
+  — a one-line validator change, left for the owner to decide because it makes
+  the worker's form stricter.
+- **Recipe-cost history over time.** The inputs exist (`inventory_cost_history`
+  per item, recipe lines per product), so a product's cost on a past date is
+  derivable. Not built because no page asks the question yet, and B3-2's
+  restatement already answers the version that affects money: what a past
+  period's COGS would have been at a corrected cost.
+
 ## Next step
 
-**Phase 10 (B6), continued.** Done so far: B6-1 profit-to-cash bridge, B6-2
-channel and platform profitability, B6-3 month-by-month trend. The Delivery
-"Report" tab needed nothing — Phase 8 had already fixed it (see the correction
-at the head of Phase 10).
+**Every software phase the owner approved is now complete.** Phases 1-4 and
+6-10 are built, tested and pushed; Phase 5 (Part A historical corrections) is
+the only one outstanding and is deliberately skipped, pending the owner's
+separate explicit approval.
 
-Remaining:
+There is no further software work queued. What remains is the owner's to
+decide, and it is the list under "Outstanding before production" below —
+migrations first, then integration testing, then deployment. **Phase 5 runs
+after those**, so the historical corrections are made with the software that
+records them properly.
 
-1. **Record what is deliberately NOT being built, and why**, so the B6 list is
-   closed rather than abandoned: full balance sheet, budget-vs-actual, exports,
-   document attachments, discount profitability (the POS file does not capture
-   per-discount data), and supplier price history (blocked — most purchases
-   carry no `supplier_id`, recorded in B3-1). That closes Phase 10.
+One small thing only the owner can decide: making `supplier_id` **required**
+on new purchases. A one-line validator change; it makes the worker's form
+stricter, and it is the only thing standing between the shop and supplier
+price history (B6-5).
 
 **Phase 5 (Part A historical corrections) stays skipped** pending separate
 explicit approval. Its three A1 corrections, the A2 per-day cash-count review,
