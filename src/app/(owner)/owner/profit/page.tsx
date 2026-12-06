@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { TrendingUp } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
 import { requireOwner } from "@/lib/auth";
 import { resolvePeriod } from "@/lib/dates";
@@ -27,11 +29,18 @@ export default async function ProfitPage({
         title="Profit Reports"
         subtitle="Revenue, COGS, expenses and net profit for any period"
       />
-      <div className="mb-5">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <PeriodPicker
           fromInclusive={period.fromInclusive}
           toInclusive={period.toInclusive}
         />
+        <Link
+          href="/owner/profit/trend"
+          className="text-ink-2 inline-flex items-center gap-1.5 text-sm hover:underline"
+        >
+          <TrendingUp size={16} />
+          Month by month
+        </Link>
       </div>
       <ProfitReportView report={report} bridge={bridge} />
     </div>

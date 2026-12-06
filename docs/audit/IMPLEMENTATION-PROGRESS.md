@@ -24,7 +24,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 7 | Cost restatement (B3-2) | **Complete** |
 | 8 | Delivery platform accounting (B4) | **Complete** |
 | 9 | Liabilities & reporting (B5) | **Complete** |
-| 10 | Remainder (B6) | **In progress** — profit-to-cash done |
+| 10 | Remainder (B6) | **In progress** — cash bridge, channel profit, trend done |
 
 ## Isolated environment — now available, with limits
 
@@ -3207,22 +3207,155 @@ no cost-per-order column, so nothing on screen appears not to subtract.
   rendered at 1000px with no console errors.
 - Every figure in the table above was read from production today.
 
+### B6-3 — Month by month · DONE
+
+The audit's blunt finding was a **44% slide**: July 2026 took 1,794.313 BHD,
+November 1,002.050, while fixed costs sat near 705 a month. Nothing in the shop
+showed it. Every page in Rush OS answers for one period at a time, so a decline
+that steep could run for five months without appearing anywhere — and did.
+
+`/owner/profit/trend`, linked from the Profit page beside the period picker.
+Six months by default, 3 / 6 / 12 selectable, capped at twelve.
+
+#### The figures it reports today (read from production, 2026-12-06)
+
+| Month | Revenue | vs prev | Per day | Needed | Net profit |
+|---|---:|---:|---:|---:|---:|
+| Jul 2026 | 1,794.313 | — | 57.881 | 1,456.028 | **+209.728** |
+| Aug 2026 | 1,428.630 | −20.4% | 46.085 | 1,256.952 | **+110.341** |
+| Sep 2026 | 1,159.269 | −18.9% | 38.642 | 1,354.816 | −126.437 |
+| Oct 2026 | 1,009.230 | −12.9% | 32.556 | 1,126.623 | −75.419 |
+| Nov 2026 | 1,002.050 | −0.7% | 33.402 | 1,260.806 | −149.509 |
+| Dec 2026 | 140.970 | — | 35.243 | 719.274 | −370.821 |
+
+Two things in that table are not in any other report:
+
+- **Revenue per trading day stopped falling in October.** 57.881 → 32.556 is
+  the real decline; 32.556 → 33.402 → 35.243 is three months flat to slightly
+  up. The monthly column says December is down 85.9%, which is four days of a
+  month against thirty of the one before — a calendar, not a business.
+- **November's break-even rose while its revenue did not.** 1,126.623 in
+  October against 1,260.806 in November on almost identical revenue, because
+  November's contribution margin fell from 64.3% to 57.8% (128.492 of count
+  shrinkage and the heaviest delivery month, 94.563 of commission).
+
+#### Break-even is derived, and it took two attempts to derive it honestly
+
+There is no "fixed costs" setting to keep up to date and no list of which
+expense categories count as fixed. Each month's break-even comes from its own
+numbers.
+
+The first version divided **expenses alone** by the contribution margin. On
+real data the column then contradicted the column beside it: September showed
+1,159.269 of revenue against 1,074.112 "needed" — comfortably above — on a row
+whose own net profit read **−126.437**. The 171.771 bank write-off and 9.727 of
+shrinkage were in the profit and in no expense line.
+
+The fix takes the costs to cover **out of the profit** rather than re-summing
+them:
+
+```
+contribution   = revenue − COGS − fees
+costs to cover = contribution − net profit
+break-even     = costs to cover × revenue / contribution
+```
+
+That is exact, needs no list of which lines count, and holds the two columns in
+agreement by construction — revenue at or above break-even if and only if
+profit is at or above zero. A line added to the P&L later is picked up with no
+change here. Proved able to fail: restoring the expenses-only divisor fails two
+tests, reporting 1,074,112 where 1,354,816 is right.
+
+The earlier precision note still stands and still has its own guard — break-even
+is computed from the fils, never from `contributionMarginBps`, because dividing
+by a rate already rounded to basis points puts 1,400,000 out by 93 fils.
+
+#### A month still running is marked, not compared
+
+`partial` is set by the service (`periods[i].toInclusive > endingOn`), and it
+changes three things on the page: the row says "4 days so far", its
+month-on-month change is suppressed rather than shown as −85.9%, and the
+headline change across the period is measured **between whole months only** —
+"Revenue fell 44.1% between Jul 2026 and Nov 2026", the audit's own finding,
+instead of the −92.1% that measuring four days of December against a whole July
+produces. Every figure for the part-month is still reported; what is withheld
+is the comparison that would be false.
+
+#### Found only by rendering it
+
+Three defects survived green tests and were caught by screenshotting the page
+with real figures:
+
+1. The September contradiction above — visible the moment real months with real
+   write-offs were in the table, invisible in fixtures where profit was a
+   derived constant.
+2. **"2 of 6 monthsmade a profit"** — the leading space of a JSX text node that
+   follows an expression was dropped in the build. Same class as the
+   coverage-warning grammar bug: a sentence stitched from fragments across
+   lines. Rewritten as whole template strings, which cannot lose a space.
+3. **"Revenue fell −44.1%"** — a double negative. `pctChange` is signed for a
+   column where the sign is the only thing carrying direction; `pctSize` is
+   unsigned for a sentence that already says "fell" or "rose".
+
+#### Two display decisions
+
+- **Two scales, never one.** Revenue near 1,794.313 and a net loss near 370.821
+  are different measures of different size. The revenue bar is a magnitude bar
+  in one hue scaled to its own column; the profit bar diverges green/red about
+  a neutral centre, scaled to its own. One shared axis would flatten the profit
+  column to nothing and imply a comparison that does not exist.
+- **The two bar columns are hidden below `sm`.** They carry no readable value,
+  and on a 390px screen they were the only columns consuming width without a
+  number in them. The table still scrolls horizontally on a phone, which is
+  what all twenty-three tables in this app do; no number is hidden.
+
+#### Files
+
+- **New:** `src/lib/calculations/trend.ts` + test (18),
+  `src/services/trend.ts` + test (9),
+  `src/features/profit/trend-view.tsx`,
+  `src/app/(owner)/owner/profit/trend/page.tsx`.
+- **Modified:** `src/app/(owner)/owner/profit/page.tsx` (the link).
+- **Migrations:** none.
+
+#### One deliberate cost
+
+`getTrend` runs **a full `getProfitReport` per month**, in parallel, rather
+than one query grouped by month. The report is not a sum of columns — it reads
+the usage ledger for COGS, apportions recorded fees across the days they cover,
+nets restatements and keeps complimentary cost inside COGS — and a second
+implementation written to run in one pass is a second implementation that can
+disagree. A trend whose months do not match the page they link to is worse than
+no trend. The twelve-month cap exists so the cost stays bounded; a test asserts
+the agreement against `getProfitReport` on the same fixture.
+
+#### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings)
+  · **685 tests in 65 files pass** (27 new) · `next build` compiles · rendered
+  at 1180px and 390px with no console errors.
+- Every figure in the table above was read from production today, read-only.
+
 ## Next step
 
-**Phase 10 (B6)** — the remaining confirmed items, all P2/P3 and none of them
-a correctness defect:
+**Phase 10 (B6), continued.** Done so far: B6-1 profit-to-cash bridge, B6-2
+channel and platform profitability, B6-3 month-by-month trend. The Delivery
+"Report" tab needed nothing — Phase 8 had already fixed it (see the correction
+at the head of Phase 10).
 
-- **P2:** cash flow statement · balance sheet · working capital ·
-  profit-to-cash reconciliation · channel and platform profitability ·
-  inventory turnover · slow-moving and overstock alerts · recipe-cost and
-  supplier-price history · month and year comparisons · discount
-  profitability.
-- **P3:** exports · budget-vs-actual · document attachments · automated
-  reconciliation checks · the Delivery "Report" tab, which reads dead legacy
-  columns and shows Received 0.000 against lifetime Pending.
+Remaining, in the order they are worth doing:
 
-The Delivery "Report" tab is the one P3 item that shows the owner a wrong
-number today, so it goes first.
+1. **Slow-moving and overstock alerts** — a small addition to Inventory
+   Insights, which already computes 7/30-day consumption rates from the usage
+   ledger. The data is there; what is missing is the other end of the
+   question. The shop carries 69 ingredients and has had zero-cost and
+   36×-overpriced receipts, so stock sitting still is money the owner cannot
+   see.
+2. **Record what is deliberately NOT being built, and why**, so the B6 list is
+   closed rather than abandoned: full balance sheet, budget-vs-actual, exports,
+   document attachments, discount profitability (the POS file does not capture
+   per-discount data), and supplier price history (blocked — most purchases
+   carry no `supplier_id`, recorded in B3-1).
 
 **Phase 5 (Part A historical corrections) stays skipped** pending separate
 explicit approval. Its three A1 corrections, the A2 per-day cash-count review,
