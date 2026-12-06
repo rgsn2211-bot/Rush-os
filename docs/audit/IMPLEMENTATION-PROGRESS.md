@@ -3115,12 +3115,13 @@ Beanz were seeded at 0% so their early sales booked no commission at all. The
 owner's priority #4 was delivery accounting; this is the decision that
 accounting is for.
 
-November 2026 on live data, with the platforms' own accrued commission:
+November 2026 on live data, with the platforms' own accrued commission and
+the shop's COGS rate of 32.78%:
 
 | Channel | Orders | Sales | Avg order | Their cut | Left per order |
 |---|---:|---:|---:|---:|---:|
 | Card | 280 | 559.820 | 1.999 | — | **1.344** |
-| Talabat | 75 | 238.300 | 3.177 | 81.373 (34.1%) | 0.822 |
+| Talabat | 75 | 238.300 | 3.177 | 81.373 (34.1%) | 1.051 |
 | Beanz | 35 | 72.000 | 2.057 | 7.200 (10.0%) | 1.177 |
 | BenefitPay | 66 | 69.670 | 1.056 | — | 0.710 |
 | Cash | 26 | 39.500 | 1.519 | — | 1.021 |
@@ -3128,8 +3129,25 @@ November 2026 on live data, with the platforms' own accrued commission:
 | Jahez | 1 | 2.000 | 2.000 | 0.800 (40.0%) | 0.544 |
 
 The finding the table makes obvious: **a Talabat order is 59% bigger than a
-card order and worth 39% less.** Nothing in the shop's reporting said so
+card order and worth 22% less.** Nothing in the shop's reporting said so
 before.
+
+**Two figures in the first version of this section were wrong** — Talabat's
+0.822 and "worth 39% less" — because I read them off a preview whose fixture
+carried a 25,000-fil Talabat subscription I had invented to exercise the
+recorded-fee path, and then did not recompute against the real data. The table
+above is computed from production: accruals of 81,373 / 7,200 / 5,190 / 800
+and a COGS rate of 328,504 ÷ 1,002,050. Corrected in commit `B6-2 figures`.
+
+**The card row reads 0% today and will not stay that way.** A 17,800-fil card
+commission for November and a 180,000-fil Talabat invoice covering
+2026-08-01 → 2026-12-01 are both recorded, but `feeReachesPl` returns false for
+a fee with no `fee_kind`, and `fee_kind` arrives with pending migration
+`20260809`, which backfills it. Once those migrations are applied the card row
+gains its 17,800 and Talabat gains November's apportioned share of the invoice
+(30 of 123 days ≈ 43,902), putting its real cut nearer 52%. The code is right
+either way — it reads whatever the P&L deducted — but the table above is
+today's data, not tomorrow's.
 
 #### Average order size is load-bearing, not decoration
 
