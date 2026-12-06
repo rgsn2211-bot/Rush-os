@@ -3662,8 +3662,11 @@ statements, then every settlement, expense and cash movement. Not reachable
 through PostgREST, which runs no DDL, but reachable by anything that can run SQL
 as `authenticated`. Fixed by naming `pg_temp` last, with the exploit kept as a
 regression test and a guard that fails any future definer function written the
-unsafe way. Two older functions (`handle_new_user`, `promote_first_user`) had no
-`search_path` at all and are fixed in the same migration.
+unsafe way. Two older functions (`handle_new_user`, `promote_first_user`) were
+written the same way — `search_path = public`, which omits `pg_temp` — and are
+fixed in the same migration. All four unsafe ones named a search path; naming
+one that leaves out `pg_temp` is the trap, because it reads like locking the
+path down.
 
 The earlier review said two `SECURITY DEFINER` functions exist. There are six —
 the security pass had been scoped to the migrations this remediation added.
@@ -3675,23 +3678,72 @@ the security pass had been scoped to the migrations this remediation added.
   platform's rate at the time was never recorded and a line's single fee figure
   cannot be split back into a percentage and a per-order fee without inventing
   one of them.
-- SQL case count: 201 cases in 18 files, not 186 in 16.
+- SQL case count: 214 cases in 19 files, not 186 in 16.
 
 ### Rehearsal result
 
 Seeded at production's shape and at the schema production actually has, then
 migrated:
 
-- 22 migrations apply cleanly.
+- 23 migrations apply cleanly.
 - `20260810`'s allocation backfill replayed **183 receipts, 0 fils unplaced**.
-- **29 verification checks pass**, including the four renames (present under the
+- **33 verification checks pass**, including the four renames (present under the
   new name, absent under the old), the `fee_kind` mapping against production's
   real labels, the fee line **unchanged both ways**, one bank movement per
-  payout with none duplicated, and `expense_edits` refusing both an update and a
-  delete.
+  payout with none duplicated, `expense_edits` refusing both an update and a
+  delete, and the four new grant checks.
 - Backup restores with no errors, all 13 tables matching.
-- 201 SQL cases in 18 files; 703 tests in 67 files; typecheck clean;
-  `next build` green.
+- 214 SQL cases in 19 files; 703 tests in 67 files; typecheck clean;
+  `next build` green at 92 pages. The build needs
+  `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` set — the env
+  validator refuses to build without them, which is correct behaviour and not a
+  defect.
+
+### A second, more serious one: the worker views (`20260818`)
+
+The four `*_worker` views exist so a worker can read operational rows with no
+cost column, and the column lists are right. Each is `security_invoker = false`
+on purpose, so it reads past the owner-only RLS on its base table — which means
+the GRANT is the only control left on it.
+
+Every migration that created one ended with `GRANT SELECT ... TO authenticated`,
+which is the correct intent. But Supabase ships
+`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon,
+authenticated, service_role`, so the view already held the full
+INSERT/SELECT/UPDATE/DELETE set for both roles by the time that line ran. A
+GRANT adds; it does not subtract.
+
+Verified in production's catalog, read-only: all four views are
+`security_invoker = false` and `anon` holds SELECT, UPDATE and DELETE on each.
+So an unauthenticated caller — the publishable key is in every browser bundle by
+design — can read them, and can **write through them with RLS bypassed**,
+because an auto-updatable view with `security_invoker = false` executes the
+write as its owner. On the rehearsal database, as `anon`, inside a rolled-back
+transaction: `UPDATE inventory_items_worker SET stock_base_qty = 0` reported
+`UPDATE 69`.
+
+No money is exposed. The stock ledger is writable by the public.
+
+Fixed by revoking the lot and granting back `SELECT` to `authenticated` — every
+call site in `src/repositories/` is a `.select()`. `security_invoker` is left
+`false` deliberately: turning it on makes the views respect RLS and return
+nothing to a worker, and giving the rows back would need a base-table worker
+policy, which is the cost exposure the views exist to prevent.
+
+13 SQL cases, proved to fail against the old grants:
+`anon reads none of the worker views (leaked: …all four)` and
+`no write through a worker view (anon could UPDATE; anon could DELETE;
+authenticated could UPDATE; authenticated could DELETE)`. Plus a guard in the
+migration against the next view inheriting the same hole, four checks in the
+staging verification, and `scripts/staging.sh anon-probe` —
+`scripts/staging-anon-probe.mjs` — which runs the read and the rejected write
+over real PostgREST, the layer the local harness cannot reach.
+
+### The pending count is 23, not 20
+
+The twenty approved are unchanged (`20260727`–`20260815`). `20260816`
+(previewable allocation pass), `20260817` and `20260818` were added by the
+review and the rehearsal. None changes a financial figure.
 
 ### Still outstanding, and it needs the owner
 

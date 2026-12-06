@@ -11,9 +11,32 @@ was deployed. Every figure quoted from production came from a read-only `SELECT`
 
 ## Read this first — three findings that change what you do next
 
+> **Added 2026-12-06, after the staging rehearsal: a fourth, and it is the most
+> serious one in this document.** An unauthenticated caller — anyone holding
+> the publishable key, which is in the browser bundle of every deployment by
+> design — can **write to `inventory_items`, `purchases` and `purchase_items`
+> through the four `*_worker` views, with RLS bypassed.** `UPDATE
+> inventory_items_worker SET stock_base_qty = 0` reported **UPDATE 69** on the
+> rehearsal database, from a role that had not signed in. The same callers can
+> read those views too. Verified in production's own catalog, read-only: all
+> four views are `security_invoker = false` and `anon` holds SELECT, UPDATE and
+> DELETE on each. No money is exposed — the views are cost-free, and that part
+> of the design is correct — but the stock ledger is writable by the public.
+> Fixed in `20260818_worker_view_grants.sql`; the full account is in §3's
+> Security subsection. **This raises the priority of the deployment window: the
+> fix ships with it.**
+>
+> **The pending migration count is now 23, not 20.** The twenty you approved are
+> unchanged. Three were added by the review and the rehearsal, all of them
+> because you asked for something that turned them up: `20260816` (the
+> previewable allocation pass, from "ensure it does not create duplicate bank
+> movements"), `20260817` (the `is_owner()` privilege escalation) and `20260818`
+> (this one). None of them changes a financial figure.
+
+
 ### 1. Deploying code and applying migrations must happen in one window. Neither order is safe alone.
 
-Four columns are **renamed** in the twenty pending migrations:
+Four columns are **renamed** in the pending migrations:
 
 | Migration | Old name | New name |
 |---|---|---|
@@ -36,7 +59,7 @@ report a *better* profit than the truth — **90,871 fils** of it inside the
 audited 1 Aug – 3 Dec window, **167,666 fils** across all time.
 
 **Therefore: a short maintenance window is mandatory.** Put the app in
-maintenance, back up, run all twenty migrations, deploy, verify, reopen. The
+maintenance, back up, run all 23 migrations, deploy, verify, reopen. The
 full procedure is §7. Expect roughly 15 minutes of downtime, chosen outside
 trading hours.
 
@@ -137,7 +160,7 @@ build, reason given.
 | 6 | Audit figures are benchmarks, not hardcoded targets | **Done** | Every benchmark recomputed independently in SQL at verification time, including today |
 | 7 | No double-counting | **Done** | Six assertions, one per risk — see §3 |
 | 8 | Separate branch, phased commits, tests per phase | **Done** | 25 commits on `claude/sharp-brown-1s3zrd`, one per task, tests green before each |
-| 9 | Migrations tested in an isolated environment | **Partial** | Plain Postgres cluster (`scripts/dev-db.sh`), all 57 migrations replayed from scratch, 201 SQL cases green. **No PostgREST, no Auth/JWT, Postgres 16 vs production 17.6.** Full Supabase integration testing remains outstanding — §7 |
+| 9 | Migrations tested in an isolated environment | **Partial** | Plain Postgres cluster (`scripts/dev-db.sh`), all 57 migrations replayed from scratch, 214 SQL cases green. **No PostgREST, no Auth/JWT, Postgres 16 vs production 17.6.** Full Supabase integration testing remains outstanding — §7 |
 | 10 | Production stays read-only through development | **Done** | Zero writes to production. Verified: 37 migrations applied in production, unchanged |
 
 ### Part B1 — Pagination
@@ -400,7 +423,7 @@ purchase marked paid by bank set `is_paid = true`, posted no cash movement, and
 had already deleted the prior one — permanently "paid", never debiting the bank,
 gone from payables forever.
 
-**201 SQL test cases across 18 files**, all green after
+**214 SQL test cases across 19 files**, all green after
 `scripts/dev-db.sh reset` replayed all 57 migrations from scratch.
 
 ### Security
@@ -421,10 +444,15 @@ hardened.**
 |---|---|---|
 | `is_owner()` | `search_path = public` | `public, pg_temp` |
 | `is_pos_manager()` | `search_path = public` | `public, pg_temp` |
-| `handle_new_user()` | no `search_path` at all | `public, pg_temp` |
-| `promote_first_user()` | no `search_path` at all | `public, pg_temp` |
+| `handle_new_user()` | `search_path = public` | `public, pg_temp` |
+| `promote_first_user()` | `search_path = public` | `public, pg_temp` |
 | `covering_restatement()` | `search_path = public` | `public, pg_temp` |
 | `platform_rate_on()` | already `public, pg_temp` | unchanged |
+
+All four unsafe ones were `search_path = public` — not missing a search path,
+which would be the easier mistake to spot, but naming one that omits `pg_temp`.
+That is the trap: writing `SET search_path = public` looks like locking the path
+down, and it is the single character short of doing so.
 
 Postgres searches the temporary schema **first** unless `pg_temp` is named
 explicitly, and `authenticated` holds `TEMPORARY` on the database. So a signed-in
@@ -463,6 +491,118 @@ that `pg_temp` is last and not first, since `pg_temp, public` would reintroduce
 the hole while looking fixed.
 
 Everything else is `SECURITY INVOKER`, so RLS applies to it.
+
+#### The worker views: readable and writable without signing in
+
+> **Found during the staging rehearsal, 2026-12-06. This is the most serious
+> defect in the whole review, and unlike the one above it needs no DDL and no
+> account.**
+
+Four views exist so a worker can read operational data with no cost column in
+it, and the column lists are right — checked, none of the four exposes a cost,
+price, margin or fils column:
+
+| View | What it hides |
+|---|---|
+| `inventory_items_worker` | `stock_value_fils`, `default_cost_fils`, `costing_method` |
+| `purchases_worker` | `total_fils`, `paid_method`, `paid_on` |
+| `purchase_items_worker` | `unit_cost_fils`, `line_total_fils` |
+| `delivery_platforms_worker` | `commission_bps`, `fixed_fee_fils` |
+
+Each is declared `WITH (security_invoker = false)` on purpose, so it reads as
+its owner and therefore past the owner-only RLS on its base table. That is the
+mechanism that lets a worker see inventory at all, and it is a reasonable
+design: `inventory_items` has no worker policy *deliberately*, because RLS is
+row-level and a worker policy on the base table would hand over the cost
+columns along with the rows.
+
+**The defect is in the grants, and it is a Supabase trap.** Each migration that
+created one of these views ended with the correct intent —
+
+```sql
+GRANT SELECT ON inventory_items_worker TO authenticated;
+```
+
+— but a `GRANT` only ever adds. Supabase ships with
+
+```sql
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT ALL ON TABLES TO postgres, anon, authenticated, service_role;
+```
+
+so by the time that line ran the view already held the full
+INSERT/SELECT/UPDATE/DELETE set for `anon` and `authenticated` both. The
+explicit `GRANT SELECT` was a subset of what was already there: it added
+nothing, and took nothing away.
+
+**Verified against production, read-only, in the catalog:**
+
+| View | `security_invoker` | `anon` SELECT | `anon` UPDATE | `anon` DELETE |
+|---|---|---|---|---|
+| `delivery_platforms_worker` | false | yes | yes | yes |
+| `inventory_items_worker` | false | yes | yes | yes |
+| `purchase_items_worker` | false | yes | yes | yes |
+| `purchases_worker` | false | yes | yes | yes |
+
+Two consequences.
+
+**Read without signing in.** `anon` is the role an unauthenticated caller
+holds — a browser with nothing but the publishable key, which is in the bundle
+of every deployment by design and is not a secret. On the rehearsal database, as
+`anon`: 69 inventory items with their stock levels, 151 purchase headers, 228
+purchase lines, 4 platforms. No money, but not nothing — supplier ids, what the
+shop stocks and how much of it there is.
+
+**Write that bypasses RLS.** All four are simple single-table or single-join
+views with no aggregate, so Postgres makes them auto-updatable; and because
+`security_invoker = false`, a write through one executes with the view owner's
+rights, which is to say past RLS. Demonstrated on the rehearsal database inside
+a transaction that was rolled back:
+
+```
+SET ROLE anon;
+UPDATE inventory_items_worker SET stock_base_qty = 0;
+-- UPDATE 69
+```
+
+Every item's stock to zero, from a role that has not logged in. The same shape
+reaches `purchases` and `purchase_items`.
+
+**Honest reach.** More reachable than the `is_owner()` defect above, which
+needed the ability to run DDL. This one is an ordinary PostgREST request:
+PostgREST exposes views in `public` alongside tables, serves unauthenticated
+requests as `anon`, and honours writes to an auto-updatable view. **The HTTP
+path has not been exercised and will not be against production** — proving a
+destructive write by performing it is not a test. It is proved at the layer
+where it is decided, the grants, which are what PostgREST obeys; and
+`scripts/staging.sh anon-probe` runs the read and the rejected write over real
+PostgREST against staging, which is where the HTTP half gets confirmed.
+
+**The fix** (`20260818_worker_view_grants.sql`): revoke the lot, grant back
+`SELECT` to `authenticated`. Every call site in `src/repositories/` is a
+`.select()`, so that is the whole requirement. `security_invoker` is
+deliberately left `false` — turning it on would make the views respect RLS and
+immediately return nothing to a worker, and the only way to give the rows back
+would be a worker policy on the base tables, which is exactly the cost exposure
+the views exist to prevent. The right control for a view that reads past RLS is
+that it is read-only and that only a signed-in role can read it.
+
+**13 SQL cases** (`supabase/tests/worker_view_grants.sql`), and they were proved
+to fail against the old grants, not merely to pass against the new ones:
+re-granting `ALL` to `anon` and `authenticated` reports
+
+```
+FAIL  anon reads none of the worker views (leaked: inventory_items_worker
+      purchases_worker purchase_items_worker delivery_platforms_worker)
+FAIL  no write through a worker view, as anon or as a worker (anon could
+      UPDATE; anon could DELETE; authenticated could UPDATE; authenticated
+      could DELETE)
+```
+
+The migration also carries a guard that fails if any future view in `public`
+reads past RLS while being readable by `anon` or writable by anyone — because
+the default privileges that caused this belong to the Supabase project, not to
+this repository, and will keep over-granting every new view.
 
 **No secrets, financial exports, PINs or PII are committed.** Checked across the
 whole branch.
@@ -667,7 +807,7 @@ into one wrong claim:
 
 ### Expected post-migration profit, 1 Aug – 3 Dec
 
-**−749,464 fils (−749.464 BHD). Unchanged.** Nothing in the twenty migrations
+**−749,464 fils (−749.464 BHD). Unchanged.** Nothing in the pending migrations
 moves it:
 
 | Candidate | Moves profit? | Why not |
@@ -705,13 +845,26 @@ staging rehearsal below exercises it.
 
 ---
 
-## 5. The twenty pending migrations
+## 5. The pending migrations — twenty approved, plus three the review added
 
-**Count confirmed against production, read-only:** 37 applied in production, 57
-in the repo, so **exactly 20 pending** — `20260727` through `20260815`, with no
-gaps and no duplicate version numbers. All 57 replay cleanly from an empty
-cluster (`scripts/dev-db.sh reset`), which is the rollback-safety test that
-matters most: the repo is the schema.
+**Count confirmed against production, read-only:** 37 applied in production, so
+the twenty you approved are `20260727` through `20260815`, with no gaps and no
+duplicate version numbers.
+
+**Three more now sit after them, and you have not seen them before.** They were
+added by this review and by the staging rehearsal, each because something you
+asked for turned it up. None changes a financial figure; the first is tooling
+for a requirement you set, the other two are security fixes.
+
+| # | Migration | Why it exists | Changes a figure? |
+|---|---|---|---|
+| 21 | `20260816_allocation_backfill` | A previewable, re-runnable allocation pass with a runtime assertion that the cash ledger does not move. From your "ensure it does not create duplicate bank movements" | No — `20260810` has already done the allocating; this can see what it did and finish anything left |
+| 22 | `20260817_definer_search_path` | The `is_owner()` / `is_pos_manager()` privilege escalation | No |
+| 23 | `20260818_worker_view_grants` | Four views readable and writable without signing in | No |
+
+So **23 pending**, of which 20 are the approved set unchanged. All 60 replay
+cleanly from an empty cluster (`scripts/dev-db.sh reset`), which is the
+rollback-safety test that matters most: the repo is the schema.
 
 | # | Migration | What it does | Rename? | Backfill? | Destructive? |
 |---|---|---|---|---|---|
@@ -810,7 +963,7 @@ What makes that acceptable:
 npm run typecheck   clean
 npm run lint        0 errors, 3 warnings (all pre-existing)
 npm run test        703 tests in 67 files — all pass
-scripts/dev-db.sh test   201 SQL cases in 18 files — all pass
+scripts/dev-db.sh test   214 SQL cases in 19 files — all pass
                          (after a full reset replaying all 57 migrations)
 next build          ✓ Compiled successfully — 92 pages generated
 ```
@@ -826,12 +979,15 @@ build-time warnings are Google-font fetches, which are warnings and not errors.
 > stage 1 below has been automated and run end to end against a
 > production-shaped database: `scripts/staging.sh`
 > (`rehearse | migrate | verify | allocate-preview | corrections |
-> backup-restore | cap-check`), with 29 verification checks, a backup/restore
-> check and a PostgREST row-cap check. The owner-facing steps — what you create,
+> backup-restore | cap-check | anon-probe`), with 33 verification checks, a
+> backup/restore check, a PostgREST row-cap check and an unauthenticated-access
+> probe. The owner-facing steps — what you create,
 > what you hand over and what you click — are in
 > **`docs/audit/STAGING-SETUP.md`**, which supersedes the prose of stage 1 here.
-> The rehearsal found a **privilege escalation in `is_owner()` /
-> `is_pos_manager()`**, now fixed (`20260817`); see §3's Security subsection.
+> The rehearsal found two security defects — a **privilege escalation in
+> `is_owner()` / `is_pos_manager()`** (`20260817`) and **four views readable and
+> writable by unauthenticated callers** (`20260818`) — both now fixed; see §3's
+> Security subsection.
 > What still needs a real Supabase project: PostgREST's 1,000-row cap, JWT
 > authentication, Postgres 17.x, and an end-to-end run of the app.
 
@@ -911,7 +1067,7 @@ before the live one.
    protection bypass; the point is that no worker submits during the window).
 2. **Confirm no session is mid-EOD.** A closing approval in flight during a
    rename is the worst case.
-3. **Apply the twenty migrations:**
+3. **Apply the migrations (23, see the note at the top):**
    ```bash
    supabase db push --db-url "$PROD_DB_URL"
    ```

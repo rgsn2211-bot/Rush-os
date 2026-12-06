@@ -22,30 +22,40 @@
 #   scripts/staging.sh corrections --db-url URL
 #       Preview the historical corrections (A1/A2/A3) read-only.
 #
-#   scripts/staging.sh backup-restore [--db-url URL]
+#   scripts/staging.sh backup-restore [--db-url URL] [--keep-dump]
 #       Dump, restore into a scratch database, and compare row counts. Proves
-#       the backup is restorable before production depends on it.
+#       the backup is restorable before production depends on it. The dump is
+#       deleted once it has been verified, because on a staging project restored
+#       from production it is the whole financial history in a temp file;
+#       --keep-dump retains it.
 #
 #   scripts/staging.sh cap-check --rest-url URL --anon-key KEY
 #       The one check that needs PostgREST: prove a >1,000-row table reads
 #       completely through the real Supabase client rather than truncating.
 #
+#   scripts/staging.sh anon-probe --rest-url URL --anon-key KEY
+#       What an unauthenticated caller reaches over real PostgREST, and what a
+#       signed-in worker reaches. Reads, plus write attempts that must be
+#       refused. Staging only.
+#
 # NEVER point any of this at production. `rehearse` TRUNCATEs business tables
 # and refuses to run unless the database is marked staging; `migrate` changes
-# the schema. The read-only commands are `verify`, `allocate-preview`,
-# `corrections` and `cap-check`.
+# the schema; `anon-probe` makes write attempts that are supposed to be refused,
+# and insists on the staging marker for that reason. The read-only commands are
+# `verify`, `allocate-preview`, `corrections` and `cap-check`.
 # =============================================================================
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CMD="${1:-}"; shift || true
-DB_URL=""; REST_URL=""; ANON_KEY=""
+DB_URL=""; REST_URL=""; ANON_KEY=""; KEEP_DUMP=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --db-url)   DB_URL="$2"; shift 2 ;;
     --rest-url) REST_URL="$2"; shift 2 ;;
     --anon-key) ANON_KEY="$2"; shift 2 ;;
+    --keep-dump) KEEP_DUMP=yes; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -238,10 +248,22 @@ inventory_items products settlement_allocations"
   psql "$src" -q -c "DROP DATABASE $scratch;"
   if [ $bad -eq 0 ] && [ "${errs:-0}" -eq 0 ]; then
     echo "--- restore verified: every table matched, no errors."
-    echo "    Dump kept at $dump"
+    # The dump has served its purpose, which was to prove it restores. On a
+    # staging project holding a restored copy of production it is a complete
+    # copy of the shop's financial history sitting in a temp directory, so it
+    # goes unless someone asks for it. The retained backup before a production
+    # migration is a separate, deliberate step in STAGING-SETUP.md -- not this
+    # file.
+    if [ "$KEEP_DUMP" = "yes" ]; then
+      echo "    Dump kept at $dump (--keep-dump). Delete it when you are done."
+    else
+      rm -f "$dump" "$errlog"
+      echo "    Dump deleted. Pass --keep-dump to retain it."
+    fi
   else
     echo "--- RESTORE DID NOT MATCH. Do not rely on this backup." >&2
     echo "    Restore log: $errlog" >&2
+    echo "    Dump: $dump" >&2
     exit 1
   fi
 }
@@ -252,6 +274,30 @@ cmd_cap_check() {
   REST_URL="$REST_URL" ANON_KEY="$ANON_KEY" node "$REPO/scripts/staging-cap-check.mjs"
 }
 
+# The probe makes write attempts, which must be refused. If one is not, it has
+# written to whatever it was pointed at, so this one checks the staging marker
+# as well as the two URLs. With --db-url it uses the marker; without one it
+# cannot read the catalog, and says so rather than assuming.
+cmd_anon_probe() {
+  [ -n "$REST_URL" ] && [ -n "$ANON_KEY" ] || {
+    echo "anon-probe needs --rest-url and --anon-key" >&2; exit 2; }
+  if [ -n "$DB_URL" ]; then
+    refuse_production
+  else
+    cat >&2 <<'MSG'
+anon-probe makes write attempts that must be refused, so it will not run
+without being able to confirm the database is staging. Pass --db-url as well:
+
+  scripts/staging.sh anon-probe --rest-url URL --anon-key KEY --db-url URL
+MSG
+    exit 1
+  fi
+  REST_URL="$REST_URL" ANON_KEY="$ANON_KEY" \
+    STAGING_WORKER_EMAIL="${STAGING_WORKER_EMAIL:-}" \
+    STAGING_WORKER_PASSWORD="${STAGING_WORKER_PASSWORD:-}" \
+    node "$REPO/scripts/staging-anon-probe.mjs"
+}
+
 case "$CMD" in
   rehearse)         cmd_rehearse ;;
   migrate)          cmd_migrate ;;
@@ -260,5 +306,6 @@ case "$CMD" in
   corrections)      cmd_corrections ;;
   backup-restore)   cmd_backup_restore ;;
   cap-check)        cmd_cap_check ;;
-  *) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  anon-probe)       cmd_anon_probe ;;
+  *) sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

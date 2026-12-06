@@ -19,15 +19,30 @@ Run against a local Postgres cluster seeded with production's shape — 159
 closings, 11,772 usage rows, 2,844 POS sales rows, 804 settlements, 187
 settlement payments:
 
-- **All 22 migrations apply** to a database at production's current schema.
+- **All 23 migrations apply** to a database at production's current schema.
+  (23, not 20: the twenty you approved, plus three the review and the rehearsal
+  added. None changes a financial figure — see the note at the end of this
+  document.)
 - **`20260810`'s allocation backfill replayed 183 receipts with 0 fils
   unplaced.**
-- **29 verification checks pass**, including the four renames, the `fee_kind`
-  mapping against production's real fee labels, and "no payout has two bank
-  movements".
+- **33 verification checks pass**, including the four renames, the `fee_kind`
+  mapping against production's real fee labels, "no payout has two bank
+  movements", and four on the grants behind the security fix below.
 - **Backup restores** with no errors and all 13 tables matching.
-- **201 SQL cases in 18 files, 703 unit tests in 67 files**, typecheck clean,
+- **214 SQL cases in 19 files, 703 unit tests in 67 files**, typecheck clean,
   `next build` 92 pages.
+
+**One security defect found in the rehearsal that you should know about before
+you read the rest.** Four database views that exist to give workers a cost-free
+view of stock were readable — and *writable* — by anyone holding the publishable
+key, which is in the browser bundle of every deployment by design. No money was
+exposed; the views carry no cost column, and that part was built correctly. But
+on the rehearsal database, from a caller that had not signed in,
+`UPDATE inventory_items_worker SET stock_base_qty = 0` set all 69 items' stock
+to zero. It is a one-line-per-view fix (`20260818`), it is tested, and it ships
+with the deployment window. The cause was a Supabase default that grants
+everything on every new object and a later `GRANT SELECT` that added without
+subtracting. Full account in `PRE-DEPLOYMENT-REVIEW.md` §3.
 
 What the local cluster **cannot** prove, and what staging is for:
 
@@ -35,6 +50,7 @@ What the local cluster **cannot** prove, and what staging is for:
 |---|---|---|
 | The 1,000-row PostgREST cap | No PostgREST locally, so the cap does not exist and a query that would truncate returns everything | `scripts/staging.sh cap-check` |
 | Real JWT authentication | RLS is driven by setting a claim, not by a signed token | Signing in as each role |
+| What an unauthenticated request gets | No HTTP layer, so no PostgREST request arriving as `anon` | `scripts/staging.sh anon-probe` |
 | The app end to end | No run of the actual Next.js app against a real Supabase | Steps 6–7 |
 | Postgres 17.6 | Local is 16 | A staging project on 17.x |
 
@@ -172,8 +188,8 @@ surprises before production does.
 No action from you. For the record, this is what happens:
 
 ```bash
-scripts/staging.sh migrate --db-url "<staging URI>"   # the 22 migrations
-scripts/staging.sh verify  --db-url "<staging URI>"   # 29 assertions
+scripts/staging.sh migrate --db-url "<staging URI>"   # the 23 migrations
+scripts/staging.sh verify  --db-url "<staging URI>"   # 33 assertions
 ```
 
 Then the two previews, both read-only:
@@ -183,11 +199,21 @@ scripts/staging.sh allocate-preview --db-url "<staging URI>"
 scripts/staging.sh corrections      --db-url "<staging URI>"
 ```
 
-And the check that needs PostgREST — the one the local harness cannot do:
+And the two checks that need PostgREST — the ones the local harness cannot do:
 
 ```bash
 scripts/staging.sh cap-check --rest-url "https://<ref>.supabase.co" --anon-key "<anon key>"
 ```
+
+```bash
+scripts/staging.sh anon-probe --rest-url "https://<ref>.supabase.co" --anon-key "<anon key>" --db-url "<staging URI>"
+```
+
+The second one is how the security fix gets confirmed at the layer the app
+actually talks to. It tries the reads and the writes that should be refused, so
+it insists on the staging marker from step 2 before it will run, and it re-reads
+the row it aimed at afterwards to prove nothing moved. It is never pointed at
+production.
 
 I will bring you the output of all of it, including anything that fails.
 
@@ -257,7 +283,15 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=<staging anon key>
 npm run build && npm start
 ```
 
-Then open `http://localhost:3000`.
+Then open `http://localhost:3000`. The build will refuse to start without those
+two variables — that is the env validator doing its job, not a fault.
+
+### A note on the three logins and the security fix
+
+After `20260818` the four worker views are readable only by a signed-in
+account. Nothing in the app changes, because every page that uses them runs as
+a signed-in user — but if you test by hitting the REST API directly with just
+the anon key and no login, those views will now correctly return nothing.
 
 ---
 
@@ -319,12 +353,32 @@ not a first run:
 
 1. `scripts/staging.sh backup-restore --db-url "<staging URI>"` — dump, restore
    into a scratch database, compare every table's row count. Proves the backup
-   you will take before production is actually restorable.
+   you will take before production is actually restorable. The dump is deleted
+   once it has verified, because on a staging project restored from production
+   it is your whole financial history sitting in a temp file. The backup you
+   keep before the production migration is step 2 of §7 in
+   `PRE-DEPLOYMENT-REVIEW.md`, taken deliberately and stored where you choose.
 2. Reset staging to production's schema and run `rehearse` again, timing it, so
    we know how long the real maintenance window needs to be.
 3. Only then do I bring you the production plan for approval.
 
 ---
+
+## About the migration count: 23, not 20
+
+You approved twenty. Three more now sit after them, added by the review and the
+rehearsal, each because something you asked for turned it up. **None changes a
+financial figure.**
+
+| Migration | Why it exists |
+|---|---|
+| `20260816_allocation_backfill` | A previewable, re-runnable allocation pass, with a runtime assertion that the cash ledger does not move. This came straight from your "ensure it does not create duplicate bank movements" — `20260810` already does the allocating, and this is what lets us *see* what it did |
+| `20260817_definer_search_path` | A privilege escalation in the two functions every permission rule in the database is written in terms of. A signed-in worker could have made themselves the owner |
+| `20260818_worker_view_grants` | The one described at the top: four views readable and writable without signing in |
+
+If you would rather hold the two security fixes back and ship only the twenty,
+say so and I will separate them — but I would advise against it for `20260818`,
+since the current state is a publicly writable stock ledger.
 
 ## What I will not do without you saying so, in writing, separately
 

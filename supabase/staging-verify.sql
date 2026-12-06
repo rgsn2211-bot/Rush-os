@@ -322,6 +322,76 @@ BEGIN
     v_fail := v_fail + 1;
   END IF;
 
+  -- -- 13. Views that read past RLS are read-only, and not anonymous --------
+  -- The four `*_worker` views are declared `security_invoker = false` so a
+  -- worker can read operational rows without a cost column. That is correct,
+  -- but it means RLS does not apply to them, so the GRANT is the only control
+  -- left. Supabase's default privileges grant ALL on every new object in
+  -- `public` to `anon` and `authenticated`, and the `GRANT SELECT TO
+  -- authenticated` each migration ended with added without subtracting — so
+  -- `anon` held SELECT, UPDATE and DELETE on all four, on production.
+  SELECT count(*) INTO v_n
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relkind IN ('v','m')
+    AND COALESCE((SELECT option_value FROM pg_options_to_table(c.reloptions)
+                  WHERE option_name = 'security_invoker'), 'false') <> 'true'
+    AND has_table_privilege('anon', c.oid, 'SELECT');
+  IF v_n = 0 THEN
+    RAISE NOTICE 'PASS  no RLS-bypassing view is readable by anon';
+  ELSE
+    RAISE NOTICE 'FAIL  % RLS-bypassing view(s) readable without signing in', v_n;
+    v_fail := v_fail + 1;
+  END IF;
+
+  SELECT count(*) INTO v_n
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relkind IN ('v','m')
+    AND COALESCE((SELECT option_value FROM pg_options_to_table(c.reloptions)
+                  WHERE option_name = 'security_invoker'), 'false') <> 'true'
+    AND (has_table_privilege('anon', c.oid, 'INSERT')
+      OR has_table_privilege('anon', c.oid, 'UPDATE')
+      OR has_table_privilege('anon', c.oid, 'DELETE')
+      OR has_table_privilege('authenticated', c.oid, 'INSERT')
+      OR has_table_privilege('authenticated', c.oid, 'UPDATE')
+      OR has_table_privilege('authenticated', c.oid, 'DELETE'));
+  IF v_n = 0 THEN
+    RAISE NOTICE 'PASS  no RLS-bypassing view can be written through';
+  ELSE
+    RAISE NOTICE 'FAIL  % RLS-bypassing view(s) are writable — a write lands on '
+                 'the base table with RLS off', v_n;
+    v_fail := v_fail + 1;
+  END IF;
+
+  -- And the views still do their job: a signed-in role can read them, which is
+  -- the thing an over-zealous REVOKE would break.
+  SELECT count(*) INTO v_n
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relkind = 'v'
+    AND c.relname LIKE '%\_worker'
+    AND has_table_privilege('authenticated', c.oid, 'SELECT');
+  IF v_n = 4 THEN
+    RAISE NOTICE 'PASS  all 4 worker views are still readable by authenticated';
+  ELSE
+    RAISE NOTICE 'FAIL  % of 4 worker views readable by authenticated — the '
+                 'revoke overshot and worker pages will be empty', v_n;
+    v_fail := v_fail + 1;
+  END IF;
+
+  -- -- 14. No cost column reachable through a worker view -------------------
+  -- The reason these views exist. Row-level security cannot hide a column, so
+  -- the projection is the control, and a later `CREATE OR REPLACE VIEW` that
+  -- adds `stock_value_fils` back would undo it silently.
+  SELECT count(*) INTO v_n
+  FROM information_schema.columns
+  WHERE table_schema = 'public' AND table_name LIKE '%\_worker'
+    AND column_name ~ 'cost|price|fils|value|margin|profit|bps';
+  IF v_n = 0 THEN
+    RAISE NOTICE 'PASS  no worker view exposes a cost column';
+  ELSE
+    RAISE NOTICE 'FAIL  % cost column(s) reachable through a worker view', v_n;
+    v_fail := v_fail + 1;
+  END IF;
+
   RAISE NOTICE '';
   IF v_fail = 0 THEN
     RAISE NOTICE '=== all checks passed ===';
