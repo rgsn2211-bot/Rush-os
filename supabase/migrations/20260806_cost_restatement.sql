@@ -191,7 +191,12 @@ CREATE OR REPLACE FUNCTION public.covering_restatement(
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+-- pg_temp LAST, not omitted. Postgres searches the temporary schema FIRST
+-- unless it is named, so `SET search_path = public` alone would let any
+-- authenticated caller create a temp table called `cost_restatements` and
+-- have this definer-rights function read it instead. Naming pg_temp at the
+-- end puts it after public, where it can shadow nothing.
+SET search_path = public, pg_temp
 AS $$
   SELECT id, new_rate_fils
     FROM cost_restatements

@@ -3588,3 +3588,55 @@ period lock (B5-2d).
    Everything built since phase 1 needs one pass against a real Supabase stack
    before deployment.
 3. **Deployment**, which needs separate explicit approval of its own.
+
+---
+
+## Pre-deployment review — 2026-12-06
+
+A full review of the implementation against the approved roadmap is in
+**`docs/audit/PRE-DEPLOYMENT-REVIEW.md`**: a status for every approved
+requirement, every deviation with its reason, the financial / atomicity /
+security / permission / double-counting review, the twenty migrations examined
+for compatibility, data preservation, backfill correctness and rollback safety,
+the final build result, a step-by-step integration-testing, backup, migration
+and deployment plan, which historical errors the software fixes by itself and
+which need a data operation, how to find and reconcile the missing payouts and
+platform charges, and the remaining limitations and risks.
+
+Three findings from it belong in this file, because they change what happens next:
+
+1. **A maintenance window is mandatory.** Four columns are renamed, so a rename
+   breaks whichever side is behind — and in one case new code against an
+   unmigrated database *succeeds and is wrong*: `feeReachesPl` returns false on a
+   null `fee_kind`, so 167,666 fils of card and BenefitPay fees would silently
+   leave the P&L. Migrate and deploy inside one window.
+2. **The 177 historical payouts are never allocated.**
+   `allocate_settlement_payment` is called only from `recordPayout` /
+   `recordCommission`, there is no route or service that allocates an existing
+   payment, and `20260810` ships no backfill — deliberately, because allocating
+   history is a Part A data correction, not a migration. Receivables therefore
+   stay at roughly 5,520.729 against a true 935.329 until a one-off FIFO
+   allocation pass is approved and run.
+3. **One security defect was found and fixed during the review.**
+   `covering_restatement` was `SECURITY DEFINER` with `SET search_path = public`
+   and no `pg_temp`. Postgres searches the temporary schema **first** unless it
+   is named, so any authenticated user could have created a temp table called
+   `cost_restatements` and had a definer-rights function read it. `pg_temp` is
+   now named **last**, where it can shadow nothing.
+
+A correction to an earlier claim in this file: B6-2 said that after `20260809`
+"Talabat's real cut rises to nearer 52%". It does not. The 180,000-fil Talabat
+row is labelled "Commission", so the backfill types it `order_commission`, which
+by design does not reach the P&L — the migration preserves today's delivery
+figure exactly and makes the correction *possible*. Re-typing that row as
+`subscription` is an owner action, and only then does the money reduce profit.
+What `20260809` does change on day one is card and BenefitPay: 167,666 fils of
+processing fees that reached nothing now reach the P&L.
+
+Verification at review time: typecheck clean, lint 0 errors / 3 pre-existing
+warnings, **703 tests in 67 files**, **186 SQL cases in 16 files** green after a
+full `scripts/dev-db.sh reset` replayed all 57 migrations from an empty cluster,
+and `next build` ✓ compiled successfully with 92 pages generated.
+
+No production migration was applied, no production record was modified, nothing
+was merged and nothing was deployed.
