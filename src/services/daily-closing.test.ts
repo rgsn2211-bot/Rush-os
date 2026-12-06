@@ -20,7 +20,7 @@ function figures(
 }
 
 describe("computeClosingFigures", () => {
-  it("converts BHD figures to fils and sums gross sales + orders", () => {
+  it("converts BHD figures to fils and sums net sales + orders", () => {
     const f = computeClosingFigures(
       figures({
         cashSalesBhd: 10, // 10000
@@ -45,7 +45,7 @@ describe("computeClosingFigures", () => {
     expect(f.cashCountedFils).toBe(12300);
     expect(f.deliverySalesFils).toBe(11750);
     // gross = 10000 + 5500 + 2250 + 11750
-    expect(f.grossSalesFils).toBe(29500);
+    expect(f.netSalesFils).toBe(29500);
     // orders = 4 + 3 + 1 + (2 + 1)
     expect(f.totalOrders).toBe(11);
     expect(f.deliveryLines).toEqual([
@@ -56,7 +56,7 @@ describe("computeClosingFigures", () => {
 
   it("is all zeros for an empty closing", () => {
     const f = computeClosingFigures(figures());
-    expect(f.grossSalesFils).toBe(0);
+    expect(f.netSalesFils).toBe(0);
     expect(f.totalOrders).toBe(0);
     expect(f.deliverySalesFils).toBe(0);
     expect(f.deliveryLines).toEqual([]);

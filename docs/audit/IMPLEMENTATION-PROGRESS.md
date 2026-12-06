@@ -22,8 +22,8 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 5 | Historical data corrections (Part A) | **Deferred** — needs separate owner approval |
 | 6 | Costing foundations (B3-4, B3-3) | **Complete** |
 | 7 | Cost restatement (B3-2) | **Complete** |
-| 8 | Delivery platform accounting (B4) | **In progress** — B4-4, B4-3 done |
-| 9 | Liabilities & reporting (B5) | Not started |
+| 8 | Delivery platform accounting (B4) | **Complete** |
+| 9 | Liabilities & reporting (B5) | **In progress** — B5-1, B5-2 done; B5-3 part done |
 | 10 | Remainder (B6) | Not started |
 
 ## Isolated environment — now available, with limits
@@ -2660,9 +2660,163 @@ lock, do the work and restore it. Recorded in the migration itself.
 - The ordering guard was proved able to fail, and found a genuine bug before it
   could reach production.
 
+### B5-3a — saying what the numbers are
+
+Four of B5-3's six items: the net-sales rename, the two disclosure-only
+figures, one expense-category vocabulary, and the timezone fix. The two
+diagnostics (B5-3b) follow separately.
+
+#### "Gross sales" was net sales
+
+`computeClosingFigures` adds the four **tendered** amounts — cash + card +
+BenefitPay + delivery — which is the money the shop was actually paid. The
+discount the worker records sits in its own column and was never inside that
+total. So the figure was net sales, labelled gross, with 681.291 BHD of
+discounts over the audited period sitting next to it looking like something
+still to be deducted.
+
+Renamed end to end: `grossSalesFils` → `netSalesFils` across 15 TypeScript
+files, and the column `daily_closings.gross_sales_fils` → `net_sales_fils` in
+`20260815_net_sales_rename.sql`. `grossProfitFils` is untouched — gross profit
+is legitimately gross, being net sales less COGS.
+
+**A rename does not reach inside a database.** Two places hold the old name as
+*text* and neither errors when it goes stale:
+
+1. **plpgsql bodies.** `update_daily_closing_with_effects` assigns to the
+   column by name in a body stored as text and parsed at call time, so
+   `ALTER TABLE … RENAME COLUMN` leaves it assigning to a column that no longer
+   exists. It fails loudly at the next closing edit, so it is recreated in the
+   migration, unchanged apart from the name and the matching JSONB key.
+2. **The period-lock trigger's `TG_ARGV`.** This one fails *silently*, which is
+   worse. The guarded columns are plain strings, and the change test is
+   `(v_old -> col) IS DISTINCT FROM (v_new -> col)`. For a column that is no
+   longer there both sides are NULL, `IS DISTINCT FROM` is false, and the guard
+   concludes nothing changed — so every edit to a closed day's revenue would
+   have been waved through. A fifth sighting of the three-valued-logic trap,
+   and the first where the wrong answer is invisible.
+
+`period_lock.sql` had no `daily_closings` case at all, so nothing would have
+caught it. Three were added (net sales cannot be re-stated, a closed day cannot
+be un-approved, annotating one is still allowed) and **proved able to fail**:
+with `gross_sales_fils` put back in the trigger's argument list the suite reports
+`ERROR: a closed day's net sales were re-stated`.
+
+The CHECK constraint needed nothing — Postgres stores the expression as a parsed
+tree, so it follows the column. Its *name* is text, so it is renamed too, or the
+next person to hit the constraint is told about a column that does not exist.
+
+#### Discounts and cash variance: disclosure, not P&L
+
+Both are shown on the Profit page and absent from the rollup. Neither was
+documented, which is how a later reader "fixes" one by adding it in.
+
+- **Discount (681.291 BHD).** Not subtracted, because it never was in revenue:
+  the tendered total is already net of it. Subtracting would remove the money
+  twice; adding would invent revenue the shop never took. It is a pricing
+  figure, not a P&L line.
+- **Cash variance.** Whether a shortage is a loss is the owner's decision
+  through a reconciliation, which posts its own tagged, reversible movement. An
+  arithmetic side effect must not make that decision.
+
+Documented on `RevenueReport` and at the `profit.ts` call site, and pinned by
+six tests: two periods differing **only** in discount must report the same net
+profit; likewise a shortage, an overage, and an uncounted drawer. The last test
+states the rollup as an identity —
+`netProfit === netSales − cogs − expenses − fees − losses + otherPl` — so a
+seventh term added to it fails whatever the numbers are.
+
+The UI now says so where the figures appear: "681.291 BHD given as discounts
+(already out of this total)" and "cash variance −3.000 BHD (not in profit)".
+
+#### One expense-category vocabulary
+
+There were two disjoint lists. `EXPENSE_CATEGORIES` (Utilities, Maintenance,
+Cleaning, Marketing, Transport, Other) drove the manual expense form;
+`RECURRING_TYPES` (Rent, Salaries, Supplier, Subscription, Installment, Other)
+drove recurring costs — and `markRecurringPaid` copies a recurring cost's
+`cost_type` straight into `expense_lines.category`. So the expenses table holds
+values from both lists, and the expense form could not show, offer or correct
+five of them.
+
+Not theoretical: **3,380,000 of 4,411,256 fils of expense lines (76.6%) are in
+Rent and Salaries**, neither of which the expense form could display. Audit
+finding A3 — a 250,000 fils monthly salary filed as Rent — was therefore
+**uncorrectable through the edit path**, because the right answer was not in the
+dropdown. B2-1 built a safe edit path and the vocabulary made it unusable for
+the one correction it was built for.
+
+Merged into one 11-value list, Rent first so the recurring form's default
+(`[0]`) is unchanged by the merge, Other last. Six tests guard it, including
+that the two constants are the same object.
+
+**And the manual expense form now has no default category**, for the reason
+B2-2 removed the default payment method: a silent default on a classification
+is how a salary becomes rent. The form refuses to save a line that has money
+and no category. An expense already holding a value outside the vocabulary
+stays editable — `categoryOptionsFor` adds that value to its own dropdown — so
+opening an old expense to fix something else cannot silently re-categorise it.
+The validator deliberately stays `z.string().min(1)` rather than becoming
+`z.enum`, for the same reason; a note in the file says so, because tightening it
+looks like an improvement.
+
+#### Timezone: three hours of entries on the wrong day
+
+`occurred_at` and `created_at` are `timestamptz`, and eight queries filtered
+them with naive strings (`.gte("occurred_at", "2026-12-05T00:00:00")`). Postgres
+reads a zoneless timestamp in the session zone, which is UTC, so every "Bahrain
+day" was being asked as 03:00 that day to 02:59 the next. Anything logged
+between midnight and 03:00 landed on the previous day, and a worker's own
+"today" list would not show what they had just entered.
+
+`bahrainDayRange(date)` and `bahrainPeriodRange(period)` in `src/lib/dates.ts`
+return half-open instant ranges with an explicit `+03:00`. Bahrain is UTC+3 all
+year with no daylight saving, so a fixed offset is correct and stays correct —
+in a DST zone this would need the zone name and would be wrong twice a year. The
+old windows also closed at `T23:59:59.999`, dropping the final millisecond;
+half-open fixes that too.
+
+Converted: three windows in `complimentary.ts` (one of which feeds the
+complimentary cost inside COGS on the Profit report, so at a month boundary an
+after-midnight giveaway was moving between months), two in `waste.ts`, two in
+`register-cash-outs.ts`. Eleven tests, including that consecutive days share a
+boundary instant exactly — no gap, no overlap.
+
+**Misattributed nothing yet**: `complimentary_logs` is empty, and of 56 waste
+rows none falls in the 00:00–03:00 Bahrain window. The bug was live and
+unexercised.
+
+#### Files
+
+- **New:** `supabase/migrations/20260815_net_sales_rename.sql`,
+  `src/types/expense-categories.test.ts`.
+- **Modified:** `src/lib/dates.ts` + `dates.test.ts`,
+  `src/repositories/complimentary.ts`, `waste.ts`, `register-cash-outs.ts`,
+  `src/types/money.ts`, `reports.ts`, `closing.ts`, `database.ts`,
+  `src/lib/validators/money.ts`, `src/services/profit.ts`,
+  `daily-closing.ts`, `src/repositories/daily-closing.ts`,
+  `src/features/money/expense-form.tsx`, `recurring-form.tsx`,
+  `src/features/profit/profit-report-view.tsx`,
+  `src/features/worker/closing-wizard.tsx`,
+  `src/features/closing/closing-form.tsx`, `closing-list.tsx`,
+  `src/features/reviews/review-list.tsx`, `supabase/tests/period_lock.sql`,
+  `closing_approval.sql`, `optional_cash_count.sql`,
+  `commission_recompute.sql`, and four test files.
+- Also fixed in passing: `recurring-form.tsx` defaulted its due date from
+  `new Date().toISOString()` (UTC), the same bug class as above.
+
+#### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings)
+  · **596 tests in 57 files pass** (23 new) · all **16 SQL files** pass on the
+  isolated cluster · `next build` compiles · `npm run db:types` regenerated from
+  the dev cluster (41 tables, 4 views, 3 enums, 33 functions).
+- The stale-trigger-column failure was reproduced deliberately and reported by
+  the suite.
+
 ### Remaining in Phase 9
 
-B5-3 (reporting corrections).
+B5-3b: the two diagnostics — see below.
 
 #### Noted while here, not fixed
 
@@ -2678,7 +2832,7 @@ B5-3 (reporting corrections).
 
 ### Migrations awaiting the owner's approval
 
-**Sixteen** new, plus one edited, all tested on the isolated cluster. **None is
+**Twenty** new, plus one edited, all tested on the isolated cluster. **None is
 applied to production** (requirement 10).
 
 | Migration | What it adds |
@@ -2699,6 +2853,10 @@ applied to production** (requirement 10).
 | `20260809_platform_fee_kinds.sql` | `settlement_payments.fee_kind` + backfill, `platform_invoices`, `invoice_id` |
 | `20260810_settlement_allocations.sql` | `actual_fils` → `retired_fils` + the status CHECK, `settlement_allocations`, `fee_is_additional_to_accrual`, allocate / unallocate / delete functions, historical replay |
 | `20260811_opening_balances.sql` | `account_opening_balances` (one per account), `record_opening_balance`, `delete_opening_balance`. **Seeds nothing.** |
+| `20260812_owner_capital.sql` | `owner_capital_entries`, the capital-is-not-P&L CHECK, `record_owner_capital`, `classify_cash_movement_as_capital`, `delete_owner_capital`. **Classifies nothing historically.** |
+| `20260813_bank_reconciliation.sql` | `cash_movements.cleared_on`, `bank_reconciliations`, `complete_bank_reconciliation`, `unclear_cash_movement`, `delete_bank_reconciliation`. **Posts nothing.** |
+| `20260814_period_lock.sql` | `period_locks` (ordered on an identity column, not `created_at`), `current_lock_through`, `set_period_lock` / `clear_period_lock`, and seven table triggers |
+| `20260815_net_sales_rename.sql` | `gross_sales_fils` → `net_sales_fils` + its constraint, recreates `update_daily_closing_with_effects` and the `daily_closings` period-lock trigger. **Renames only.** |
 
 `20260625_seed_and_complimentary.sql` is **modified**, not new (commit `96ca3fd`,
 to make the chain replayable from empty). It is idempotent and a no-op against a
@@ -2713,9 +2871,10 @@ editing, cost restatement, dated settlement reports, rate history and the
 commission correction, typed fee kinds with platform invoices, receipts
 retiring accrued days, and opening balances.
 
-Four of them **rename or retype a column** (`spent_on` → `recognised_on`,
+Five of them **rename or retype a column** (`spent_on` → `recognised_on`,
 `fee_fils` → `accrued_fee_fils`, `actual_fils` → `retired_fils`,
-`cash_counted_fils` made nullable) and so must
+`gross_sales_fils` → `net_sales_fils`, `cash_counted_fils` made nullable)
+and so must
 be applied together with the application code that reads them; the rest are
 additive and can land independently.
 
@@ -2727,12 +2886,37 @@ training data.
 
 ## Next step
 
-**Phase 9 / B5-2** — expense payment states and real accounts payable (expenses
-have no paid flag at all today, so an unpaid bill either is invisible or debits
-cash immediately); typed owner contribution and withdrawal (517.060 BHD of
-injections are free-text movements and a 20 BHD draw sits in
-`register_cash_outs` as "sent boss benefit"); bank reconciliation as a
-first-class feature with as-of balances; period close and lock.
+**Phase 9 / B5-3b** — the two diagnostics, both grounded in live data:
 
-Then **B5-3** (reporting corrections) and **Phase 10 (B6)**. **Phase 5 (Part A
-historical corrections) stays skipped** pending separate explicit approval.
+1. **Missing-COGS / incomplete-closing warning.** Build it on
+   `pos_imports.inventory_deducted` and on whether COGS actually landed, **not**
+   on the roadmap's suggested `cogs.importsCount` vs `revenue.closingsCount`,
+   which reads **157 = 157, all clear**. The stronger check finds
+   **2026-12-04**: 42,930 fils of approved revenue, 17 orders, 19 mapped sales
+   rows whose products have recipes, and **zero `inventory_usage` rows** —
+   because the import is `status = 'processed'` with
+   `inventory_deducted = false`. The flag exists in the schema and nothing reads
+   it. That day's profit is overstated by its entire cost of sales.
+2. **Inventory data-quality diagnostics.** The audit's "only 4 packaging items
+   appear in any recipe" was reading a **misspelled category**: `Packaging` has
+   4 items, **`Packiging` has 18** (17 of them in recipes, 5 at zero cost).
+   `syrup`/`Syrup` (9/3) and `Utensils`/`utinsels` (1/1) split the same way,
+   plus one NULL category. So the packaging problem is a free-text category
+   field with typo-duplicates plus zero-cost items — **not** a missing per-order
+   add-on, which requirement 7 forbids anyway. Report near-duplicate categories
+   and recipe-used zero-cost items; do not silently merge them.
+
+Then **Phase 10 (B6)**. **Phase 5 (Part A historical corrections) stays
+skipped** pending separate explicit approval.
+
+### Outstanding before production, in order
+
+1. **The owner approves the twenty pending migrations** (table above). Five
+   rename or retype a column and must land with the code that reads them.
+2. **Full Supabase integration testing.** The isolated cluster gives real DDL,
+   constraints, triggers, RLS and transactions, but it is plain Postgres 16: no
+   PostgREST (so the 1,000-row cap is not reproduced), no Auth/JWT, no Storage,
+   Realtime or Edge Functions, and no end-to-end run of the application.
+   Everything built since phase 1 needs one pass against a real Supabase stack
+   before deployment.
+3. **Deployment**, which needs separate explicit approval of its own.

@@ -19,7 +19,20 @@ export interface RevenuePlatformLine {
 }
 
 export interface RevenueReport {
-  grossSalesFils: number;
+  netSalesFils: number;
+  /**
+   * Σ of the discount the worker records on each closing. Shown to the owner,
+   * never part of the profit rollup — and deliberately NOT subtracted from
+   * revenue, because it never was in it.
+   *
+   * `computeClosingFigures` builds `netSalesFils` from the four TENDERED
+   * amounts (cash + card + BenefitPay + delivery), which are what the shop was
+   * actually paid. A discount is the gap between the menu price and that, so it
+   * is already reflected by its absence. Subtracting it would remove money
+   * twice; adding it would invent revenue the shop never took. The figure is
+   * disclosure: how much was given away at the till (681.291 BHD over the
+   * audited period), which is a pricing question, not a P&L line.
+   */
   discountFils: number;
   totalOrders: number;
   methods: RevenueMethodLine[];
@@ -120,7 +133,7 @@ export interface OtherPlReport {
 }
 
 export interface ProfitSummary {
-  grossSalesFils: number;
+  netSalesFils: number;
   cogsFils: number;
   grossProfitFils: number;
   expensesFils: number;

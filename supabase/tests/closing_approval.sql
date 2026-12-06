@@ -36,7 +36,7 @@ BEGIN
 
   INSERT INTO daily_closings
     (report_date, cash_sales_fils, card_sales_fils, benefitpay_sales_fils,
-     delivery_sales_fils, gross_sales_fils, cash_counted_fils,
+     delivery_sales_fils, net_sales_fils, cash_counted_fils,
      cash_expected_fils, cash_variance_fils, status, created_by)
   VALUES ('2026-10-01', 20000, 30000, 10000, 10000, 70000, 20000, 20000, 0,
           'needs_review', v_worker)
@@ -107,7 +107,7 @@ BEGIN
 
   -- ---- 4. zero cash sales posts no movement -------------------------------
   INSERT INTO daily_closings
-    (report_date, cash_sales_fils, card_sales_fils, gross_sales_fils,
+    (report_date, cash_sales_fils, card_sales_fils, net_sales_fils,
      cash_counted_fils, cash_expected_fils, cash_variance_fils, status,
      created_by)
   VALUES ('2026-10-02', 0, 5000, 5000, NULL, 0, NULL, 'needs_review', v_worker)
@@ -176,7 +176,7 @@ BEGIN
 
   INSERT INTO daily_closings
     (report_date, cash_sales_fils, card_sales_fils, delivery_sales_fils,
-     gross_sales_fils, cash_counted_fils, cash_expected_fils,
+     net_sales_fils, cash_counted_fils, cash_expected_fils,
      cash_variance_fils, status, created_by)
   VALUES ('2026-10-03', 15000, 5000, 10000, 30000, 15000, 15000, 0,
           'needs_review', v_worker)
@@ -242,7 +242,7 @@ BEGIN
       'cash_sales_fils', 25000, 'cash_orders', 5,
       'card_sales_fils', 20000, 'card_orders', 4,
       'benefitpay_sales_fils', 0, 'benefitpay_orders', 0,
-      'delivery_sales_fils', 0, 'gross_sales_fils', 45000,
+      'delivery_sales_fils', 0, 'net_sales_fils', 45000,
       'cash_counted_fils', 25000, 'notes', 'corrected'),
     25000, 0, '[]'::jsonb, true, 25000,
     '[{"channel":"card","platform":null,"expected_fils":20000,
@@ -274,7 +274,7 @@ BEGIN
         'cash_sales_fils', 0, 'cash_orders', 0,
         'card_sales_fils', 1000, 'card_orders', 1,
         'benefitpay_sales_fils', 0, 'benefitpay_orders', 0,
-        'delivery_sales_fils', 0, 'gross_sales_fils', 1000,
+        'delivery_sales_fils', 0, 'net_sales_fils', 1000,
         'cash_counted_fils', 0, 'notes', null),
       0, 0, '[]'::jsonb, true, 0, '[]'::jsonb, v_owner);
     RAISE EXCEPTION 'a reconciled day was edited';

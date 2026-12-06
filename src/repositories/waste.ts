@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllPaged, orderedById, type DbRow } from "./paged";
 import type { WasteLog, WasteLogWithDetails } from "@/types/inventory";
+import { bahrainDayRange } from "@/lib/dates";
 
 export interface InsertWasteLogInput {
   inventoryItemId: string;
@@ -74,8 +75,8 @@ export async function listWasteLogsForDate(
       db
         .from("waste_logs")
         .select("*")
-        .gte("occurred_at", `${date}T00:00:00`)
-        .lt("occurred_at", `${date}T23:59:59.999`)
+        .gte("occurred_at", bahrainDayRange(date).startInclusive)
+        .lt("occurred_at", bahrainDayRange(date).endExclusive)
         .neq("status", "voided")
         .order("created_at", { ascending: false }),
     ),
@@ -94,8 +95,8 @@ export async function listWorkerTodayWaste(
         .from("waste_logs")
         .select("*")
         .eq("created_by", userId)
-        .gte("occurred_at", `${today}T00:00:00`)
-        .lt("occurred_at", `${today}T23:59:59.999`)
+        .gte("occurred_at", bahrainDayRange(today).startInclusive)
+        .lt("occurred_at", bahrainDayRange(today).endExclusive)
         .neq("status", "voided")
         .order("created_at", { ascending: false }),
     ),

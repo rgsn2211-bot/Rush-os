@@ -152,7 +152,7 @@ export interface ClosingFigures {
   cardSalesFils: number;
   benefitpaySalesFils: number;
   deliverySalesFils: number;
-  grossSalesFils: number;
+  netSalesFils: number;
   totalOrders: number;
   /** null when the till was not counted — not the same as 0. */
   cashCountedFils: number | null;
@@ -162,7 +162,7 @@ export interface ClosingFigures {
 
 /**
  * Convert the BHD figures a closing carries into integer fils and derive the
- * totals (delivery sales, gross sales, total orders). Shared by create and edit
+ * totals (delivery sales, net sales, total orders). Shared by create and edit
  * so both compute the stored numbers the exact same way.
  */
 export function computeClosingFigures(
@@ -189,7 +189,7 @@ export function computeClosingFigures(
     cardSalesFils,
     benefitpaySalesFils,
     deliverySalesFils,
-    grossSalesFils:
+    netSalesFils:
       cashSalesFils + cardSalesFils + benefitpaySalesFils + deliverySalesFils,
     totalOrders:
       input.cashOrders +
@@ -239,7 +239,7 @@ export async function submitDailyClosing(
     benefitpaySalesFils: f.benefitpaySalesFils,
     benefitpayOrders: input.benefitpayOrders,
     deliverySalesFils: f.deliverySalesFils,
-    grossSalesFils: f.grossSalesFils,
+    netSalesFils: f.netSalesFils,
     cashCountedFils: f.cashCountedFils,
     cashExpectedFils,
     cashVarianceFils: cashVarianceFils(f.cashCountedFils, cashExpectedFils),
@@ -330,7 +330,7 @@ export async function updateClosing(
       benefitpaySalesFils: f.benefitpaySalesFils,
       benefitpayOrders: input.benefitpayOrders,
       deliverySalesFils: f.deliverySalesFils,
-      grossSalesFils: f.grossSalesFils,
+      netSalesFils: f.netSalesFils,
       cashCountedFils: f.cashCountedFils,
       cashExpectedFils,
       cashVarianceFils: cashVarianceFils(f.cashCountedFils, cashExpectedFils),

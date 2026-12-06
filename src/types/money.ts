@@ -13,7 +13,34 @@ export const PAYMENT_METHODS: PaymentMethod[] = [
   "BenefitPay",
 ];
 
+/**
+ * The ONE expense-category vocabulary, shared by manual expenses and recurring
+ * costs.
+ *
+ * There used to be two disjoint lists: `EXPENSE_CATEGORIES` (Utilities,
+ * Maintenance, Cleaning, Marketing, Transport, Other) for the manual expense
+ * form, and `RECURRING_TYPES` (Rent, Salaries, Supplier, Subscription,
+ * Installment, Other) for recurring costs. `markRecurringPaid` writes a
+ * recurring cost's `cost_type` straight into `expense_lines.category`, so the
+ * expenses table ended up holding values from both — and the manual form could
+ * not offer, or correct, any of the five it did not know about.
+ *
+ * That is not theoretical: 3,380,000 of 4,411,256 fils of expense lines sit in
+ * Rent and Salaries, so three quarters of the shop's spending was in categories
+ * the expense form could not even display. A salary filed under Rent (audit
+ * finding A3, 250,000 fils a month) was therefore uncorrectable through the
+ * edit path, because the right answer was not in the dropdown.
+ *
+ * Order matters: the recurring/fixed categories come first so the recurring
+ * form's default (`[0]`, "Rent") is unchanged by the merge. The manual expense
+ * form deliberately has NO default — see `expense-form.tsx`.
+ */
 export const EXPENSE_CATEGORIES = [
+  "Rent",
+  "Salaries",
+  "Supplier",
+  "Subscription",
+  "Installment",
   "Utilities",
   "Maintenance",
   "Cleaning",
@@ -21,6 +48,8 @@ export const EXPENSE_CATEGORIES = [
   "Transport",
   "Other",
 ] as const;
+
+export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 
 export interface ExpenseLine {
   id: string;
@@ -297,14 +326,11 @@ export type RecurringFrequency =
   | "On invoice"
   | "One-time";
 
-export const RECURRING_TYPES = [
-  "Rent",
-  "Salaries",
-  "Supplier",
-  "Subscription",
-  "Installment",
-  "Other",
-] as const;
+/**
+ * A recurring cost's `cost_type` is an expense category: `markRecurringPaid`
+ * copies it into `expense_lines.category`. One vocabulary, one constant.
+ */
+export const RECURRING_TYPES = EXPENSE_CATEGORIES;
 
 export const RECURRING_FREQUENCIES: RecurringFrequency[] = [
   "Monthly",

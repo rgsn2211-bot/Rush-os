@@ -39,6 +39,11 @@ export const expenseCreateSchema = z.object({
   lines: z
     .array(
       z.object({
+        // Deliberately NOT z.enum(EXPENSE_CATEGORIES). The dropdown is closed,
+        // so new lines can only carry a known category; but expenses already in
+        // the database may hold a value written before the two vocabularies
+        // were merged, and an edit of such an expense must not be rejected for
+        // a category the owner is not touching. See `categoryOptionsFor`.
         category: z.string().min(1, "Category required"),
         amountBhd: z.number().positive("Amount must be greater than 0"),
         description: z.string().trim().optional(),

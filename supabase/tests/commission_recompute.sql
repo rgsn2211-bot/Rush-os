@@ -82,11 +82,11 @@ BEGIN
 
   -- ---- fixtures: two accrued days, both at the old 10% --------------------
   INSERT INTO daily_closings
-    (report_date, status, delivery_sales_fils, gross_sales_fils, created_by)
+    (report_date, status, delivery_sales_fils, net_sales_fils, created_by)
   VALUES ('2026-10-10', 'approved', 100000, 100000, v_owner)
   RETURNING id INTO v_c1;
   INSERT INTO daily_closings
-    (report_date, status, delivery_sales_fils, gross_sales_fils, created_by)
+    (report_date, status, delivery_sales_fils, net_sales_fils, created_by)
   VALUES ('2026-11-10', 'approved', 200000, 200000, v_owner)
   RETURNING id INTO v_c2;
 

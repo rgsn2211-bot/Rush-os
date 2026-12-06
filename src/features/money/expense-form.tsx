@@ -35,8 +35,31 @@ interface Line {
 }
 
 let nextId = 1;
+
+/**
+ * No category is pre-selected, for the same reason no payment method is
+ * (B2-2): the form used to default to `EXPENSE_CATEGORIES[0]`, and a silent
+ * default on a classification is how 1,250.000 BHD of salary ended up filed
+ * under Rent. The owner chooses, or the line will not save.
+ */
+export const NO_CATEGORY = "";
+
 function blankLine(): Line {
-  return { id: nextId++, category: EXPENSE_CATEGORIES[0], amount: "", description: "" };
+  return { id: nextId++, category: NO_CATEGORY, amount: "", description: "" };
+}
+
+/**
+ * The vocabulary, plus whatever this line is already set to if that value is
+ * not in it. An expense saved before the two lists were merged — or by a path
+ * that wrote free text — must stay editable without the dropdown silently
+ * re-categorising it the moment the owner opens the form to fix something else.
+ */
+function categoryOptionsFor(current: string): readonly string[] {
+  if (current === NO_CATEGORY) return EXPENSE_CATEGORIES;
+  if ((EXPENSE_CATEGORIES as readonly string[]).includes(current)) {
+    return EXPENSE_CATEGORIES;
+  }
+  return [...EXPENSE_CATEGORIES, current];
 }
 
 /**
@@ -151,6 +174,13 @@ export function ExpenseForm({
 
     if (validLines.length === 0) {
       setError("Add at least one expense line with an amount.");
+      return;
+    }
+
+    if (validLines.some((l) => l.category === NO_CATEGORY)) {
+      setError(
+        "Choose a category for every line, so the expense lands in the right place on the Profit report.",
+      );
       return;
     }
 
@@ -332,7 +362,8 @@ export function ExpenseForm({
                   value={l.category}
                   onChange={(e) => updateLine(l.id, { category: e.target.value })}
                 >
-                  {EXPENSE_CATEGORIES.map((c) => (
+                  <option value={NO_CATEGORY}>Choose a category…</option>
+                  {categoryOptionsFor(l.category).map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>

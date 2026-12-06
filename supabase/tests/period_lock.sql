@@ -33,6 +33,7 @@ DECLARE
   v_new   uuid;
   v_exp   uuid;
   v_line  uuid;
+  v_clo   uuid;
   v_n     integer;
   v_ok    boolean;
   v_date  date;
@@ -256,7 +257,8 @@ BEGIN
   -- how a re-categorisation would otherwise be done: delete and re-insert.
   v_ok := false;
   BEGIN
-    DELETE FROM expense_lines WHERE id = v_line;
+    DELETE FROM daily_closings WHERE id = v_clo;
+  DELETE FROM expense_lines WHERE id = v_line;
   EXCEPTION WHEN check_violation THEN
     v_ok := true;
   END;
@@ -323,6 +325,57 @@ BEGIN
       current_lock_through();
   END IF;
   RAISE NOTICE 'ok  the most recent record is the lock, not the latest date';
+
+  -- ---- 16. a closed day's revenue cannot be re-stated -------
+  -- `daily_closings` is the official revenue record, so it carries its own
+  -- trigger. This case also guards the column NAMES in that trigger's
+  -- argument list, which are plain strings: when `gross_sales_fils` was
+  -- renamed to `net_sales_fils` (B5-3) nothing in Postgres updated them, and a
+  -- stale name does not error — `(v_old -> 'gone') IS DISTINCT FROM
+  -- (v_new -> 'gone')` is NULL vs NULL, which is false, so the guard would
+  -- have waved every revenue edit through in silence.
+  --
+  -- March is open at this point (case 15 left the lock at 2024-02-29).
+  INSERT INTO daily_closings (report_date, status, net_sales_fils,
+    cash_sales_fils, total_orders)
+  VALUES ('2024-03-10', 'approved', 50000, 50000, 20)
+  RETURNING id INTO v_clo;
+
+  PERFORM set_period_lock('2024-03-31', 'march closed over a closing',
+    v_owner);
+
+  v_ok := false;
+  BEGIN
+    UPDATE daily_closings SET net_sales_fils = 90000 WHERE id = v_clo;
+  EXCEPTION WHEN OTHERS THEN
+    v_ok := true;
+  END;
+  IF NOT v_ok THEN
+    RAISE EXCEPTION 'a closed day''s net sales were re-stated';
+  END IF;
+  RAISE NOTICE 'ok  a closed day''s net sales cannot be re-stated';
+
+  v_ok := false;
+  BEGIN
+    UPDATE daily_closings SET status = 'needs_review' WHERE id = v_clo;
+  EXCEPTION WHEN OTHERS THEN
+    v_ok := true;
+  END;
+  IF NOT v_ok THEN
+    RAISE EXCEPTION 'a closed day was un-approved';
+  END IF;
+  RAISE NOTICE 'ok  a closed day cannot be un-approved';
+
+  -- ...but the owner must still be able to write down what happened.
+  UPDATE daily_closings SET notes = 'checked against the bank statement'
+   WHERE id = v_clo;
+  SELECT notes INTO v_txt FROM daily_closings WHERE id = v_clo;
+  IF v_txt IS DISTINCT FROM 'checked against the bank statement' THEN
+    RAISE EXCEPTION 'a closed day could not be annotated';
+  END IF;
+  RAISE NOTICE 'ok  a closed day can still be annotated';
+
+  PERFORM set_period_lock('2024-02-29', 're-opened to tidy up', v_owner);
 
   -- Clean up: a lock left behind would refuse writes in every later test file.
   DELETE FROM expense_lines WHERE id = v_line;

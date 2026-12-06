@@ -12,10 +12,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Check } from "lucide-react";
+import { todayInBahrain } from "@/lib/dates";
 
 export function RecurringForm({ onDone }: { onDone: () => void }) {
   const router = useRouter();
-  const today = new Date().toISOString().split("T")[0];
+  // Bahrain's calendar date, not the server's UTC one: between midnight and
+  // 03:00 local they differ, and a due date is a business date.
+  const today = todayInBahrain();
   const [name, setName] = useState("");
   const [costType, setCostType] = useState<string>(RECURRING_TYPES[0]);
   const [amount, setAmount] = useState("");

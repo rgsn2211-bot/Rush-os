@@ -105,7 +105,7 @@ export function ClosingForm({
     (s, p) => s + num(delivery[p.id]?.sales ?? ""),
     0,
   );
-  const grossSales =
+  const netSales =
     num(cashSales) + num(cardSales) + num(benefitpaySales) + deliveryTotal;
 
   async function handleSave() {
@@ -261,8 +261,8 @@ export function ClosingForm({
       </div>
 
       <div className="bg-white text-ink-2 flex items-center justify-between rounded-xl border border-line px-4 py-3 text-sm">
-        <span className="font-semibold">Gross sales</span>
-        <span className="font-mono font-bold">{formatBhd(grossSales)} BHD</span>
+        <span className="font-semibold">Net sales</span>
+        <span className="font-mono font-bold">{formatBhd(netSales)} BHD</span>
       </div>
 
       {error && (

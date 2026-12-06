@@ -17,7 +17,7 @@ export interface InsertDailyClosingInput {
   benefitpaySalesFils: number;
   benefitpayOrders: number;
   deliverySalesFils: number;
-  grossSalesFils: number;
+  netSalesFils: number;
   cashCountedFils: number | null;
   cashExpectedFils: number;
   cashVarianceFils: number | null;
@@ -42,7 +42,7 @@ export async function insertDailyClosing(
       benefitpay_sales_fils: input.benefitpaySalesFils,
       benefitpay_orders: input.benefitpayOrders,
       delivery_sales_fils: input.deliverySalesFils,
-      gross_sales_fils: input.grossSalesFils,
+      net_sales_fils: input.netSalesFils,
       cash_counted_fils: input.cashCountedFils,
       cash_expected_fils: input.cashExpectedFils,
       cash_variance_fils: input.cashVarianceFils,
@@ -242,7 +242,7 @@ export interface UpdateDailyClosingInput {
   benefitpaySalesFils: number;
   benefitpayOrders: number;
   deliverySalesFils: number;
-  grossSalesFils: number;
+  netSalesFils: number;
   cashCountedFils: number | null;
   cashExpectedFils: number;
   cashVarianceFils: number | null;
@@ -362,7 +362,7 @@ export async function updateDailyClosingWithEffects(
       benefitpay_sales_fils: f.benefitpaySalesFils,
       benefitpay_orders: f.benefitpayOrders,
       delivery_sales_fils: f.deliverySalesFils,
-      gross_sales_fils: f.grossSalesFils,
+      net_sales_fils: f.netSalesFils,
       cash_counted_fils: f.cashCountedFils,
       notes: f.notes ?? null,
     },
@@ -429,7 +429,7 @@ function toDailyClosing(row: any): DailyClosing {
     benefitpaySalesFils: Number(row.benefitpay_sales_fils),
     benefitpayOrders: Number(row.benefitpay_orders ?? 0),
     deliverySalesFils: Number(row.delivery_sales_fils),
-    grossSalesFils: Number(row.gross_sales_fils),
+    netSalesFils: Number(row.net_sales_fils),
     // Number(null) is 0, which would put back the very confusion the schema
     // removed: a till that was never counted reading as counted-and-empty.
     cashCountedFils:

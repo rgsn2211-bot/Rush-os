@@ -135,7 +135,11 @@ export async function getProfitReport(
   methods[3].orders = sum(deliveryPlatforms.map((p) => p.orders));
 
   const revenue = {
-    grossSalesFils: sum(closings.map((c) => c.grossSalesFils)),
+    netSalesFils: sum(closings.map((c) => c.netSalesFils)),
+    // Displayed only, and NOT subtracted: `netSalesFils` is the sum of
+    // tendered amounts, so the discount is already out of it. See the field's
+    // doc comment on `RevenueReport`. Tested in profit.test.ts — two periods
+    // that differ only in discount must report the same net profit.
     discountFils: sum(closings.map((c) => c.discountFils)),
     totalOrders: sum(closings.map((c) => c.totalOrders)),
     methods,
@@ -378,7 +382,7 @@ export async function getProfitReport(
   };
 
   // ---- Rollup ---------------------------------------------------------------
-  const grossProfitFils = revenue.grossSalesFils - cogs.totalFils;
+  const grossProfitFils = revenue.netSalesFils - cogs.totalFils;
   const netProfitFils =
     grossProfitFils -
     expensesTotalFils -
@@ -398,7 +402,7 @@ export async function getProfitReport(
     fees,
     otherPl,
     summary: {
-      grossSalesFils: revenue.grossSalesFils,
+      netSalesFils: revenue.netSalesFils,
       cogsFils: cogs.totalFils,
       grossProfitFils,
       expensesFils: expensesTotalFils,

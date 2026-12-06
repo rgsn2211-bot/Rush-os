@@ -19,7 +19,7 @@ const closing = (id: string, date: string, over: Record<string, unknown> = {}) =
   benefitpay_sales_fils: 0,
   benefitpay_orders: 0,
   delivery_sales_fils: 5000,
-  gross_sales_fils: 35000,
+  net_sales_fils: 35000,
   cash_counted_fils: 10000,
   cash_expected_fils: 10000,
   cash_variance_fils: 0,
@@ -288,7 +288,7 @@ describe("getProfitReport", () => {
     const report = await getProfitReport(asClient(seedDb()), PERIOD);
 
     expect(report.revenue.closingsCount).toBe(2); // c1 + c2; c3 out of range, c4 pending
-    expect(report.revenue.grossSalesFils).toBe(70000);
+    expect(report.revenue.netSalesFils).toBe(70000);
     expect(report.revenue.methods.find((m) => m.key === "card")!.salesFils).toBe(40000);
     expect(report.revenue.deliveryPlatforms).toEqual([
       { platformId: "plat1", name: "Talabat", salesFils: 10000, orders: 4 },
@@ -481,7 +481,7 @@ describe("recorded fees are apportioned across the months they cover", () => {
           benefitpay_sales_fils: 0,
           benefitpay_orders: 0,
           delivery_sales_fils: 0,
-          gross_sales_fils: 100000,
+          net_sales_fils: 100000,
         },
         {
           id: "c-nov",
@@ -496,7 +496,7 @@ describe("recorded fees are apportioned across the months they cover", () => {
           benefitpay_sales_fils: 0,
           benefitpay_orders: 0,
           delivery_sales_fils: 0,
-          gross_sales_fils: 100000,
+          net_sales_fils: 100000,
         },
       ],
       // One card statement, 25 Oct – 5 Nov: 7 days in October, 5 in November.
@@ -600,7 +600,7 @@ describe("typed platform fees reach the P&L — except the one that is accrued",
           benefitpay_sales_fils: 0,
           benefitpay_orders: 0,
           delivery_sales_fils: 100000,
-          gross_sales_fils: 100000,
+          net_sales_fils: 100000,
         },
       ],
       settlements: [
@@ -728,5 +728,111 @@ describe("typed platform fees reach the P&L — except the one that is accrued",
       PERIOD_OCT,
     );
     expect(report.fees.recordedFeesFils).toBe(4000);
+  });
+});
+
+/*
+ * B5-3: two figures are shown on the Profit page but are deliberately absent
+ * from the rollup. Both were previously undocumented, which is how a later
+ * reader "fixes" one by adding it in. These tests fail if either ever reaches
+ * net profit, in whichever direction.
+ */
+describe("disclosure-only figures stay out of the rollup", () => {
+  const plainDay = (over: Record<string, unknown> = {}) => ({
+    daily_closings: [closing("d1", "2026-07-10", over)],
+    daily_closing_delivery_lines: [],
+    delivery_platforms: [],
+    inventory_usage: [],
+    expenses: [],
+    expense_lines: [],
+    complimentary_logs: [],
+    settlements: [],
+    settlement_payments: [],
+    cash_movements: [],
+    cost_restatements: [],
+  });
+
+  async function reportFor(over: Record<string, unknown> = {}) {
+    const db = makeFakeDb(plainDay(over));
+    return getProfitReport(db as unknown as SupabaseClient, PERIOD);
+  }
+
+  it("a discount does not change net profit", async () => {
+    // Same tendered money, same costs; one day gave 5.000 BHD away at the till.
+    const without = await reportFor({ discount_fils: 0 });
+    const with5 = await reportFor({ discount_fils: 5000 });
+
+    expect(with5.revenue.discountFils).toBe(5000);
+    expect(without.revenue.discountFils).toBe(0);
+    // The figure the owner is judged on must be identical.
+    expect(with5.summary.netProfitFils).toBe(without.summary.netProfitFils);
+    expect(with5.summary.netSalesFils).toBe(without.summary.netSalesFils);
+  });
+
+  it("revenue is the tendered total, with the discount neither added nor subtracted", async () => {
+    const report = await reportFor({ discount_fils: 5000 });
+    // cash 10,000 + card 20,000 + delivery 5,000 = 35,000 tendered.
+    expect(report.revenue.netSalesFils).toBe(35000);
+    expect(report.revenue.netSalesFils + report.revenue.discountFils).not.toBe(
+      report.summary.netSalesFils,
+    );
+    expect(report.revenue.netSalesFils - report.revenue.discountFils).not.toBe(
+      report.summary.netSalesFils,
+    );
+  });
+
+  it("a cash shortage does not change net profit", async () => {
+    // 3.000 BHD missing from the drawer. Whether that is a loss is the owner's
+    // call through a reconciliation, which posts a tagged movement of its own.
+    const square = await reportFor({
+      cash_counted_fils: 10000,
+      cash_variance_fils: 0,
+    });
+    const short = await reportFor({
+      cash_counted_fils: 7000,
+      cash_variance_fils: -3000,
+    });
+
+    expect(short.revenue.cashVarianceFils).toBe(-3000);
+    expect(short.summary.netProfitFils).toBe(square.summary.netProfitFils);
+  });
+
+  it("a cash overage does not change net profit either", async () => {
+    const square = await reportFor({ cash_variance_fils: 0 });
+    const over = await reportFor({
+      cash_counted_fils: 12500,
+      cash_variance_fils: 2500,
+    });
+
+    expect(over.revenue.cashVarianceFils).toBe(2500);
+    expect(over.summary.netProfitFils).toBe(square.summary.netProfitFils);
+  });
+
+  it("an uncounted drawer contributes no variance and no profit effect", async () => {
+    const counted = await reportFor({ cash_variance_fils: 0 });
+    const uncounted = await reportFor({
+      cash_counted_fils: null,
+      cash_variance_fils: null,
+    });
+
+    expect(uncounted.revenue.cashVarianceFils).toBe(0);
+    expect(uncounted.revenue.countedClosingsCount).toBe(0);
+    expect(counted.revenue.countedClosingsCount).toBe(1);
+    expect(uncounted.summary.netProfitFils).toBe(counted.summary.netProfitFils);
+  });
+
+  it("the rollup is exactly its six components, leaving no room for either", async () => {
+    // Stated as an identity rather than a fixture total: if a seventh term is
+    // ever added to netProfitFils, this fails whatever the numbers are.
+    const r = await reportFor({ discount_fils: 5000, cash_variance_fils: -3000 });
+    const { summary } = r;
+    expect(summary.netProfitFils).toBe(
+      summary.netSalesFils -
+        summary.cogsFils -
+        summary.expensesFils -
+        summary.feesFils -
+        summary.lossesFils +
+        summary.otherPlNetFils,
+    );
   });
 });

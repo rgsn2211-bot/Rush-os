@@ -22,6 +22,58 @@ export function todayInBahrain(): string {
 }
 
 /**
+ * A Bahrain business day as a half-open range of INSTANTS, for querying a
+ * `timestamptz` column.
+ *
+ * `occurred_at` and `created_at` are `timestamptz`. Filtering them with a naive
+ * string — `.gte("occurred_at", "2026-12-05T00:00:00")` — hands Postgres a
+ * timestamp with no zone, which it reads in the session's zone. That is UTC,
+ * so "today in Bahrain" was being asked as 03:00 today to 02:59 tomorrow,
+ * Bahrain time. Anything logged between midnight and 03:00 landed on the
+ * previous day, and a worker's own "today" list would not show what they had
+ * just entered.
+ *
+ * Bahrain is UTC+3 all year and observes no daylight saving, so a fixed offset
+ * is correct and stays correct. In a DST zone this would need the zone name,
+ * not an offset, and would be wrong twice a year.
+ *
+ * Half-open, like `Period`: the old code closed the window at
+ * `T23:59:59.999`, which also drops anything in the final millisecond.
+ */
+export interface DayRange {
+  /** First instant of the day, inclusive. */
+  startInclusive: string;
+  /** First instant of the NEXT day, exclusive. */
+  endExclusive: string;
+}
+
+const BAHRAIN_OFFSET = "+03:00";
+
+/** One Bahrain calendar day as an instant range. */
+export function bahrainDayRange(date: string): DayRange {
+  return {
+    startInclusive: `${date}T00:00:00${BAHRAIN_OFFSET}`,
+    endExclusive: `${addDays(date, 1)}T00:00:00${BAHRAIN_OFFSET}`,
+  };
+}
+
+/**
+ * A range of Bahrain calendar days as an instant range, from a `Period`.
+ *
+ * `toExclusive` is already the day after the period, so it becomes that day's
+ * first instant.
+ */
+export function bahrainPeriodRange(period: {
+  fromInclusive: string;
+  toExclusive: string;
+}): DayRange {
+  return {
+    startInclusive: `${period.fromInclusive}T00:00:00${BAHRAIN_OFFSET}`,
+    endExclusive: `${period.toExclusive}T00:00:00${BAHRAIN_OFFSET}`,
+  };
+}
+
+/**
  * A reporting period as a half-open range: fromInclusive <= date < toExclusive.
  * All range queries in the app share this one convention so period edges never
  * double-count or drop a day.

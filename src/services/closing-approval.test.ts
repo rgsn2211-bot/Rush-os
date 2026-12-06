@@ -33,7 +33,7 @@ function seed(over: Record<string, unknown> = {}) {
         benefitpay_sales_fils: 10000,
         benefitpay_orders: 1,
         delivery_sales_fils: 10000,
-        gross_sales_fils: 70000,
+        net_sales_fils: 70000,
         cash_counted_fils: 20000,
         cash_expected_fils: 20000,
         cash_variance_fils: 0,
@@ -234,7 +234,7 @@ describe("updateClosing — editing an approved day", () => {
     expect(args.p_figures).toMatchObject({
       card_sales_fils: 20000,
       cash_sales_fils: 25000,
-      gross_sales_fils: 45000,
+      net_sales_fils: 45000,
     });
     // The settlements follow the EDITED figures, not the stored ones.
     expect(args.p_settlements).toEqual([

@@ -17,7 +17,7 @@ BEGIN
 
   -- ---- 1. a closing can be stored with no count at all ---------------------
   INSERT INTO daily_closings
-    (report_date, cash_sales_fils, gross_sales_fils, cash_counted_fils,
+    (report_date, cash_sales_fils, net_sales_fils, cash_counted_fils,
      cash_expected_fils, cash_variance_fils, created_by)
   VALUES ('2026-09-20', 20000, 20000, NULL, 20000, NULL, v_owner)
   RETURNING id INTO v_id;
@@ -32,7 +32,7 @@ BEGIN
   -- 31 of the 33 zero-count days had no cash sales either: counting an empty
   -- till is a real answer and must stay distinguishable from case 1.
   INSERT INTO daily_closings
-    (report_date, cash_sales_fils, gross_sales_fils, cash_counted_fils,
+    (report_date, cash_sales_fils, net_sales_fils, cash_counted_fils,
      cash_expected_fils, cash_variance_fils, created_by)
   VALUES ('2026-09-21', 0, 0, 0, 0, 0, v_owner);
 
@@ -45,7 +45,7 @@ BEGIN
   -- ---- 3. a variance cannot exist without a count --------------------------
   BEGIN
     INSERT INTO daily_closings
-      (report_date, cash_sales_fils, gross_sales_fils, cash_counted_fils,
+      (report_date, cash_sales_fils, net_sales_fils, cash_counted_fils,
        cash_expected_fils, cash_variance_fils, created_by)
     VALUES ('2026-09-22', 20000, 20000, NULL, 20000, -20000, v_owner);
     RAISE EXCEPTION 'a variance was stored with no count behind it';
@@ -61,7 +61,7 @@ BEGIN
   v_ok := false;
   BEGIN
     INSERT INTO daily_closings
-      (report_date, cash_sales_fils, gross_sales_fils, cash_counted_fils,
+      (report_date, cash_sales_fils, net_sales_fils, cash_counted_fils,
        cash_expected_fils, cash_variance_fils, created_by)
     VALUES ('2026-09-23', 20000, 20000, 19000, 20000, NULL, v_owner);
     RAISE EXCEPTION 'a count was stored with no variance';
@@ -78,7 +78,7 @@ BEGIN
   v_ok := false;
   BEGIN
     INSERT INTO daily_closings
-      (report_date, cash_sales_fils, gross_sales_fils, cash_counted_fils,
+      (report_date, cash_sales_fils, net_sales_fils, cash_counted_fils,
        cash_expected_fils, cash_variance_fils, created_by)
     VALUES ('2026-09-24', 0, 0, -500, 0, -500, v_owner);
     RAISE EXCEPTION 'a negative drawer count was accepted';

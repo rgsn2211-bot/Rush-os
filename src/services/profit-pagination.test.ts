@@ -60,7 +60,7 @@ describe("Profit Report over a ledger larger than one page", () => {
           benefitpay_sales_fils: 0,
           benefitpay_orders: 0,
           delivery_sales_fils: 0,
-          gross_sales_fils: 418900,
+          net_sales_fils: 418900,
           cash_counted_fils: 418900,
           cash_expected_fils: 418900,
           cash_variance_fils: 0,

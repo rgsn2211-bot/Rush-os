@@ -4,6 +4,7 @@ import type {
   ComplimentaryLog,
   ComplimentaryLogWithSubmitter,
 } from "@/types/pos";
+import { bahrainDayRange, bahrainPeriodRange } from "@/lib/dates";
 
 export interface InsertComplimentaryLogInput {
   description: string;
@@ -118,8 +119,8 @@ export async function listComplimentaryLogsForDate(
       db
         .from("complimentary_logs")
         .select("*")
-        .gte("occurred_at", `${date}T00:00:00`)
-        .lt("occurred_at", `${date}T23:59:59.999`)
+        .gte("occurred_at", bahrainDayRange(date).startInclusive)
+        .lt("occurred_at", bahrainDayRange(date).endExclusive)
         .neq("status", "voided")
         .order("created_at", { ascending: false }),
     ),
@@ -159,8 +160,8 @@ export async function listWorkerTodayLogs(
         .from("complimentary_logs")
         .select("*")
         .eq("created_by", userId)
-        .gte("occurred_at", `${today}T00:00:00`)
-        .lt("occurred_at", `${today}T23:59:59.999`)
+        .gte("occurred_at", bahrainDayRange(today).startInclusive)
+        .lt("occurred_at", bahrainDayRange(today).endExclusive)
         .neq("status", "voided")
         .order("created_at", { ascending: false }),
     ),
@@ -205,20 +206,27 @@ export async function updateComplimentaryStatus(
   if (error) throw error;
 }
 
-/** Approved logs whose occurred_at falls in [fromInclusive, toExclusive) days. */
+/**
+ * Approved logs whose occurred_at falls in [fromInclusive, toExclusive) days.
+ *
+ * Bahrain days, not UTC ones. This feeds the complimentary cost shown inside
+ * COGS on the Profit report, so a window shifted by three hours would move an
+ * after-midnight giveaway into the previous month at a month boundary.
+ */
 export async function listApprovedComplimentaryBetween(
   db: SupabaseClient,
   fromInclusive: string,
   toExclusive: string,
 ): Promise<ComplimentaryLog[]> {
+  const range = bahrainPeriodRange({ fromInclusive, toExclusive });
   const data = await fetchAllPaged<DbRow>(() =>
     orderedById(
       db
         .from("complimentary_logs")
         .select("*")
         .eq("status", "approved")
-        .gte("occurred_at", `${fromInclusive}T00:00:00`)
-        .lt("occurred_at", `${toExclusive}T00:00:00`),
+        .gte("occurred_at", range.startInclusive)
+        .lt("occurred_at", range.endExclusive),
     ),
   );
   return data.map(toComplimentaryLog);

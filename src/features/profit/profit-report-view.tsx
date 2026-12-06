@@ -59,7 +59,7 @@ export function ProfitReportView({ report }: { report: ProfitReport }) {
     <div className="flex flex-col gap-5">
       {/* Headline tiles */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <MetricCard label="Revenue" value={`${money(summary.grossSalesFils)} BHD`} />
+        <MetricCard label="Revenue" value={`${money(summary.netSalesFils)} BHD`} />
         <MetricCard label="COGS" value={`${money(summary.cogsFils)} BHD`} />
         <MetricCard
           label="Gross profit"
@@ -80,7 +80,7 @@ export function ProfitReportView({ report }: { report: ProfitReport }) {
       >
         <div className="flex flex-col text-sm">
           {[
-            { label: "Gross sales", fils: summary.grossSalesFils, sign: 1 },
+            { label: "Net sales", fils: summary.netSalesFils, sign: 1 },
             { label: "Cost of goods sold", fils: summary.cogsFils, sign: -1 },
             { label: "Gross profit", fils: summary.grossProfitFils, bold: true },
             { label: "Expenses", fils: summary.expensesFils, sign: -1 },
@@ -193,7 +193,7 @@ export function ProfitReportView({ report }: { report: ProfitReport }) {
       {/* Revenue breakdown */}
       <SectionCard
         title="Revenue"
-        subtitle="From approved Daily Closings — the official revenue record"
+        subtitle="From approved Daily Closings — the official revenue record. Net sales: what the shop was actually paid."
       >
         {revenue.closingsCount === 0 ? (
           <div className="text-ink-3 px-5 py-8 text-center text-sm">
@@ -240,12 +240,14 @@ export function ProfitReportView({ report }: { report: ProfitReport }) {
             </table>
             <div className="bg-bg border-line-2 flex flex-wrap items-center justify-between gap-2 border-t px-5 py-3 text-sm">
               <span className="text-ink-2">
-                {revenue.totalOrders} orders · discounts {money(revenue.discountFils)} BHD
+                {revenue.totalOrders} orders
+                {revenue.discountFils !== 0 &&
+                  ` · ${money(revenue.discountFils)} BHD given as discounts (already out of this total)`}
                 {revenue.cashVarianceFils !== 0 &&
-                  ` · cash variance ${signed(revenue.cashVarianceFils)} BHD`}
+                  ` · cash variance ${signed(revenue.cashVarianceFils)} BHD (not in profit)`}
               </span>
               <span className="font-mono font-bold">
-                {money(revenue.grossSalesFils)} BHD
+                {money(revenue.netSalesFils)} BHD
               </span>
             </div>
           </div>

@@ -277,7 +277,7 @@ export function ClosingList({ closings, platforms, today }: Props) {
                   </div>
                   <div className="text-ink-2 mt-0.5 text-[13px]">
                     {c.submitterName ?? "Unknown"} · {c.totalOrders} orders ·{" "}
-                    {formatFils(c.grossSalesFils)} BHD gross
+                    {formatFils(c.netSalesFils)} BHD gross
                   </div>
                   <div className="text-ink-3 mt-0.5 text-[13px]">
                     {c.cashCountedFils === null

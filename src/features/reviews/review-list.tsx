@@ -258,7 +258,7 @@ export function ReviewList({
                 </div>
                 <div className="text-ink-2 mt-0.5 text-[13px]">
                   {c.submitterName ?? "Unknown"} · {c.totalOrders} orders ·{" "}
-                  {formatFils(c.grossSalesFils)} BHD gross
+                  {formatFils(c.netSalesFils)} BHD gross
                 </div>
               </div>
               <span className="text-ink-3 text-sm">›</span>

@@ -6,6 +6,7 @@ import type {
   RegisterCashOutWithSubmitter,
   CashOutKind,
 } from "@/types/register-cash-out";
+import { bahrainDayRange } from "@/lib/dates";
 
 export interface InsertCashOutInput {
   kind: CashOutKind;
@@ -77,8 +78,8 @@ export async function listWorkerTodayCashOuts(
         .from("register_cash_outs")
         .select("*")
         .eq("created_by", userId)
-        .gte("created_at", `${today}T00:00:00`)
-        .lt("created_at", `${today}T23:59:59.999`)
+        .gte("created_at", bahrainDayRange(today).startInclusive)
+        .lt("created_at", bahrainDayRange(today).endExclusive)
         .neq("status", "voided")
         .order("created_at", { ascending: false }),
     ),
@@ -100,8 +101,8 @@ export async function listRegisterCashOutsForDate(
       db
         .from("register_cash_outs")
         .select("*")
-        .gte("created_at", `${date}T00:00:00`)
-        .lt("created_at", `${date}T23:59:59.999`)
+        .gte("created_at", bahrainDayRange(date).startInclusive)
+        .lt("created_at", bahrainDayRange(date).endExclusive)
         .neq("status", "voided")
         .order("created_at", { ascending: false }),
     ),

@@ -28,7 +28,7 @@ export interface DailyClosing {
   benefitpayOrders: number;
   deliverySalesFils: number;
   /** cash + card + benefitpay + delivery. */
-  grossSalesFils: number;
+  netSalesFils: number;
   /** Physical cash counted; null when the till was not counted. */
   cashCountedFils: number | null;
   cashExpectedFils: number;

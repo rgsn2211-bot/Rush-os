@@ -129,7 +129,7 @@ export function ClosingWizard({
     (s, p) => s + int(delivery[p.id]?.orders ?? ""),
     0,
   );
-  const grossSales =
+  const netSales =
     num(cashSales) + num(cardSales) + num(benefitpaySales) + deliveryTotal;
   const totalOrders =
     int(cashOrders) + int(cardOrders) + int(benefitpayOrders) + deliveryOrders;
@@ -367,10 +367,10 @@ export function ClosingWizard({
 
             <div className="bg-bg text-ink-2 mt-4 flex items-center justify-between rounded-xl px-4 py-3 text-sm">
               <span className="font-semibold">
-                Gross sales · {totalOrders} orders
+                Net sales · {totalOrders} orders
               </span>
               <span className="font-mono font-bold">
-                {formatBhd(grossSales)} BHD
+                {formatBhd(netSales)} BHD
               </span>
             </div>
             <p className="text-ink-3 mt-3 text-xs leading-relaxed">
@@ -563,7 +563,7 @@ export function ClosingWizard({
                 [
                   ["Date", selectedDate ?? "—"],
                   ["Total orders", String(totalOrders)],
-                  ["Gross sales", `${formatBhd(grossSales)} BHD`],
+                  ["Net sales", `${formatBhd(netSales)} BHD`],
                   ["Delivery sales", `${formatBhd(deliveryTotal)} BHD`],
                   ["Discount", `${formatBhd(num(discount))} BHD`],
                   [
