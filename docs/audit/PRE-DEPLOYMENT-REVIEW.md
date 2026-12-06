@@ -40,19 +40,56 @@ maintenance, back up, run all twenty migrations, deploy, verify, reopen. The
 full procedure is §7. Expect roughly 15 minutes of downtime, chosen outside
 trading hours.
 
-### 2. The receivables figure stays wrong after deployment until a one-off allocation pass is run.
+### 2. Correction: the historical payouts *are* allocated by `20260810`. I was wrong.
 
-`20260810` adds settlement allocations and the function
-`allocate_settlement_payment`, and it is correct — but it is only called from
-`recordPayout` and `recordCommission`, i.e. from **new** payments. There is no
-route and no service that allocates a payment that already exists, and the
-migration contains no backfill.
+I reported that `allocate_settlement_payment` is only called from `recordPayout`
+and `recordCommission`, that no migration backfills history, and that
+receivables would therefore keep reporting ~5,520.729 BHD until a separate
+approved pass was run.
 
-So the **177 historical payouts** stay unallocated. Money Overview will keep
-reporting roughly **5,520.729 BHD "still owed to you"** when the true figure is
-**935.329 BHD**. The software is ready to be correct; the history has to be
-walked through once. That is Part A / Phase 5 work and needs your separate
-approval. §8 and §9 set out how.
+**That was wrong.** `20260810` ends with a `DO $backfill$` block that replays
+every existing payout, and every fee additional to the accrual, through
+`allocate_settlement_payment` oldest-first, inside the migration's own
+transaction. I had read the function definitions and stopped before the end of
+the file. The 177 payouts are allocated the moment the migration is applied.
+
+So receivables are corrected automatically, and no owner-approved data operation
+is needed for them.
+
+Two things still needed doing, and are now built (`20260816_allocation_backfill.sql`):
+
+- **A preview.** `20260810`'s block runs unconditionally as part of the schema
+  push and reports one log line. Since the allocation is a *reconstruction* —
+  nobody wrote down which days a lump sum covered — you asked to see it before
+  it happens, which is right.
+- **A re-runnable pass with a money guard.** `allocate_settlement_payment`
+  raises on an already-allocated payment, so `20260810`'s block cannot run
+  twice; any payout you record between now and the deploy, on code that does not
+  allocate, would be stranded. And the worst thing an allocation could do is
+  credit the bank twice, so that is now asserted rather than reasoned about.
+
+### 2a. The receivable figure itself was also wrong: it is 767.663 BHD, not 935.329.
+
+Accrued 5,601,391 − received 4,666,062 = 935,329, and I reported that as the
+true receivable. It is not. **167,666 of it is fees the providers kept**, and on
+card and BenefitPay — which accrue *gross* — a kept fee settles the day rather
+than remaining owed. Per channel:
+
+| Channel | Accrued | Payouts | Fees that settle | Genuinely outstanding |
+|---|---:|---:|---:|---:|
+| Card | 4,236,975 | 3,827,339 (142) | 125,909 | **283,727** |
+| Delivery | 1,079,928 | 801,823 (33) | 0 (236,392 already inside the accrual) | **278,105** |
+| BenefitPay | 284,488 | 36,900 (2) | 41,757 | **205,831** |
+| **Total** | **5,601,391** | **4,666,062 (177)** | **167,666** | **767,663** |
+
+Delivery accrues *net*, so its 236,392 of per-order commission is already inside
+`expected_fils` and must retire nothing — counting it would understate the
+receivable. `fee_is_additional_to_accrual` is the rule, and it is the same rule
+the P&L uses, which is why the two cannot disagree about a fee.
+
+**So: expect "still owed" to fall from about 5,520.729 to 767.663 on deploy.**
+That is the third distinct meaning of 167,666 in this review, and the reason the
+number kept turning up where it did not belong.
 
 ### 3. A correction to something I told you earlier.
 
@@ -167,7 +204,7 @@ build, reason given.
 | B4-1 receivable = accrued − received, per channel and platform | **Done** | Partial matching supported |
 | B4-1 remove the `Math.max(0, …)` clamp | **Done** | A negative balance is now visible |
 | B4-1 `removeSettlement` reverses its bank cash-in | **Done** | Via B2-3's tagging rule |
-| B4-1 **historical payouts allocated** | **Deferred** | Deviation D5 — the critical gap in finding 2 above |
+| B4-1 **historical payouts allocated** | **Done** | `20260810`'s own `DO $backfill$` block, replayed oldest-first inside the migration transaction. Plus `20260816` for preview, re-run and the money guard — see finding 2 |
 | B4-2 typed fee kinds reaching profit | **Done** | `20260809`; `feeReachesPl` is the single rule |
 | B4-2 `platform_invoices` entity | **Done** | Status derived from its lines, never stored |
 | B4-3 rate snapshot on delivery lines | **Done** | `20260808`, 284 lines backfilled |
@@ -266,14 +303,13 @@ Storage, Realtime or Edge Functions, and it is Postgres 16 against production's
 17.6. **Full Supabase integration testing therefore remains an outstanding
 requirement before deployment** — §7, stage 1.
 
-**D5 — Historical payouts are not allocated (B4-1).** This is the deferral that
-matters. `allocate_settlement_payment` runs on new payments only; `20260810`
-ships no backfill. I did not write one because allocating 177 historical payouts
-against 560 accruals is a **data correction**, not a migration: it needs
-judgement about which days each payout covers, it will be wrong in places, and
-Part A is explicitly gated on your approval. Writing it into a migration would
-have smuggled a Phase 5 correction into a Phase 8 deploy. §9 sets out how to do
-it once you approve.
+**D5 — ~~Historical payouts are not allocated~~ — withdrawn; I was wrong.**
+I recorded this as the deferral that mattered most. `20260810` ends with a
+backfill block that replays every payout and every additional fee through
+`allocate_settlement_payment` oldest-first, inside the migration transaction. It
+is not deferred and it needs no approval beyond approving the migration. What
+was genuinely missing — a preview, a money guard, and a pass that can run a
+second time — is built in `20260816`. See finding 2.
 
 **D6 — Only "not moving" raises an alert; overstock is reported but not alerted
 (B6-4).** The roadmap said "slow-moving and overstock alerts". Overstock is a
@@ -522,8 +558,9 @@ effective-dated `delivery_platform_rates` mean the Beanz 12.5%-vs-10% gap is bot
 visible and correctable, with a preview. **16 SQL cases.**
 
 **The caveat, repeated because it matters:** this is correct for every payout
-recorded from now on. The 177 already in the database stay unallocated until the
-one-off pass in §9.
+recorded from now on, **and** for the 177 already in the database: `20260810`
+replays them as part of its own transaction. `20260816` adds the preview, the
+money guard and a re-runnable pass — see finding 2 and §9.
 
 ---
 
@@ -805,8 +842,10 @@ before the live one.
    `inventory_usage`, `daily_closings` and `cash_movements`. An untested backup
    is not a backup.
 5. **Record the pre-migration figures** you will verify against afterwards —
-   accrued 5,601,391 / received 4,666,062 / gap 935,329; profit for 1 Aug–3 Dec
-   = −749,464; register −41,429; bank −247,407. Write them down.
+   accrued 5,601,391 / received 4,666,062 / fees that settle 167,666 /
+   genuinely outstanding **767,663**; profit for 1 Aug–3 Dec = **−749,464**
+   (unchanged by the migrations — §4a); register −41,429; bank −247,407. Write
+   them down.
 
 ### Stage 3 — maintenance window: migrate
 
@@ -855,9 +894,11 @@ Run these and compare against the figures from stage 2.5:
 ### Stage 6 — after reopening (no downtime)
 
 1. **Watch the first EOD** a worker submits end to end.
-2. **Do not run the Part A corrections yet.** They are a separate, approved
+2. **Re-run the allocation preview** (§9 step 2.4). It should find nothing left
+   to place.
+3. **Do not run the Part A corrections yet.** They are a separate, approved
    operation — §8 and §9.
-3. **Keep the backup** until you have a clean month-end.
+4. **Keep the backup** until you have a clean month-end.
 
 ### What I will not do without a separate instruction from you
 
@@ -893,7 +934,7 @@ The mechanism is right; it does not reach backwards.
 
 | Error | What still needs doing |
 |---|---|
-| Payouts not retiring accruals | New payouts allocate correctly. **The 177 historical ones do not** — §9 |
+| Commission accrued from the live rate and never recomputed | Rate snapshots apply to new EODs. Correcting the Beanz history needs the **recompute-for-a-period** action run with a preview — a deliberate owner action, not automatic |
 | Commission accrued from the live rate and never recomputed | Rate snapshots apply to new EODs. Correcting the Beanz 12.5%-vs-10% history needs the **recompute-for-a-period** action run with a preview, which is a deliberate owner action, not automatic |
 | Keeta and Beanz seeded at 0% / 0 fee | Their early sales booked zero commission. Same recompute action, same deliberate choice |
 | Expense with no payment method and no balance shown | Cannot recur. The September error itself is a data correction — A1 |
@@ -907,7 +948,7 @@ The mechanism is right; it does not reach backwards.
 | A1.3 | The two 24.565 card payouts of 2026-11-24 | **Nothing — both genuine, retained** |
 | A2 | 33 days with `cash_counted_fils = 0` | **Per-day decision by you.** 31 also have zero cash sales (a genuine empty-till count is plausible, and they alone generate +1,246,133 of variance); **2 recorded zero against non-zero cash sales** and are the likely omissions. Only the days you mark become NULL. A legitimate zero stays 0 |
 | A3 | A 250.000/month salary filed under "Rent" | **1,250.000 BHD** moves between categories. Totals do not change |
-| D5 | The 177 unallocated historical payouts | Receivables go from ~5,520.729 to ~935.329 — §9 |
+| — | ~~The 177 unallocated historical payouts~~ | **No longer a manual correction.** `20260810` allocates them; receivables go from ~5,520.729 to **767.663** automatically |
 
 After A1: register **+38.071**, bank **−346.907**. The register reconciles to the
 fil from recorded movements alone — `558,200 + 517,060 − 99,500 − 526,165 −
@@ -943,10 +984,13 @@ period. Restating every divergent item would improve the result by **23.207 BHD*
 | Card | 4,236,975 | 3,827,339 | **409,636** | 125,909 | 80,760 | 2026-11-30 |
 | Delivery | 1,079,928 | 801,823 | **278,105** | 236,392 | 40,726 | 2026-12-02 |
 | BenefitPay | 284,488 | 36,900 | **247,588** | 41,757 | 3,050 | **2026-07-31** |
-| **Total** | **5,601,391** | **4,666,062** | **935,329** | | | |
+| **Total** | **5,601,391** | **4,666,062** | **935,329** | **167,666** | | |
 
-So the true receivable is about **935.329 BHD**, not the 5,520.729 the Money
-Overview reports. The difference is entirely the unallocated payouts.
+The gap column is accrued − received. The **true receivable is 767.663 BHD**:
+167,666 of that gap is fees the providers kept, which settle a day on a channel
+that accrues gross rather than remaining owed (§2a). The 5,520.729 the Money
+Overview reports today is simply what an unallocated ledger looks like, and
+`20260810` fixes it without an owner data operation.
 
 **Read the three gaps differently, because they are three different problems:**
 
@@ -966,25 +1010,30 @@ Overview reports. The difference is entirely the unallocated payouts.
 **Step 1 — get one bank statement covering 2026-09-17 to today.** Everything in
 A4 turns on it. Without it, any allocation of the BenefitPay gap is a guess.
 
-**Step 2 — allocate the 177 existing payouts (the one-off pass).** This is the
-work `20260810` deliberately left out. The approach:
+**Step 2 — check the allocation, which the migration does for you.** Not a
+one-off pass you have to approve: `20260810` replays all 177 payouts and the six
+additional fee entries, oldest-first, as part of applying the schema. What you
+do is *verify* it, and `20260816` is the tool:
 
-1. Order each channel's payouts by date.
-2. Order that channel's accruals by `sales_date`, oldest first.
-3. Walk the payouts, allocating each against the oldest unretired accruals
-   (FIFO), writing `settlement_allocations` rows and `retired_fils` through
-   `allocate_settlement_payment` so the ledger stays atomic.
-4. **Preview before writing.** The pass must show, per channel: payouts matched,
-   accruals retired, residual unallocated payout, residual unretired accrual —
-   and the residuals must sum to the 935,329 gap. If they do not, stop.
-5. Where a payout cannot be matched (it exceeds every remaining accrual on the
-   channel), leave it unallocated and **list it**. An unmatched payout is a
-   finding, not something to force.
+1. **Before applying anything to production**, on staging, run the preview:
+   `select * from run_settlement_allocation_backfill(false)`. It runs the real
+   allocation and rolls it back, so what it prints is exactly what will happen.
+2. Read the per-payment plan. Each row gives the payment, what it placed, how
+   many accrued days it retired, and anything it **could not place**. An
+   unplaced remainder is a finding — an accrual is missing, a payment is a
+   duplicate, or a platform paid ahead. It is reported, never absorbed.
+3. Check the totals land on the table in §2a: card 283,727, delivery 278,105,
+   BenefitPay 205,831, total **767,663** genuinely outstanding. If they do not,
+   stop.
+4. After the production migration, run the preview again. It should find
+   **nothing left to place** — proving `20260810`'s own block completed. If any
+   payout was recorded in the gap between the backup and the deploy, this is
+   what catches and places it, with the money guard active.
 
 FIFO is the honest default because no platform reference ties a payout to its
 days — `reference` exists now, but these 177 predate it. **From the deploy
-forward, record the platform's own reference on every payout**, and this problem
-does not recur.
+forward, record the platform's own reference on every payout** and this
+reconstruction never has to be done again.
 
 **Step 3 — reconcile charges against platform invoices.** `platform_invoices`
 now exists precisely for this question. For each platform, enter the monthly
@@ -1034,7 +1083,7 @@ production. Nothing happens until you say so.
 
 | Risk | Severity | Mitigation |
 |---|---|---|
-| **Receivables stay wrong (~5,520 vs ~935) until the allocation pass** | **High** | §9 step 2. Until then, do not read Money Overview's "still owed" as true |
+| Allocation is a FIFO *reconstruction*: no record ties a payout to its days | Medium | Preview it on staging first (§9 step 2); unplaced remainders are reported, not absorbed. Record the platform's reference on every payout from now on |
 | BenefitPay's 247.588 is unexplained | **High** | Blocked on the bank statement. Post nothing |
 | The three zero-cost purchases are still pending | Medium | Enter costs before approving. The validator now blocks new ones |
 | Talabat's real cut is still understated | Medium | §9 step 4 — re-type the subscription |
