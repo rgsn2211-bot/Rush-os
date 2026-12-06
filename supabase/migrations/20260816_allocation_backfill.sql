@@ -233,13 +233,27 @@ RETURNS TABLE (
   channel          text,
   accrued_fils     bigint,
   retired_fils     bigint,
-  unallocated_payments_fils bigint,
-  outstanding_fils bigint
+  outstanding_fils bigint,
+  unplaced_payments_fils bigint
 )
 LANGUAGE sql
 STABLE
 SECURITY INVOKER
 AS $$
+  -- Two different facts, kept in two columns on purpose.
+  --
+  -- `outstanding` is what the platforms still owe: accrued minus retired, and
+  -- nothing else. An earlier version subtracted the payments that had not been
+  -- allocated yet, on the reasoning that the money had arrived even if it was
+  -- unmatched. That reads correctly only while the whole ledger is unallocated;
+  -- once a pass has run, a payment that could not be placed got subtracted from
+  -- a receivable it had nothing to do with, and the staging rehearsal showed
+  -- card reporting 120,891 outstanding when 175,205 was genuinely unretired.
+  --
+  -- `unplaced_payments` is the opposite problem and belongs beside it, not
+  -- inside it: money that arrived which no accrued day was waiting for. It is
+  -- a discrepancy to investigate — a missing accrual, a duplicated receipt, or
+  -- a platform paying ahead — not a reduction in what you are owed.
   WITH acc AS (
     SELECT s.channel,
            SUM(s.expected_fils)::bigint AS accrued,
@@ -247,35 +261,35 @@ AS $$
     FROM settlements s
     GROUP BY s.channel
   ),
-  pending AS (
+  unplaced AS (
     SELECT sp.channel,
-           SUM(sp.amount_fils)::bigint AS unallocated
+           SUM(sp.amount_fils - COALESCE(al.placed, 0))::bigint AS unplaced
     FROM settlement_payments sp
-    -- Parenthesised deliberately: AND binds tighter than OR, so without the
-    -- brackets this reads "(an additional fee) OR (an unallocated payout)" and
-    -- counts every already-allocated fee a second time.
-    WHERE (sp.kind = 'payout'
-           OR fee_is_additional_to_accrual(sp.channel, sp.fee_kind))
-      AND NOT EXISTS (
-        SELECT 1 FROM settlement_allocations a
-        WHERE a.settlement_payment_id = sp.id
-      )
+    LEFT JOIN (
+      SELECT settlement_payment_id, SUM(amount_fils)::bigint AS placed
+      FROM settlement_allocations GROUP BY settlement_payment_id
+    ) al ON al.settlement_payment_id = sp.id
+    -- Only money that was MEANT to retire a day. A delivery per-order
+    -- commission is already inside `expected_fils`, so it is not unplaced.
+    WHERE sp.kind = 'payout'
+       OR fee_is_additional_to_accrual(sp.channel, sp.fee_kind)
     GROUP BY sp.channel
   )
   SELECT a.channel,
          a.accrued,
          a.retired,
-         COALESCE(p.unallocated, 0),
-         (a.accrued - a.retired - COALESCE(p.unallocated, 0))::bigint
+         (a.accrued - a.retired)::bigint,
+         COALESCE(u.unplaced, 0)
   FROM acc a
-  LEFT JOIN pending p ON p.channel = a.channel
+  LEFT JOIN unplaced u ON u.channel = a.channel
   ORDER BY a.channel;
 $$;
 
 COMMENT ON FUNCTION settlement_receivable_summary() IS
-  'Per channel: accrued, retired, the payments not yet allocated, and what is '
-  'genuinely still owed. Outstanding counts a fee the provider kept as '
-  'retiring the day, never as money still coming.';
+  'Per channel: accrued, retired, what is still owed (accrued - retired), and '
+  'separately any money that arrived which no accrued day was waiting for. A '
+  'fee the provider kept retires the day it was kept from, so it reduces what '
+  'is owed rather than counting as money still coming.';
 
 REVOKE EXECUTE ON FUNCTION public.settlement_receivable_summary() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.settlement_receivable_summary() TO authenticated;
