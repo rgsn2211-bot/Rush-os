@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { makeFakeDb, type FakeDb } from "@/test-stubs/fake-supabase";
 import { getProfitReport } from "@/services/profit";
 import { resolvePeriod } from "@/lib/dates";
+import { channelProfitFromReport } from "@/lib/calculations/channel-profit";
 
 const PERIOD = resolvePeriod("2026-07-01", "2026-07-31");
 
@@ -833,6 +834,56 @@ describe("disclosure-only figures stay out of the rollup", () => {
         summary.feesFils -
         summary.lossesFils +
         summary.otherPlNetFils,
+    );
+  });
+});
+
+/*
+ * B6-2: the per-channel comparison is built from the Profit report itself, so
+ * the two can never disagree about what a fee was. These assert that, against
+ * the full fixture rather than a hand-made one.
+ */
+describe("per-channel profitability agrees with the report it came from", () => {
+  it("never deducts a fee the P&L did not, or misses one it did", async () => {
+    const db = seedDb();
+    const report = await getProfitReport(
+      db as unknown as SupabaseClient,
+      PERIOD,
+    );
+    const channels = channelProfitFromReport(report);
+    expect(channels.totals.feesFils).toBe(report.fees.totalFils);
+  });
+
+  it("splits exactly the revenue the report recognised", async () => {
+    const db = seedDb();
+    const report = await getProfitReport(
+      db as unknown as SupabaseClient,
+      PERIOD,
+    );
+    const channels = channelProfitFromReport(report);
+    expect(channels.totals.grossFils).toBe(report.revenue.netSalesFils);
+  });
+
+  it("counts a platform's orders once, not twice via the delivery row", async () => {
+    const db = seedDb();
+    const report = await getProfitReport(
+      db as unknown as SupabaseClient,
+      PERIOD,
+    );
+    const channels = channelProfitFromReport(report);
+    expect(channels.totals.orders).toBe(report.revenue.totalOrders);
+    expect(channels.lines.some((l) => l.key === "delivery")).toBe(false);
+  });
+
+  it("estimates cost at the shop's own rate, and says it is the shop's rate", async () => {
+    const db = seedDb();
+    const report = await getProfitReport(
+      db as unknown as SupabaseClient,
+      PERIOD,
+    );
+    const channels = channelProfitFromReport(report);
+    expect(channels.cogsRateBps).toBe(
+      Math.round((report.cogs.totalFils / report.revenue.netSalesFils) * 10000),
     );
   });
 });

@@ -341,11 +341,40 @@ export async function getProfitReport(
       .map(inPeriod),
   );
 
+  /*
+   * The same two fee sources, kept per platform and per channel so a
+   * per-channel view can be built WITHOUT re-deriving which fees count. Any
+   * second filtering would be a second chance to disagree with this one, and
+   * the whole point of requirement 7 is that there is one answer.
+   *
+   * Both lists sum back to their totals above, which the channel tests assert.
+   */
+  const accruedMap = new Map<string, number>();
+  for (const sm of autoSettlements) {
+    if (sm.channel !== "delivery") continue;
+    const key = sm.platform ?? "Delivery";
+    accruedMap.set(key, (accruedMap.get(key) ?? 0) + (sm.accruedFeeFils ?? 0));
+  }
+  const accruedByPlatform = [...accruedMap.entries()]
+    .map(([platform, feeFils]) => ({ platform, feeFils }))
+    .filter((a) => a.feeFils !== 0)
+    .sort((a, b) => b.feeFils - a.feeFils);
+
+  const recordedFeeShares = plFees
+    .map((c) => ({
+      channel: c.channel,
+      platform: c.platform ?? null,
+      feeFils: inPeriod(c),
+    }))
+    .filter((f) => f.feeFils !== 0);
+
   const fees = {
     deliveryCommissionFils,
     recordedFeesFils,
     recordedFeesByKind,
     reconcilingOnlyFils,
+    accruedByPlatform,
+    recordedFeeShares,
     totalFils: deliveryCommissionFils + recordedFeesFils,
   };
 

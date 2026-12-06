@@ -3107,6 +3107,88 @@ twice.
 - The November reconciliation above is a test fixture, every figure of it read
   from production today.
 
+### B6-2 — what each channel is actually worth
+
+A 2.031 BHD cappuccino is not the same sale through four doors, and the audit
+found Talabat retaining up to 62.37% of gross on some days while Keeta and
+Beanz were seeded at 0% so their early sales booked no commission at all. The
+owner's priority #4 was delivery accounting; this is the decision that
+accounting is for.
+
+November 2026 on live data, with the platforms' own accrued commission:
+
+| Channel | Orders | Sales | Avg order | Their cut | Left per order |
+|---|---:|---:|---:|---:|---:|
+| Card | 280 | 559.820 | 1.999 | — | **1.344** |
+| Talabat | 75 | 238.300 | 3.177 | 81.373 (34.1%) | 0.822 |
+| Beanz | 35 | 72.000 | 2.057 | 7.200 (10.0%) | 1.177 |
+| BenefitPay | 66 | 69.670 | 1.056 | — | 0.710 |
+| Cash | 26 | 39.500 | 1.519 | — | 1.021 |
+| Keeta | 7 | 20.760 | 2.966 | 5.190 (25.0%) | 1.252 |
+| Jahez | 1 | 2.000 | 2.000 | 0.800 (40.0%) | 0.544 |
+
+The finding the table makes obvious: **a Talabat order is 59% bigger than a
+card order and worth 39% less.** Nothing in the shop's reporting said so
+before.
+
+#### Average order size is load-bearing, not decoration
+
+The first version of the table left it out, and the table misled: BenefitPay
+shows no fee at all yet leaves 0.710 per order, less than Beanz at 10%
+commission. A reader would conclude the BenefitPay rail is expensive. It is
+not — BenefitPay tickets are 1.056, half a card ticket. The column was added
+because without it the page answers the question wrongly.
+
+#### Cost per channel is an estimate and says so
+
+The POS Sales By Item file gives the day's item quantities, **not a split by
+channel**, so true per-channel cost of sales is not derivable from what the
+shop records. Each channel is charged the shop's own COGS rate (32.8% in
+November) instead, which is fair because the menu and the recipes are the same
+whichever door an order comes through. It is labelled an estimate on the page
+and is never fed back into the Profit report.
+
+#### One answer about fees, not two (requirement 7)
+
+The table is a **pure transformation of the Profit report** —
+`channelProfitFromReport` — not a second set of reads. `profit.ts` now exposes
+`fees.accruedByPlatform` and `fees.recordedFeeShares`: the same accruals and
+the same already-filtered, already-apportioned recorded fees the P&L deducted,
+kept per platform. Any second filtering would be a second chance to disagree.
+Three tests assert the agreement against the full profit fixture: per-channel
+fees sum to `fees.totalFils`, gross sums to `revenue.netSalesFils`, and orders
+sum to `revenue.totalOrders` with no aggregate delivery row double-counting the
+platforms.
+
+A platform charged in a period it made no sales in keeps its row (a
+subscription on a paused platform), and a delivery fee naming no platform gets
+its own line rather than being spread or dropped — in both cases because the
+alternative is a fee total that stops matching the P&L.
+
+#### A rounding decision worth recording
+
+`contributionPerOrderFils` is the period's contribution divided by its orders,
+**not** the difference of two already-rounded per-order figures. On the live
+Talabat numbers those differ by a fil (812 against 813): the first is the true
+rate, the second accumulates each column's rounding. The table therefore shows
+no cost-per-order column, so nothing on screen appears not to subtract.
+
+#### Files
+
+- **New:** `src/lib/calculations/channel-profit.ts` + test,
+  `src/features/profit/channel-profit-view.tsx`.
+- **Modified:** `src/services/profit.ts` (the two fee breakdowns),
+  `src/types/reports.ts`, `src/features/profit/profit-report-view.tsx`,
+  `src/services/profit.test.ts`.
+- **Migrations:** none.
+
+#### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings)
+  · **658 tests in 63 files pass** (13 new) · `next build` compiles 91 pages ·
+  rendered at 1000px with no console errors.
+- Every figure in the table above was read from production today.
+
 ## Next step
 
 **Phase 10 (B6)** — the remaining confirmed items, all P2/P3 and none of them

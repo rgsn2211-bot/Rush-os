@@ -5,6 +5,8 @@ import { Card } from "@/components/ui/card";
 import { MetricCard } from "@/components/ui/metric-card";
 import { CoverageWarning } from "./coverage-warning";
 import { CashBridgeView } from "./cash-bridge-view";
+import { ChannelProfitView } from "./channel-profit-view";
+import { channelProfitFromReport } from "@/lib/calculations/channel-profit";
 import type { CashBridge } from "@/lib/calculations/cash-bridge";
 
 const GREEN = "var(--color-rush-green, #1a7f4b)";
@@ -64,6 +66,8 @@ export function ProfitReportView({
   const { revenue, coverage, cogs, losses, costing, fees, otherPl, summary } =
     report;
   const net = summary.netProfitFils;
+  // Derived from the report, not read again — the two cannot disagree.
+  const channels = channelProfitFromReport(report);
 
   return (
     <div className="flex flex-col gap-5">
@@ -531,6 +535,8 @@ export function ProfitReportView({
           </SectionCard>
         </div>
       </div>
+
+      <ChannelProfitView channels={channels} />
 
       {/* Last: the answer to "but the bank says otherwise" */}
       <CashBridgeView bridge={bridge} />

@@ -119,6 +119,18 @@ export interface FeeReport {
   /** The same figure grouped by kind, so the owner can see what they were. */
   recordedFeesByKind: { kind: FeeKind; amountFils: number }[];
   /**
+   * Accrued per-order commission per delivery platform, and the recorded fee
+   * entries that reach the P&L with the channel and platform they name. Both
+   * sum back to the totals above; they exist so a per-channel view can use the
+   * SAME fees the P&L deducted rather than deciding again which ones count.
+   */
+  accruedByPlatform: { platform: string; feeFils: number }[];
+  recordedFeeShares: {
+    channel: string;
+    platform: string | null;
+    feeFils: number;
+  }[];
+  /**
    * Recorded fees deliberately NOT deducted, because the accrual has them.
    * Shown so adding the platform's statement up by hand reconciles, instead of
    * looking like a charge was missed.
