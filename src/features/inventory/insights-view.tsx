@@ -1,11 +1,15 @@
 import Link from "next/link";
-import type { InventoryInsights, InventoryItemInsight } from "@/services/inventory-insights";
+import type {
+  InventoryInsights,
+  InventoryItemInsight,
+} from "@/services/inventory-insights";
 import { formatFils } from "@/lib/calculations/currency";
 import { Card } from "@/components/ui/card";
 import { MetricCard } from "@/components/ui/metric-card";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { DataQualityPanel } from "./data-quality-panel";
+import { TiedUpPanel } from "./tied-up-panel";
 
 const RED = "var(--color-rush-red, #c0392b)";
 
@@ -45,16 +49,22 @@ export function InsightsView({ insights }: { insights: InventoryInsights }) {
           value={String(negativeCount)}
           accent={negativeCount > 0 ? RED : undefined}
         />
-        <MetricCard label="Items tracked" value={String(insights.all.length)} />
         <MetricCard
           label="30-day usage cost"
           value={`${formatFils(
             insights.all.reduce((s, i) => s + i.cogs30Fils, 0),
           )} BHD`}
         />
+        <MetricCard
+          label="Stock not moving"
+          value={`${formatFils(insights.tiedUp.excessFils)} BHD`}
+          accent={insights.tiedUp.excessFils > 0 ? RED : undefined}
+        />
       </div>
 
       <DataQualityPanel quality={insights.dataQuality} />
+
+      <TiedUpPanel tiedUp={insights.tiedUp} />
 
       <Card className="p-0">
         <div className="border-line-2 border-b px-5 py-4">
@@ -81,7 +91,10 @@ export function InsightsView({ insights }: { insights: InventoryInsights }) {
               </thead>
               <tbody>
                 {reorderSoon.map((i) => (
-                  <tr key={i.item.id} className="border-line-2 border-b last:border-b-0">
+                  <tr
+                    key={i.item.id}
+                    className="border-line-2 border-b last:border-b-0"
+                  >
                     <td className={`${TD} font-semibold`}>
                       <Link
                         href={`/owner/inventory/${i.item.id}`}
@@ -92,12 +105,17 @@ export function InsightsView({ insights }: { insights: InventoryInsights }) {
                     </td>
                     <td
                       className={`${TD} text-right font-mono`}
-                      style={i.item.stockBaseQty < 0 ? { color: RED } : undefined}
+                      style={
+                        i.item.stockBaseQty < 0 ? { color: RED } : undefined
+                      }
                     >
                       {inStockUnits(i, i.item.stockBaseQty)}
                     </td>
                     <td className={`${TD} text-ink-2 text-right font-mono`}>
-                      {inStockUnits(i, i.ratePerDay7 > 0 ? i.ratePerDay7 : i.ratePerDay30)}
+                      {inStockUnits(
+                        i,
+                        i.ratePerDay7 > 0 ? i.ratePerDay7 : i.ratePerDay30,
+                      )}
                     </td>
                     <td className={`${TD} text-right`}>
                       <Badge

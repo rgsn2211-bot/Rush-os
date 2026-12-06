@@ -2,9 +2,13 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { InventoryItem, InventoryItemOps } from "@/types/inventory";
 import { getAllItems } from "@/services/inventory";
 import { listInventoryItemsOps } from "@/repositories/worker-inventory";
-import { listPendingPurchases, listExpiringStock } from "@/repositories/purchases";
+import {
+  listPendingPurchases,
+  listExpiringStock,
+} from "@/repositories/purchases";
 import { getUsageReport } from "@/services/usage-report";
 import { WASTE_ALERT_PCT } from "@/lib/calculations/usage-mix";
+import { idleStockOf } from "@/lib/calculations/stock-cover";
 import { formatFils } from "@/lib/calculations/currency";
 import { addDays, todayInBahrain, type Period } from "@/lib/dates";
 
@@ -22,6 +26,7 @@ export interface Alert {
     | "low_stock"
     | "negative_stock"
     | "high_waste"
+    | "stock_not_moving"
     | "pending_review"
     | "expiring"
     | "expired";
@@ -50,8 +55,16 @@ function trailingPeriod(days: number): Period {
   };
 }
 
+/**
+ * Bahrain's date, not UTC's.
+ *
+ * `new Date().toISOString()` is three hours behind the shop: between midnight
+ * and 03:00 local it names yesterday, so the expiry window ran a day short
+ * and an item expiring today read as expiring tomorrow. Same bug class as the
+ * form defaults fixed in B2-5 and the comparison windows in B5-3c.
+ */
 function todayIso(): string {
-  return new Date().toISOString().split("T")[0];
+  return todayInBahrain();
 }
 
 function daysBetween(fromIso: string, toIso: string): number {
@@ -70,16 +83,8 @@ export async function getExpiryAlerts(
   db: SupabaseClient,
 ): Promise<ExpiryAlert[]> {
   const today = todayIso();
-  const from = (() => {
-    const d = new Date();
-    d.setDate(d.getDate() - EXPIRY_GRACE_DAYS);
-    return d.toISOString().split("T")[0];
-  })();
-  const to = (() => {
-    const d = new Date();
-    d.setDate(d.getDate() + EXPIRY_WARN_DAYS);
-    return d.toISOString().split("T")[0];
-  })();
+  const from = addDays(today, -EXPIRY_GRACE_DAYS);
+  const to = addDays(today, EXPIRY_WARN_DAYS);
 
   const rows = await listExpiringStock(db, from, to);
 
@@ -161,6 +166,34 @@ export async function getOwnerAlerts(db: SupabaseClient): Promise<Alert[]> {
       title: `${line.name} is over ${WASTE_ALERT_PCT}% waste`,
       detail: `${line.mix.wasteRatePct.toFixed(1)}% of what was used in the last ${WASTE_WINDOW_DAYS} days was wasted or went missing (${formatFils(line.lostFils)} BHD)`,
       link: `/owner/losses/${line.inventoryItemId}?from=${wasteWindow.fromInclusive}&to=${wasteWindow.toInclusive}`,
+    });
+  }
+
+  // Stock with no consumption at all behind it in the window. Built from the
+  // two reads above and no others: `usage.items` holds every item with a
+  // ledger row, so an item missing from it — or present only through a count
+  // overage — has sold nothing and wasted nothing.
+  //
+  // Only this half of "money on the shelf" is an alert. Overstock proper
+  // needs a per-item consumption RATE, which neither read carries, and it is
+  // a standing balance rather than something to act on today; it lives on
+  // Inventory Insights with the money attached.
+  const consumed = new Set(
+    usage.items
+      .filter((l) => l.mix.totalConsumedFils > 0)
+      .map((l) => l.inventoryItemId),
+  );
+  const idle = idleStockOf(items, consumed);
+  if (idle.items.length > 0) {
+    alerts.push({
+      id: "stock-not-moving",
+      type: "stock_not_moving",
+      title:
+        idle.items.length === 1
+          ? "1 item has not moved in 30 days"
+          : `${idle.items.length} items have not moved in 30 days`,
+      detail: `${formatFils(idle.valueFils)} BHD of stock with no sales and no waste behind it — check each one is in the recipes that use it`,
+      link: "/owner/inventory/insights",
     });
   }
 

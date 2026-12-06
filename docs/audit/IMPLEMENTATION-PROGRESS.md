@@ -24,7 +24,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 7 | Cost restatement (B3-2) | **Complete** |
 | 8 | Delivery platform accounting (B4) | **Complete** |
 | 9 | Liabilities & reporting (B5) | **Complete** |
-| 10 | Remainder (B6) | **In progress** — cash bridge, channel profit, trend done |
+| 10 | Remainder (B6) | **In progress** — cash bridge, channel profit, trend, shelf money done |
 
 ## Isolated environment — now available, with limits
 
@@ -3336,6 +3336,145 @@ the agreement against `getProfitReport` on the same fixture.
   at 1180px and 390px with no console errors.
 - Every figure in the table above was read from production today, read-only.
 
+### B6-4 — Money sitting on the shelf · DONE
+
+Inventory Insights has always answered one end of the question — what runs out
+next. This is the other end, and for a shop losing 149.509 BHD a month it is
+the more expensive one.
+
+Read from production on 2026-12-06: **13 items hold 665.191 BHD of stock that
+will not be used in the window it was bought for, 493.480 of it more than the
+shop can get through.** One ingredient is half of that.
+
+| Item | On hand | Will last | Too much by |
+|---|---:|---:|---:|
+| WhiteChoclate Powder | 28 bag | about 1 year 5 months | **253.223** |
+| CookieTray | 600 pc | over 2 years | 51.753 |
+| 14oz Cold Cups | 1,043 pc | about 5 months | 27.007 |
+| 16oz ColdCups | 342 pc | over 2 years | 24.948 |
+| 12oz HotCup | 1,075 pc | about 4 months | 24.010 |
+| …five more | | | 54.659 |
+| **Not moving at all** | | | |
+| summer box | 8 pc | in **no** recipe | 24.000 |
+| 12oz Black Lid | 1,021 pc | in 1 recipe | 15.315 |
+| 8oz Flat Lids | 1,757 pc | in 1 recipe | 9.315 |
+| Paper Roll (5pc) | 25 pc | in 1 recipe | 9.250 |
+
+The recipe count is the useful column in the second table and it is reported,
+never interpreted. "summer box" is in no recipe, so no amount of selling will
+ever move it. The three lids are each on exactly **one** product while the
+cups they close are on ten, twenty-four and thirty-six — which is the
+packaging-under-recording finding of B3-1 seen from the other end, and a
+mapping gap rather than dead stock. The code does not decide which; the owner
+can see it in one glance.
+
+#### Cover, not age
+
+There is no received-date on stock once it lands — `landStock` adds to a
+weighted average and keeps no lots — so "how old is this stock" cannot be
+answered and is not attempted. What can be answered exactly is how long it
+lasts at the rate it is going:
+
+```
+cover days = stock on hand / consumption per day
+target     = max(90, supplier lead time + safety days + 30)
+excess     = the value above target × rate, apportioned by quantity
+```
+
+Where an item has a slow supplier or a deliberate buffer the target rises with
+it, so a long lead time is never reported as overstock. The excess is a slice
+of the item's own `stock_value_fils`, apportioned by quantity and clamped to
+it — never a new figure, and never more than the stock it came from.
+
+#### Three decisions the live data forced
+
+- **The 5.000 BHD floor applies to the money each line is about**, not to the
+  item's stock value. Applied to the value it let through 8oz HotCup — worth
+  37.030 and over its target by **3.850**. True, and noise on a page whose
+  whole point is where the money is. Moving the floor onto the excess drops
+  two barely-over cups and keeps the four cheap idle items out of the other
+  list with the same rule.
+- **The 30-day rate, never the 7-day one.** A week is the right window for "am
+  I about to run out" and the wrong one for "do I have too much": with four
+  trading days in the current part-month a 7-day rate would read as a collapse
+  in demand and flag half the shelf.
+- **Cover is capped at "over 2 years" in the label.** 891 cups against seven
+  used in a month is arithmetically ten and a half years; printed, it reads as
+  a joke and invites doubt about the rest of the table. The cap keeps the fact
+  and drops precision the denominator cannot support.
+
+#### Only half of it is an alert, deliberately
+
+The roadmap lists "slow-moving and overstock alerts". What shipped is one
+aggregate alert for the **not moving** half only, and the full picture on
+Inventory Insights. Two reasons, both worth recording as a deviation:
+
+1. **Overstock is a standing balance, not something to act on today.** The
+   alerts page is pending reviews, negative stock, expiring lots, low stock —
+   conditions that clear. Fifteen overstock lines that never clear would train
+   the owner to stop reading the page.
+2. **The not-moving half costs no extra reads.** `getOwnerAlerts` already
+   fetches every item and the 30-day usage report, and an item absent from
+   `usage.items` (or present only through a count overage) has sold nothing
+   and wasted nothing. Overstock proper needs a per-item consumption rate,
+   which neither read carries; a third read of the usage ledger to answer a
+   question the first read can answer is a third chance for them to disagree.
+
+The selection is `idleStockOf` in the calculation layer, not a filter inside
+the service, so it is tested directly.
+
+#### Two defects found while building it, both fixed here
+
+- **Expiry alerts were generated and never rendered.** `getOwnerAlerts` has
+  always pushed `expiring` / `expired` alerts, and `/owner/alerts` filtered
+  for four types that do not include them: they counted towards "N alerts need
+  attention" and then appeared nowhere. **Ten lots are inside the window
+  today** (102 purchase lots carry an expiry date), so the page has been
+  under-reporting itself by that much. Added an Expiring section.
+- **The expiry window ran on UTC.** `todayIso()` in `alerts.ts` was
+  `new Date().toISOString()`, three hours behind the shop: between midnight
+  and 03:00 Bahrain time it names yesterday, and an item expiring today read
+  as expiring tomorrow. Now `todayInBahrain()`, with `addDays` for the grace
+  and warning bounds. Same bug class as the form defaults fixed in B2-5.
+
+#### A metric card was dropped, not added
+
+The Insights header holds four cards on a 2×2 / 1×4 grid. "Stock not moving"
+in BHD replaced "Items tracked" — a count the item list and the full table on
+the same page both already give, against the single most actionable figure on
+the page.
+
+#### Files
+
+- **New:** `src/lib/calculations/stock-cover.ts` + test (15),
+  `src/features/inventory/tied-up-panel.tsx`,
+  `src/services/tied-up-stock.test.ts` (3).
+- **Modified:** `src/services/inventory-insights.ts` (the `tiedUp` block),
+  `src/features/inventory/insights-view.tsx` (panel + metric card),
+  `src/services/alerts.ts` (the alert, the UTC fix),
+  `src/app/(owner)/owner/alerts/page.tsx` (two new sections).
+- **Migrations:** none.
+
+#### What it deliberately does not do
+
+**It is not a shelf-life check.** Expiry has its own alerts, driven by the real
+`expiry_date` on purchase lots. Oat Milk at six months of cover is a spoilage
+problem and an overstock one, and the two are reported by the two features
+that own them; folding them together would hide both. **Nothing is suggested
+for disposal and no value is written off** — every line links to the item and
+the decision is the owner's.
+
+#### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings)
+  · **703 tests in 67 files pass** (18 new) · `next build` compiles · rendered
+  at 1180px with no console errors.
+- The panel's two totals were computed independently in SQL against production
+  before the code existed and again from the rendered page: 665,191 and
+  493,480 fils both times. One unit test pins the live WhiteChoclate figures
+  (506 days of cover, 253,223 of excess) so a change to the arithmetic has to
+  explain itself against a real item.
+
 ## Next step
 
 **Phase 10 (B6), continued.** Done so far: B6-1 profit-to-cash bridge, B6-2
@@ -3343,19 +3482,13 @@ channel and platform profitability, B6-3 month-by-month trend. The Delivery
 "Report" tab needed nothing — Phase 8 had already fixed it (see the correction
 at the head of Phase 10).
 
-Remaining, in the order they are worth doing:
+Remaining:
 
-1. **Slow-moving and overstock alerts** — a small addition to Inventory
-   Insights, which already computes 7/30-day consumption rates from the usage
-   ledger. The data is there; what is missing is the other end of the
-   question. The shop carries 69 ingredients and has had zero-cost and
-   36×-overpriced receipts, so stock sitting still is money the owner cannot
-   see.
-2. **Record what is deliberately NOT being built, and why**, so the B6 list is
+1. **Record what is deliberately NOT being built, and why**, so the B6 list is
    closed rather than abandoned: full balance sheet, budget-vs-actual, exports,
    document attachments, discount profitability (the POS file does not capture
    per-discount data), and supplier price history (blocked — most purchases
-   carry no `supplier_id`, recorded in B3-1).
+   carry no `supplier_id`, recorded in B3-1). That closes Phase 10.
 
 **Phase 5 (Part A historical corrections) stays skipped** pending separate
 explicit approval. Its three A1 corrections, the A2 per-day cash-count review,

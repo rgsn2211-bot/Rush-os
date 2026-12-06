@@ -13,6 +13,12 @@ import {
   inventoryDataQualityOf,
   type InventoryDataQuality,
 } from "@/lib/calculations/data-quality";
+import {
+  stockCoverOf,
+  tiedUpStockOf,
+  type TiedUpLine,
+  type TiedUpStock,
+} from "@/lib/calculations/stock-cover";
 import { effectiveCogsFils } from "@/lib/calculations/cost-restatement";
 
 export interface InventoryItemInsight extends ItemInsight {
@@ -34,6 +40,13 @@ export interface InventoryInsights {
    * split category or a free ingredient makes every figure on it wrong.
    */
   dataQuality: InventoryDataQuality;
+  /**
+   * The other end of the reorder question: stock that will not be used in the
+   * window it was bought for. Insights has always answered "what runs out
+   * next"; for a shop losing money, "what is sitting on the shelf" is the
+   * more expensive half, and nothing showed it.
+   */
+  tiedUp: TiedUpStock<InventoryItemInsight>;
   generatedOn: string;
 }
 
@@ -98,6 +111,32 @@ export async function getInventoryInsights(
     .filter((i) => i.cogs30Fils > 0)
     .sort((a, b) => b.cogs30Fils - a.cogs30Fils);
 
+  const recipeCountById = new Map(
+    recipeCounts.map((r) => [r.inventoryItemId, r.recipeCount]),
+  );
+
+  // The 30-day rate, not the 7-day one. A week is the right window for "am I
+  // about to run out" and the wrong one for "do I have too much": four
+  // trading days in a part-month would read as a collapse in demand and flag
+  // half the shelf.
+  const tiedUp = tiedUpStockOf<InventoryItemInsight>(
+    all.map(
+      (i): TiedUpLine<InventoryItemInsight> => ({
+        item: i,
+        recipeCount: recipeCountById.get(i.item.id) ?? 0,
+        stockValueFils: i.item.stockValueFils,
+        ...stockCoverOf({
+          ratePerDay: i.ratePerDay30,
+          stockBaseQty: i.item.stockBaseQty,
+          stockValueFils: i.item.stockValueFils,
+          leadTimeDays:
+            supplierById.get(i.item.supplierId ?? "")?.leadTimeDays ?? 0,
+          safetyDays: i.item.safetyDays,
+        }),
+      }),
+    ),
+  );
+
   const dataQuality = inventoryDataQualityOf(
     items.map((i) => ({
       id: i.id,
@@ -106,8 +145,15 @@ export async function getInventoryInsights(
       defaultCostFils: i.defaultCostFils,
       lastUnitCostFils: i.lastUnitCostFils,
     })),
-    new Map(recipeCounts.map((r) => [r.inventoryItemId, r.recipeCount])),
+    recipeCountById,
   );
 
-  return { reorderSoon, fastMovers, all, dataQuality, generatedOn: today };
+  return {
+    reorderSoon,
+    fastMovers,
+    all,
+    dataQuality,
+    tiedUp,
+    generatedOn: today,
+  };
 }
