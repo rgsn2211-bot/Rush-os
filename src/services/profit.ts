@@ -11,7 +11,12 @@ import type { Period } from "@/lib/dates";
 import { listApprovedClosingsBetween, listDeliveryLinesForClosings } from "@/repositories/daily-closing";
 import { listDeliveryPlatforms } from "@/repositories/delivery-platforms";
 import { listUsageBetween } from "@/repositories/inventory-usage";
-import { listDeductedImportsBetween, listSalesRowsForImports } from "@/repositories/pos-imports";
+import {
+  listDeductedImportsBetween,
+  listLiveImportsBetween,
+  listSalesRowsForImports,
+} from "@/repositories/pos-imports";
+import { cogsCoverageOf } from "@/lib/calculations/cogs-coverage";
 import { listProducts } from "@/repositories/products";
 import { listInventoryItems } from "@/repositories/inventory-items";
 import { listApprovedComplimentaryBetween } from "@/repositories/complimentary";
@@ -68,6 +73,7 @@ export async function getProfitReport(
     autoSettlements,
     commissionEntries,
     plMovements,
+    liveImports,
   ] = await Promise.all([
     listApprovedClosingsBetween(db, fromInclusive, toExclusive),
     listDeliveryPlatforms(db),
@@ -80,6 +86,7 @@ export async function getProfitReport(
     listAutoSettlementsBetween(db, fromInclusive, toExclusive),
     listCommissionEntriesOverlapping(db, fromInclusive, toExclusive),
     listPlMovementsBetween(db, fromInclusive, toExclusive),
+    listLiveImportsBetween(db, fromInclusive, toExclusive),
   ]);
 
   // ---- Revenue (approved Daily Closings) ----------------------------------
@@ -390,10 +397,35 @@ export async function getProfitReport(
     losses.totalFils +
     otherPl.netFils;
 
+  /*
+   * Does each day of revenue have its cost behind it? The report's own figures
+   * cannot say: a day whose POS file never deducted contributes revenue and no
+   * COGS, and the arithmetic is as consistent as ever. Computed here rather
+   * than on the page because the page must not do accounting (CLAUDE.md), and
+   * from reads this function already does plus one more.
+   */
+  const coverage = cogsCoverageOf({
+    closings: closings.map((c) => ({
+      reportDate: c.reportDate,
+      netSalesFils: c.netSalesFils,
+      totalOrders: c.totalOrders,
+    })),
+    imports: liveImports.map((i) => ({
+      reportDate: i.reportDate,
+      inventoryDeducted: i.inventoryDeducted,
+    })),
+    usage: usage.map((u) => ({
+      occurredOn: u.occurredOn,
+      sourceType: u.sourceType,
+      cogsFils: effectiveCogsFils(u),
+    })),
+  });
+
   return {
     fromInclusive,
     toInclusive,
     revenue,
+    coverage,
     cogs,
     losses,
     costing,

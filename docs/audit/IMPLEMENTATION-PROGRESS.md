@@ -23,7 +23,7 @@ transaction-level financial detail and no PII, per CLAUDE.md.
 | 6 | Costing foundations (B3-4, B3-3) | **Complete** |
 | 7 | Cost restatement (B3-2) | **Complete** |
 | 8 | Delivery platform accounting (B4) | **Complete** |
-| 9 | Liabilities & reporting (B5) | **In progress** — B5-1, B5-2 done; B5-3 part done |
+| 9 | Liabilities & reporting (B5) | **Complete** |
 | 10 | Remainder (B6) | Not started |
 
 ## Isolated environment — now available, with limits
@@ -2067,7 +2067,7 @@ rate that applied on the day, a type on every charge that decides one way
 whether it is additional to the accrual, and a receivable that names the days
 behind it.
 
-## Phase 9 — Liabilities and reporting (B5) · IN PROGRESS
+## Phase 9 — Liabilities and reporting (B5) · COMPLETE
 
 ### B5-1 — a dated opening balance per account · COMPLETE
 
@@ -2814,9 +2814,130 @@ unexercised.
 - The stale-trigger-column failure was reproduced deliberately and reported by
   the suite.
 
+### B5-3b — two diagnostics the reports could not give themselves
+
+B5-3's last two items. Both report; neither corrects anything.
+
+#### A day of revenue with no cost behind it
+
+Revenue comes from approved Daily Closings and COGS from `inventory_usage`.
+Those are different acts by different people — a worker closes the day, someone
+uploads the POS Sales By Item file — so either can happen without the other.
+When the closing lands alone the day shows **full revenue at zero cost**, and
+nothing on the Profit page says so, because the arithmetic is as consistent as
+ever. It is the inputs that are incomplete.
+
+Verified on live data, whole history: **157 approved closings, 156 deducted
+imports, 158 live imports, 156 days with POS cost.** Exactly one day is
+genuinely wrong — **2026-12-04**: 42,930 fils of approved revenue over 17
+orders, one import at `status = 'processed'` with **`inventory_deducted =
+false`**, and zero usage rows. The flag has been in the schema all along and
+nothing read it.
+
+**Correcting an earlier note in this file**, which said the roadmap's
+`importsCount` vs `closingsCount` check "reads 157 = 157, all clear". It does
+not: `importsCount` counts only *deducted* imports, so it reads 156 against 157
+and would fire. It is still the weaker check, for reasons that are about shape
+rather than this one day — it compares totals rather than matching day to day,
+so a day with two uploads silently offsets a day with none (the live data has
+158 live imports against 157 closings, so days with two uploads exist), and
+when it does fire it cannot say which day or how much revenue is affected.
+`cogsCoverageOf` matches day by day and asks whether the cost actually landed.
+
+Three problems are distinguished, because the remedy differs: no file uploaded,
+a file whose deduction never ran, and a deduction that ran and matched nothing
+(unmapped POS items). Waste and count variances are dated into the period too
+and are **not** accepted as a day's cost of sales — they are losses, not the
+cost of what was sold.
+
+**2026-12-05 is deliberately not flagged**: its import is `pending` and its
+closing is `needs_review`. That is the evening's work in flight, and a warning
+there would cry wolf every day. Only an *approved* closing counts, because only
+then is the revenue official.
+
+The mirror image is reported too, more quietly: POS cost on a day with no
+approved closing understates profit, and usually means the closing is still in
+Owner Review.
+
+#### Items that make every figure wrong without looking broken
+
+`inventory_items.category` is free text, so one real category exists under
+several spellings and every per-category figure splits between them:
+
+| Spelling | Items | In recipes | At zero cost |
+|---|---:|---:|---:|
+| `Packaging` | 4 | 4 | 0 |
+| `Packiging` | 18 | 17 | **5** |
+| `syrup` | 9 | 9 | 0 |
+| `Syrup` | 3 | 3 | 0 |
+| `Utensils` | 1 | 1 | 0 |
+| `utinsels` | 1 | 1 | 0 |
+
+Plus one item with no category at all, which is in a recipe.
+
+**This corrects a finding in the audit itself.** The audit reported "only 4
+packaging items appear in any recipe across 151 products" and read it as
+230–350 BHD/period of packaging cost missing from recipes. It was reading one
+spelling. **Twenty-one of the twenty-two packaging items are in recipes.** The
+real fault is that five of them cost nothing, so they add nothing to the
+products that use them. No per-order packaging add-on is wanted or built —
+requirement 7 forbids a second deduction path, and recipes already carry the
+cost correctly for every item that has one.
+
+Detection is Levenshtein distance on the lowercased name, with the tolerance
+scaled by length: 0 below five characters, 1 below eight, 2 above. Case folding
+alone would catch `syrup`/`Syrup` and miss both of the others; a flat tolerance
+of 1 would merge `Tea` and `Sea`. The live category list is a test fixture, so
+the detector is judged on real data: it must find exactly those three pairs and
+invent nothing among the eight categories spelt one way.
+
+Neither fault is corrected automatically. Merging two spellings or filling in a
+missing cost is a decision about the shop's own data, and a wrong guess
+propagates into COGS, margins and the Profit report everywhere.
+
+#### Where they appear
+
+- **Profit page**, above the P&L rollup rather than below it — the warning
+  changes how to read the tiles, so it comes before them in reading order:
+  "One day of sales has no cost behind it · 42.930 BHD … the profit figures are
+  higher than the truth by that day's cost of sales."
+- **Inventory Insights**, at the top: "Worth tidying in your items", with the
+  zero-cost items linked to their detail pages and each clash's spellings and
+  counts side by side.
+
+Both reuse the existing amber-notice pattern (`border-amber-200 bg-amber-50`,
+`AlertTriangle` at 18) and `Card`, and both render nothing when there is nothing
+to say. Checked at 900px and 390px against a temporary preview route, which was
+removed afterwards; the singular copy was wrong on first render ("1 day of sales
+have no cost behind them", "those day' cost of sales") and is now two whole
+sentences rather than stitched plural fragments.
+
+#### Files
+
+- **New:** `src/lib/calculations/cogs-coverage.ts` + test,
+  `src/lib/calculations/data-quality.ts` + test,
+  `src/services/cogs-coverage.test.ts`,
+  `src/features/profit/coverage-warning.tsx`,
+  `src/features/inventory/data-quality-panel.tsx`.
+- **Modified:** `src/repositories/pos-imports.ts` (`listLiveImportsBetween`),
+  `src/repositories/products.ts` (`listRecipeItemCounts`),
+  `src/services/profit.ts`, `src/services/inventory-insights.ts`,
+  `src/types/reports.ts`, `src/features/profit/profit-report-view.tsx`,
+  `src/features/inventory/insights-view.tsx`.
+- **Migrations:** none. Both diagnostics read what is already stored.
+
+#### Verification
+
+- `npm run typecheck` clean · `npm run lint` 0 errors (3 pre-existing warnings)
+  · **629 tests in 60 files pass** (33 new) · 16 SQL files pass · `next build`
+  compiles 91 pages · no console errors in the rendered panels.
+- Every figure above was recomputed from the live database today, read-only,
+  rather than carried over from the audit (requirement 6) — and doing so
+  corrected two of my own earlier notes.
+
 ### Remaining in Phase 9
 
-B5-3b: the two diagnostics — see below.
+Nothing. Phase 9 is complete.
 
 #### Noted while here, not fixed
 
@@ -2886,28 +3007,28 @@ training data.
 
 ## Next step
 
-**Phase 9 / B5-3b** — the two diagnostics, both grounded in live data:
+**Phase 10 (B6)** — the remaining confirmed items, all P2/P3 and none of them
+a correctness defect:
 
-1. **Missing-COGS / incomplete-closing warning.** Build it on
-   `pos_imports.inventory_deducted` and on whether COGS actually landed, **not**
-   on the roadmap's suggested `cogs.importsCount` vs `revenue.closingsCount`,
-   which reads **157 = 157, all clear**. The stronger check finds
-   **2026-12-04**: 42,930 fils of approved revenue, 17 orders, 19 mapped sales
-   rows whose products have recipes, and **zero `inventory_usage` rows** —
-   because the import is `status = 'processed'` with
-   `inventory_deducted = false`. The flag exists in the schema and nothing reads
-   it. That day's profit is overstated by its entire cost of sales.
-2. **Inventory data-quality diagnostics.** The audit's "only 4 packaging items
-   appear in any recipe" was reading a **misspelled category**: `Packaging` has
-   4 items, **`Packiging` has 18** (17 of them in recipes, 5 at zero cost).
-   `syrup`/`Syrup` (9/3) and `Utensils`/`utinsels` (1/1) split the same way,
-   plus one NULL category. So the packaging problem is a free-text category
-   field with typo-duplicates plus zero-cost items — **not** a missing per-order
-   add-on, which requirement 7 forbids anyway. Report near-duplicate categories
-   and recipe-used zero-cost items; do not silently merge them.
+- **P2:** cash flow statement · balance sheet · working capital ·
+  profit-to-cash reconciliation · channel and platform profitability ·
+  inventory turnover · slow-moving and overstock alerts · recipe-cost and
+  supplier-price history · month and year comparisons · discount
+  profitability.
+- **P3:** exports · budget-vs-actual · document attachments · automated
+  reconciliation checks · the Delivery "Report" tab, which reads dead legacy
+  columns and shows Received 0.000 against lifetime Pending.
 
-Then **Phase 10 (B6)**. **Phase 5 (Part A historical corrections) stays
-skipped** pending separate explicit approval.
+The Delivery "Report" tab is the one P3 item that shows the owner a wrong
+number today, so it goes first.
+
+**Phase 5 (Part A historical corrections) stays skipped** pending separate
+explicit approval. Its three A1 corrections, the A2 per-day cash-count review,
+the A3 re-categorisation and the A4 investigations are all still outstanding,
+and the software they need is now built: expense editing with method
+correction (B2-1), the audited edit trail (B2-4), one category vocabulary
+(B5-3a), typed owner capital (B5-2b), bank reconciliation (B5-2c) and the
+period lock (B5-2d).
 
 ### Outstanding before production, in order
 

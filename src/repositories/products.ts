@@ -137,6 +137,46 @@ export async function listProductsUsingItem(
   return data.map(toProduct);
 }
 
+/**
+ * How many recipes use each inventory item, across non-voided products.
+ *
+ * Returned as a plain array of pairs so the repository stays a data access
+ * layer; callers build whatever index they need. Used by the data-quality
+ * check to say how many products a zero-cost item is mis-costing.
+ */
+export async function listRecipeItemCounts(
+  db: SupabaseClient,
+): Promise<{ inventoryItemId: string; recipeCount: number }[]> {
+  const live = await fetchAllPaged<DbRow>(() =>
+    orderedById(db.from("products").select("id").neq("status", "voided")),
+  );
+  const liveIds = new Set(live.map((p) => p.id as string));
+
+  const rows = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db.from("recipe_ingredients").select("inventory_item_id, product_id"),
+    ),
+  );
+
+  // One product counts once per item even if its recipe lists the item twice.
+  const seen = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const r of rows) {
+    const itemId = r.inventory_item_id as string;
+    const productId = r.product_id as string;
+    if (!liveIds.has(productId)) continue;
+    const key = `${itemId}:${productId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    counts.set(itemId, (counts.get(itemId) ?? 0) + 1);
+  }
+
+  return [...counts.entries()].map(([inventoryItemId, recipeCount]) => ({
+    inventoryItemId,
+    recipeCount,
+  }));
+}
+
 export async function setRecipeIngredients(
   db: SupabaseClient,
   productId: string,

@@ -3,6 +3,7 @@ import { FEE_KIND_LABELS } from "@/lib/calculations/settlement-fees";
 import { formatFils } from "@/lib/calculations/currency";
 import { Card } from "@/components/ui/card";
 import { MetricCard } from "@/components/ui/metric-card";
+import { CoverageWarning } from "./coverage-warning";
 
 const GREEN = "var(--color-rush-green, #1a7f4b)";
 const RED = "var(--color-rush-red, #c0392b)";
@@ -52,7 +53,8 @@ const TH = "text-ink-3 px-4 py-2.5 text-xs font-semibold uppercase";
 const TD = "px-4 py-2.5 text-sm";
 
 export function ProfitReportView({ report }: { report: ProfitReport }) {
-  const { revenue, cogs, losses, costing, fees, otherPl, summary } = report;
+  const { revenue, coverage, cogs, losses, costing, fees, otherPl, summary } =
+    report;
   const net = summary.netProfitFils;
 
   return (
@@ -72,6 +74,9 @@ export function ProfitReportView({ report }: { report: ProfitReport }) {
           accent={net >= 0 ? GREEN : RED}
         />
       </div>
+
+      {/* Why the tiles above may be too high — before the rollup, not after */}
+      <CoverageWarning coverage={coverage} />
 
       {/* P&L rollup */}
       <SectionCard

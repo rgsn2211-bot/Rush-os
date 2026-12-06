@@ -8,6 +8,11 @@ import { addDays, todayInBahrain } from "@/lib/dates";
 import { listUsageBetween } from "@/repositories/inventory-usage";
 import { listInventoryItems } from "@/repositories/inventory-items";
 import { listSuppliers } from "@/repositories/suppliers";
+import { listRecipeItemCounts } from "@/repositories/products";
+import {
+  inventoryDataQualityOf,
+  type InventoryDataQuality,
+} from "@/lib/calculations/data-quality";
 import { effectiveCogsFils } from "@/lib/calculations/cost-restatement";
 
 export interface InventoryItemInsight extends ItemInsight {
@@ -22,6 +27,13 @@ export interface InventoryInsights {
   fastMovers: InventoryItemInsight[];
   /** Every active item's insight (for the full table). */
   all: InventoryItemInsight[];
+  /**
+   * Faults in the item records themselves — near-duplicate category spellings
+   * and zero-cost items that recipes depend on. Reported here because this is
+   * the page the owner opens to ask what the inventory is telling them, and a
+   * split category or a free ingredient makes every figure on it wrong.
+   */
+  dataQuality: InventoryDataQuality;
   generatedOn: string;
 }
 
@@ -37,10 +49,11 @@ export async function getInventoryInsights(
   const from = addDays(today, -29);
   const toExclusive = addDays(today, 1);
 
-  const [usage, items, suppliers] = await Promise.all([
+  const [usage, items, suppliers, recipeCounts] = await Promise.all([
     listUsageBetween(db, from, toExclusive, ["pos_import", "waste"]),
     listInventoryItems(db),
     listSuppliers(db),
+    listRecipeItemCounts(db),
   ]);
 
   const supplierById = new Map<string, Supplier>(
@@ -85,5 +98,16 @@ export async function getInventoryInsights(
     .filter((i) => i.cogs30Fils > 0)
     .sort((a, b) => b.cogs30Fils - a.cogs30Fils);
 
-  return { reorderSoon, fastMovers, all, generatedOn: today };
+  const dataQuality = inventoryDataQualityOf(
+    items.map((i) => ({
+      id: i.id,
+      name: i.name,
+      category: i.category,
+      defaultCostFils: i.defaultCostFils,
+      lastUnitCostFils: i.lastUnitCostFils,
+    })),
+    new Map(recipeCounts.map((r) => [r.inventoryItemId, r.recipeCount])),
+  );
+
+  return { reorderSoon, fastMovers, all, dataQuality, generatedOn: today };
 }

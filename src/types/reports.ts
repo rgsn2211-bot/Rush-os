@@ -18,6 +18,8 @@ export interface RevenuePlatformLine {
   orders: number;
 }
 
+import type { CogsCoverage } from "@/lib/calculations/cogs-coverage";
+
 export interface RevenueReport {
   netSalesFils: number;
   /**
@@ -171,6 +173,12 @@ export interface ProfitReport {
   /** Human-facing last day of the period (inclusive). */
   toInclusive: string;
   revenue: RevenueReport;
+  /**
+   * Whether each day of revenue has its cost of sales behind it. Empty
+   * `days` means it does; anything in there means profit is overstated for
+   * those days by their whole cost of sales.
+   */
+  coverage: CogsCoverage;
   cogs: CogsReport;
   losses: LossReport;
   costing: CostingBasisReport;

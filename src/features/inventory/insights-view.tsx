@@ -5,6 +5,7 @@ import { Card } from "@/components/ui/card";
 import { MetricCard } from "@/components/ui/metric-card";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
+import { DataQualityPanel } from "./data-quality-panel";
 
 const RED = "var(--color-rush-red, #c0392b)";
 
@@ -52,6 +53,8 @@ export function InsightsView({ insights }: { insights: InventoryInsights }) {
           )} BHD`}
         />
       </div>
+
+      <DataQualityPanel quality={insights.dataQuality} />
 
       <Card className="p-0">
         <div className="border-line-2 border-b px-5 py-4">

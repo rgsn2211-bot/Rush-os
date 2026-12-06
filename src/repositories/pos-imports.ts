@@ -105,6 +105,33 @@ export async function listDeductedImportsBetween(
   return data.map(toPosImport);
 }
 
+/**
+ * Every live (non-voided) import in the window, whatever its status and
+ * whether or not its stock deduction ran.
+ *
+ * `listDeductedImportsBetween` is for COGS, so it takes only the imports whose
+ * inventory was deducted. The COGS-coverage check needs the ones it leaves out:
+ * an import sitting at `inventory_deducted = false` is exactly the case where a
+ * day has revenue and no cost (see `lib/calculations/cogs-coverage.ts`).
+ */
+export async function listLiveImportsBetween(
+  db: SupabaseClient,
+  fromInclusive: string,
+  toExclusive: string,
+): Promise<PosImport[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("pos_imports")
+        .select("*")
+        .neq("status", "voided")
+        .gte("report_date", fromInclusive)
+        .lt("report_date", toExclusive),
+    ),
+  );
+  return data.map(toPosImport);
+}
+
 /** All sales rows belonging to a set of imports. */
 export async function listSalesRowsForImports(
   db: SupabaseClient,
