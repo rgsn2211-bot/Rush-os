@@ -57,28 +57,11 @@ ALTER TABLE settlements
   ALTER COLUMN retired_fils SET NOT NULL,
   ADD CONSTRAINT settlements_retired_fils_check CHECK (retired_fils >= 0);
 
--- The stored status must agree with the sum it describes.
---
--- B4-2 argued a status should be DERIVED rather than stored, and derived the
--- invoice one. This one stays stored: `settlements.status` is indexed, read by
--- the accrual recompute and the closing-edit guard, and a receivable is walked
--- far more often than it is written. The answer to "a stored status is a second
--- copy of a sum" is not to derive it here but to make the database refuse to
--- let the two disagree — which a CHECK can do and a derived column cannot
--- advertise. Written as two one-directional implications: a CASE whose result
--- can be NULL is accepted by Postgres, as `settlement_payments_fee_kind` found
--- out.
---
--- `expected_fils = 0` is carved out of the pending side. None exist today, but
--- a zero accrual owes nothing, so it can never satisfy `retired < expected`,
--- and a constraint that makes an INSERT impossible is a worse bug than the one
--- it prevents.
-ALTER TABLE settlements
-  ADD CONSTRAINT settlements_status_matches_retired CHECK (
-    (status <> 'received' OR retired_fils >= expected_fils)
-    AND
-    (status <> 'pending' OR retired_fils < expected_fils OR expected_fils = 0)
-  );
+-- The status CHECK that enforces "status agrees with the sum it describes"
+-- lives at the END of this file, after the backfill. It cannot be installed
+-- here: between the rename and the backfill, `retired_fils` still holds the old
+-- `actual_fils` value, which is a different quantity, and on real data one row
+-- already disagrees. See section 7.
 
 COMMENT ON COLUMN settlements.retired_fils IS
   'Sum of settlement_allocations for this day: cash received plus any fee the '
@@ -406,12 +389,48 @@ GRANT EXECUTE ON FUNCTION public.delete_settlement(uuid) TO authenticated;
 -- touches no payment row. Only `settlements.retired_fils`, `status` and
 -- `received_on` move, and only in the direction the receipts already imply.
 
+-- Before replaying anything: put every day back to nothing-retired, so the
+-- allocation ledger is the ONLY thing that says a receivable has been settled.
+--
+-- This is not tidying. `retired_fils` arrives here holding the old
+-- `actual_fils`, written by the confirm-received path, and the receipts being
+-- replayed below are `settlement_payments` rows written by the payout path. On
+-- this shop's real data those two paths were both used for the same money:
+--
+--   settlements   2026-07-01 card  expected 42,700  actual_fils 39,997
+--   payments      2026-07-01 card  payout           amount     39,997
+--
+-- Allocating the payment while the day already carried 39,997 would have
+-- retired that receipt twice -- once where the confirm path put it, once
+-- wherever FIFO placed the payout. The day would have looked settled and some
+-- other day would have looked settled too, on one receipt.
+--
+-- It also cannot be allocated correctly without the reset: the allocator only
+-- considers days that are `pending`, so a day left `received` is skipped and
+-- its payment lands on a different day entirely.
+--
+-- What the reset does NOT do: it moves no money, deletes no payment, and
+-- changes no amount. Every figure it clears is recomputed from the receipts
+-- themselves in the loop below, and `expected_fils` -- what was accrued -- is
+-- never touched. A day that really was settled is settled again by its own
+-- receipt; a day that was not comes out pending, which is what it is.
+--
+-- `received_on` is cleared with it. It is set again by the receipt that
+-- finishes a day off, and a `received_on` sitting on a day that is pending
+-- again would be the same two-sources-of-truth problem in miniature.
+UPDATE settlements
+SET retired_fils = 0,
+    status       = 'pending',
+    received_on  = NULL
+WHERE retired_fils <> 0 OR status <> 'pending' OR received_on IS NOT NULL;
+
 DO $backfill$
 DECLARE
   v_row       record;
   v_remainder bigint;
   v_placed    integer := 0;
   v_left      bigint := 0;
+  v_reset     integer;
 BEGIN
   FOR v_row IN
     SELECT id
@@ -425,6 +444,74 @@ BEGIN
     v_left := v_left + v_remainder;
   END LOOP;
 
-  RAISE NOTICE 'settlement allocations: replayed % receipts, % fils unplaced',
-    v_placed, v_left;
+  SELECT count(*) INTO v_reset FROM settlements WHERE status = 'received';
+
+  RAISE NOTICE 'settlement allocations: replayed % receipts, % fils unplaced, '
+               '% days now fully retired',
+    v_placed, v_left, v_reset;
 END $backfill$;
+
+-- ---------------------------------------------------------------------------
+-- 9. The invariant, installed last
+-- ---------------------------------------------------------------------------
+-- The stored status must agree with the sum it describes.
+--
+-- B4-2 argued a status should be DERIVED rather than stored, and derived the
+-- invoice one. This one stays stored: `settlements.status` is indexed, read by
+-- the accrual recompute and the closing-edit guard, and a receivable is walked
+-- far more often than it is written. The answer to "a stored status is a second
+-- copy of a sum" is not to derive it here but to make the database refuse to
+-- let the two disagree — which a CHECK can do and a derived column cannot
+-- advertise. Written as two one-directional implications: a CASE whose result
+-- can be NULL is accepted by Postgres, as `settlement_payments_fee_kind` found
+-- out.
+--
+-- `expected_fils = 0` is carved out of the pending side. None exist today, but
+-- a zero accrual owes nothing, so it can never satisfy `retired < expected`,
+-- and a constraint that makes an INSERT impossible is a worse bug than the one
+-- it prevents.
+--
+-- WHY IT IS DOWN HERE AND NOT UP THERE, where it reads more naturally: it was
+-- up there, and it failed on this shop's real data at the first attempt. A
+-- CHECK is validated against every existing row the moment it is added, and
+-- between the rename in section 1 and the backfill above, `retired_fils` holds
+-- a figure from the old confirm-received path that the new definition does not
+-- fit. The constraint was right and its position was wrong. Adding it here
+-- means it is checked against values this migration computed, and from then on
+-- against every write.
+ALTER TABLE settlements
+  ADD CONSTRAINT settlements_status_matches_retired CHECK (
+    (status <> 'received' OR retired_fils >= expected_fils)
+    AND
+    (status <> 'pending' OR retired_fils < expected_fils OR expected_fils = 0)
+  );
+
+-- And a one-off assertion that the reset plus replay left the two ledgers
+-- agreeing to the fil. If `settlements.retired_fils` and the sum of
+-- `settlement_allocations` ever part company, every receivable figure in the
+-- application is wrong, and this is the one moment in the schema's life when
+-- both sides are computed from scratch and can be compared cheaply.
+DO $agree$
+DECLARE
+  v_bad integer;
+  v_sum bigint;
+  v_all bigint;
+BEGIN
+  SELECT count(*) INTO v_bad
+  FROM settlements s
+  WHERE s.retired_fils <> COALESCE(
+    (SELECT sum(a.amount_fils) FROM settlement_allocations a
+      WHERE a.settlement_id = s.id), 0);
+
+  IF v_bad > 0 THEN
+    RAISE EXCEPTION
+      'After the backfill, % settlement(s) disagree with their allocation '
+      'rows. retired_fils must equal the sum of settlement_allocations for '
+      'the day.', v_bad;
+  END IF;
+
+  SELECT COALESCE(sum(retired_fils), 0) INTO v_sum FROM settlements;
+  SELECT COALESCE(sum(amount_fils), 0)  INTO v_all FROM settlement_allocations;
+  RAISE NOTICE 'retired total % fils, allocation ledger % fils — agreed',
+    v_sum, v_all;
+END $agree$;

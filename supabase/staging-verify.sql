@@ -253,10 +253,16 @@ BEGIN
     v_edit uuid;
     v_blocked boolean := false;
   BEGIN
+    -- `edited_by` is a real profile chosen from the database being verified,
+    -- not a fixed uuid. A hardcoded one existed in the synthetic seed and does
+    -- not exist in production, so this check used to die on a foreign key
+    -- before reaching the trigger it is here to test — and took the three
+    -- checks after it down with it.
     INSERT INTO expense_edits (expense_id, before_json, after_json, edited_by, note)
-    SELECT id, '{"a":1}'::jsonb, '{"a":2}'::jsonb,
-           'a0000000-0000-4000-8000-000000000001'::uuid, 'verification probe'
-    FROM expenses LIMIT 1
+    SELECT e.id, '{"a":1}'::jsonb, '{"a":2}'::jsonb,
+           (SELECT p.id FROM profiles p ORDER BY p.role, p.id LIMIT 1),
+           'verification probe'
+    FROM expenses e LIMIT 1
     RETURNING id INTO v_edit;
 
     IF v_edit IS NULL THEN

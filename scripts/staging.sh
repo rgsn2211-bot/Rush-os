@@ -396,21 +396,95 @@ cmd_restore_check() {
   psql "$base" -q -c "CREATE DATABASE $target;"
   scratch_url="$(url_with_db "$base" "$target")"
 
-  # The shim supplies the roles, auth schema and grants Supabase provides and a
-  # plain cluster has not got. Without them the dump errors on every GRANT and
-  # every RLS policy, and the row counts would mean nothing.
-  psql "$scratch_url" -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/dev-shim.sql" >/dev/null 2>&1
+  # Only the ROLES go in first, not the dev shim.
+  #
+  # The shim creates a four-column stand-in for `auth.users`, which is right for
+  # the dev database and wrong here: a production dump carries the real
+  # thirty-four-column table, and `CREATE TABLE auth.users` then fails as
+  # already-existing. Its `COPY` fails next, auth.users ends up empty, and then
+  # every `ADD CONSTRAINT ... FOREIGN KEY ... REFERENCES auth.users` in the dump
+  # fails validation because the rows point at users that are not there. The
+  # data still loads -- pg_dump writes it before the constraints -- so row
+  # counts match and the restore looks clean while two dozen foreign keys are
+  # silently missing. A migration tested against that is tested against a
+  # weaker schema than production's.
+  #
+  # The dump is self-sufficient: it brings the auth schema, the real auth.users
+  # with its rows, auth.uid(), auth.role() and the production GRANTs. All it
+  # needs beforehand is the roles those GRANTs name, which cannot live in a dump
+  # because roles are cluster-wide rather than per-database.
+  psql "$scratch_url" -v ON_ERROR_STOP=1 -q >/dev/null 2>&1 <<'PRELUDE'
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+DO $roles$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated')
+    THEN CREATE ROLE authenticated; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon')
+    THEN CREATE ROLE anon; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')
+    THEN CREATE ROLE service_role; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_auth_admin')
+    THEN CREATE ROLE supabase_auth_admin; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin')
+    THEN CREATE ROLE supabase_admin; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticator')
+    THEN CREATE ROLE authenticator; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_user')
+    THEN CREATE ROLE dashboard_user; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pgbouncer')
+    THEN CREATE ROLE pgbouncer; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_storage_admin')
+    THEN CREATE ROLE supabase_storage_admin; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_realtime_admin')
+    THEN CREATE ROLE supabase_realtime_admin; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_replication_admin')
+    THEN CREATE ROLE supabase_replication_admin; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_read_only_user')
+    THEN CREATE ROLE supabase_read_only_user; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon_role')
+    THEN CREATE ROLE anon_role; END IF;
+END $roles$;
+PRELUDE
 
   local log="$REPO/.backup/restore.log"
   psql "$scratch_url" -f "$DUMP" >"$log" 2>&1 || true
-  local errs
-  errs=$(grep -c '^ERROR:' "$log" || true)
-  if [ "${errs:-0}" -gt 0 ]; then
-    echo "    $errs error line(s); the first few:"
-    grep '^ERROR:' "$log" | head -8 | sed 's/^/      /'
-  else
+  # psql writes `psql:<file>:<line>: ERROR: ...`, not `ERROR:` at the start of
+  # the line. An anchored pattern matched nothing and this reported "no errors"
+  # without having looked -- the exact failure a restore check exists to catch.
+  #
+  # Some errors are unavoidable here and harmless: a plain cluster has no
+  # supabase_vault extension, no pgbouncer, no realtime or storage machinery,
+  # and no Supabase event triggers. Those are named and allowed. Anything else
+  # is a real failure, because the question this answers is whether the schema
+  # the migrations are about to meet is production's.
+  local errs allowed unexpected
+  errs=$(grep -c 'ERROR:' "$log" || true)
+  allowed='supabase_vault|vault\.|pgbouncer|realtime|storage|pgrst|graphql|pg_graphql|pg_net|pg_stat_statements|supabase_functions|event trigger|extension .* is not available'
+  # `|| true` is load-bearing, again: under `pipefail` a grep that correctly
+  # matches nothing returns 1, and `set -e` then kills the run at the exact
+  # moment the news is good.
+  unexpected=$(grep 'ERROR:' "$log" | grep -vE "$allowed" | wc -l | tr -d ' ' || true)
+  if [ "${errs:-0}" -eq 0 ]; then
     echo "    restored with no errors"
+  elif [ "${unexpected:-0}" -eq 0 ]; then
+    echo "    $errs error(s), all of them things a plain cluster cannot have"
+    echo "    (supabase_vault, realtime, storage, PostgREST event triggers)"
+  else
+    echo "    $unexpected error(s) that should not happen. Distinct causes:"
+    grep 'ERROR:' "$log" | grep -vE "$allowed" | grep -o 'ERROR:.*' \
+      | sed 's/"[^"]*"/"..."/g' | sort | uniq -c | sort -rn | head -10 \
+      | sed 's/^/      /'
+    echo
+    echo "=== the restore did not reproduce production's schema. Stopping. ==="
+    echo "    log: $log"
+    exit 1
   fi
+
+  # Foreign keys are the ones that go missing quietly, so count them rather
+  # than trusting the absence of errors.
+  local fks
+  fks=$(psql "$scratch_url" -At -c "SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public' AND c.contype = 'f';")
+  echo "    $fks foreign keys on public, and auth.users holds $(psql "$scratch_url" -At -c 'SELECT count(*) FROM auth.users;') user(s)"
 
   # ---- 3. Every table, against the manifest -------------------------------
   echo
@@ -463,7 +537,11 @@ cmd_restore_check() {
   echo
   echo "--- the throwaway database is kept, for the figure checks that come next."
   echo "    $target"
-  rm -f "$log"
+  if [ "${errs:-0}" -gt 0 ]; then
+    echo "    restore log kept: $log"
+  else
+    rm -f "$log"
+  fi
 }
 
 case "$CMD" in
