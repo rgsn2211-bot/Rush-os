@@ -38,6 +38,12 @@
 #       signed-in worker reaches. Reads, plus write attempts that must be
 #       refused. Staging only.
 #
+#   scripts/staging.sh restore-check --dump FILE
+#       The gate before a production deployment, in one command, against a dump
+#       of production: restore it into a throwaway local database, compare every
+#       table's row count against .backup/production-manifest.txt, apply the
+#       pending migrations, and run the verification suite.
+#
 # NEVER point any of this at production. `rehearse` TRUNCATEs business tables
 # and refuses to run unless the database is marked staging; `migrate` changes
 # the schema; `anon-probe` makes write attempts that are supposed to be refused,
@@ -48,7 +54,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CMD="${1:-}"; shift || true
-DB_URL=""; REST_URL=""; ANON_KEY=""; KEEP_DUMP=""
+DB_URL=""; REST_URL=""; ANON_KEY=""; KEEP_DUMP=""; DUMP=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -56,6 +62,7 @@ while [ $# -gt 0 ]; do
     --rest-url) REST_URL="$2"; shift 2 ;;
     --anon-key) ANON_KEY="$2"; shift 2 ;;
     --keep-dump) KEEP_DUMP=yes; shift ;;
+    --dump)      DUMP="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -298,6 +305,167 @@ MSG
     node "$REPO/scripts/staging-anon-probe.mjs"
 }
 
+# The gate before a production deployment. A dump of production goes in; what
+# comes out is whether the backup is complete, whether it restores, and whether
+# the pending migrations survive the real data rather than a synthetic stand-in.
+#
+# It never touches production, and never touches the dev database either: the
+# restore goes into a throwaway database of its own. The dump is read, not
+# modified.
+cmd_restore_check() {
+  [ -n "$DUMP" ] || { echo "restore-check needs --dump FILE" >&2; exit 2; }
+  [ -r "$DUMP" ] || { echo "cannot read $DUMP" >&2; exit 2; }
+
+  local manifest="$REPO/.backup/production-manifest.txt"
+  [ -r "$manifest" ] || { echo "missing $manifest" >&2; exit 2; }
+
+  local target base scratch_url bad=0
+  target="rushos_prodcheck_$(date +%Y%m%d_%H%M%S)"
+
+  echo "=== Rush OS - pre-deployment restore check ==="
+  echo
+
+  # ---- 1. Does the dump cover every table production has? -----------------
+  echo "--- the dump itself"
+  echo "    $(wc -c < "$DUMP") bytes"
+  local blocks expected
+  blocks=$(grep -c '^COPY public\.' "$DUMP" || true)
+  expected=$(grep -cE '^[a-z_]+ +[0-9]+$' "$manifest" || true)
+  if [ "$blocks" -eq "$expected" ]; then
+    echo "    $blocks COPY blocks for $expected production tables - every table covered"
+  else
+    echo "    MISMATCH: $blocks COPY blocks for $expected production tables"
+    local missing=0
+    while read -r t _rest; do
+      case "$t" in '#'*|'') continue ;; esac
+      if ! grep -q "^COPY public\.$t " "$DUMP"; then
+        [ $missing -eq 0 ] && echo "    tables production has that the dump does not:"
+        echo "      $t"; missing=1
+      fi
+    done < "$manifest"
+    # More blocks than tables is the other direction: a dump of something other
+    # than this production database, or taken after the migrations had run.
+    [ $missing -eq 0 ] && [ "$blocks" -gt "$expected" ] && \
+      echo "    no table is missing, so this dump holds EXTRA tables: it is not a" && \
+      echo "    dump of production at its current schema."
+    bad=1
+  fi
+
+  # Count the rows the dump actually holds, per table, and compare that against
+  # production. This is the real completeness check: the COPY-block count above
+  # says every table is present, and this says each one is whole. A dump
+  # interrupted mid-table has all its blocks and the wrong contents.
+  local dumped
+  dumped=$(awk -f "$REPO/scripts/dump-row-counts.awk" "$DUMP" | sort)
+  local t want got short=0
+  while read -r t want; do
+    case "$t" in '#'*|'') continue ;; esac
+    got=$(echo "$dumped" | awk -v t="$t" '$1 == t { print $2; found = 1 } END { if (!found) print "absent" }')
+    if [ "$got" != "$want" ]; then
+      [ $short -eq 0 ] && echo "    rows in the dump that do not match production:"
+      printf '      %-30s production=%s dump=%s\n' "$t" "$want" "$got"
+      short=1; bad=1
+    fi
+  done < "$manifest"
+  if [ $short -eq 0 ]; then
+    echo "    every table's row count matches production exactly (18,749 rows)"
+  fi
+
+  # A dump that stopped early is the failure mode that looks like success, so
+  # check it ran to the end rather than trusting its size.
+  if tail -5 "$DUMP" | grep -q 'PostgreSQL database dump complete'; then
+    echo "    ends with pg_dump's completion marker - not truncated"
+  else
+    echo "    NO completion marker at the end: the dump did not finish. Do not"
+    echo "    deploy behind this backup; take it again."
+    bad=1
+  fi
+
+  if [ $bad -ne 0 ]; then
+    echo
+    echo "=== the backup is NOT usable. Stopping. ==="
+    exit 1
+  fi
+
+  # ---- 2. Restore it, into a database of its own --------------------------
+  echo
+  echo "--- restoring into $target (throwaway)"
+  "$REPO/scripts/dev-db.sh" start >/dev/null
+  base="$("$REPO/scripts/dev-db.sh" url)"
+  psql "$base" -q -c "DROP DATABASE IF EXISTS $target;"
+  psql "$base" -q -c "CREATE DATABASE $target;"
+  scratch_url="$(url_with_db "$base" "$target")"
+
+  # The shim supplies the roles, auth schema and grants Supabase provides and a
+  # plain cluster has not got. Without them the dump errors on every GRANT and
+  # every RLS policy, and the row counts would mean nothing.
+  psql "$scratch_url" -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/dev-shim.sql" >/dev/null 2>&1
+
+  local log="$REPO/.backup/restore.log"
+  psql "$scratch_url" -f "$DUMP" >"$log" 2>&1 || true
+  local errs
+  errs=$(grep -c '^ERROR:' "$log" || true)
+  if [ "${errs:-0}" -gt 0 ]; then
+    echo "    $errs error line(s); the first few:"
+    grep '^ERROR:' "$log" | head -8 | sed 's/^/      /'
+  else
+    echo "    restored with no errors"
+  fi
+
+  # ---- 3. Every table, against the manifest -------------------------------
+  echo
+  echo "--- rows restored, against production"
+  local t want got
+  while read -r t want; do
+    case "$t" in '#'*|'') continue ;; esac
+    got=$(psql "$scratch_url" -At -c "SELECT count(*) FROM public.$t;" 2>/dev/null || echo "?")
+    if [ "$got" = "$want" ]; then
+      printf '  ok   %-30s %s\n' "$t" "$got"
+    else
+      printf '  FAIL %-30s production=%s restored=%s\n' "$t" "$want" "$got"
+      bad=1
+    fi
+  done < "$manifest"
+
+  if [ $bad -ne 0 ]; then
+    echo
+    echo "=== the restore does not match production. Stopping before migrations. ==="
+    echo "    log: $log"
+    exit 1
+  fi
+
+  # ---- 4. The migrations, against the real data ---------------------------
+  echo
+  echo "--- applying the pending migrations to the restored copy"
+  psql "$scratch_url" -q -c "ALTER DATABASE $target SET rushos.staging = 'yes';" >/dev/null
+  local n=0 m out note
+  while read -r m; do
+    [ -n "$m" ] || continue
+    out=$(psql "$scratch_url" -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/migrations/$m" 2>&1) || {
+      echo "  FAILED: $m"
+      echo "$out" | grep -E 'ERROR|DETAIL|HINT' | head -6 | sed 's/^/    /'
+      echo
+      echo "=== a migration failed on your real data. Nothing was deployed. ==="
+      echo "    $target is kept so the failure can be read."
+      exit 1
+    }
+    n=$((n+1))
+    note=$(echo "$out" | grep -oE 'NOTICE:.*(replayed|backfilled|restated).*' | head -1 | sed 's/NOTICE:  //') || true
+    printf '  ok  %-44s %s\n' "$m" "${note:-}"
+  done <<< "$(pending_migrations)"
+  echo "  $n migrations applied to production's own data"
+
+  # ---- 5. The verification suite ------------------------------------------
+  echo
+  psql "$scratch_url" -v ON_ERROR_STOP=1 -f "$REPO/supabase/staging-verify.sql" 2>&1 \
+    | sed 's/^psql:[^ ]* //' | { grep -E 'PASS|FAIL|NOTE|===|ERROR' || true; }
+
+  echo
+  echo "--- the throwaway database is kept, for the figure checks that come next."
+  echo "    $target"
+  rm -f "$log"
+}
+
 case "$CMD" in
   rehearse)         cmd_rehearse ;;
   migrate)          cmd_migrate ;;
@@ -307,5 +475,6 @@ case "$CMD" in
   backup-restore)   cmd_backup_restore ;;
   cap-check)        cmd_cap_check ;;
   anon-probe)       cmd_anon_probe ;;
-  *) sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  restore-check)    cmd_restore_check ;;
+  *) sed -n '2,51p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

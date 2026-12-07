@@ -48,3 +48,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Production dumps. Never committed: real financial records (CLAUDE.md).
+.backup/
