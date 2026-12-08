@@ -4,6 +4,7 @@ import type {
   InventoryCountItem,
   InventoryCountSummary,
   InventoryCountWithItems,
+  InventoryItem,
 } from "@/types/inventory";
 import type {
   InventoryCountCreateInput,
@@ -18,12 +19,14 @@ import {
   getInventoryCount,
   getInventoryCountItems,
   updateInventoryCountStatus,
-  updateInventoryCountItemValue,
   updateInventoryCountItemExclusion,
   updateInventoryCountMeta,
   deleteInventoryCount,
   deleteInventoryCountItems,
   enrichInventoryCountItems,
+  applyCountApproval,
+  revertCountStockAtomic,
+  type CountPlanLineRow,
 } from "@/repositories/inventory-counts";
 import {
   getInventoryItem,
@@ -31,11 +34,9 @@ import {
   listInventoryItems,
 } from "@/repositories/inventory-items";
 import {
-  insertUsageRows,
   listUsageBySource,
   deleteUsageBySource,
   deleteUsageRow,
-  type InsertInventoryUsageInput,
 } from "@/repositories/inventory-usage";
 import { listInventoryItemsOps } from "@/repositories/worker-inventory";
 import { stockToBaseQty } from "@/lib/calculations/costing";
@@ -206,13 +207,14 @@ export interface CountApprovalOptions {
 async function applyCountReconciliation(
   db: SupabaseClient,
   count: InventoryCount,
+  expectStatus: "needs_review" | "approved",
+  reviewedBy: string | null,
   options: CountApprovalOptions = {},
 ): Promise<void> {
   const lines = await getInventoryCountItems(db, count.id);
   // A line the owner excluded from reports stays excluded across edits —
   // re-running reconciliation must not resurrect it.
   const active = lines.filter((l) => !l.excludedAt);
-  if (active.length === 0) return;
 
   const effectiveOn = count.effectiveOn ?? todayInBahrain();
   const positions = await buildCountPositions(
@@ -225,10 +227,64 @@ async function applyCountReconciliation(
     },
   );
 
+  const plan: CountPlanLineRow[] = [];
   for (const line of active) {
     const position = positions.byItem.get(line.inventoryItemId);
-    if (!position) continue; // item voided/removed since submission
-    await reconcileCountLine(db, count, line, position.expectedBaseQty);
+    const item = positions.itemsById.get(line.inventoryItemId);
+    // Item voided/removed since submission: skip its line, keep the rest.
+    if (!position || !item) continue;
+    plan.push(planCountLine(count, line, item, position.expectedBaseQty));
+  }
+
+  /*
+   * A count with nothing left to apply — every line excluded, or every item
+   * since removed — still has to change status, and the function returns early
+   * on an empty plan rather than guess.
+   */
+  if (plan.length === 0) {
+    await updateInventoryCountStatus(db, count.id, "approved", reviewedBy);
+    return;
+  }
+
+  await applyCountApprovalAtomically(db, {
+    countId: count.id,
+    reviewedBy,
+    lines: plan,
+    guard: positions.guard,
+    expectStatus,
+    setStatus: "approved",
+  });
+}
+
+/**
+ * Call the applier and turn the two refusals it can raise into errors the API
+ * layer already knows how to answer.
+ *
+ * Both mean "do not retry this as-is": the figures were computed against a
+ * position that has since moved, or the count has already been reviewed. The
+ * remedy in each case is to reload the page, not to press approve again.
+ */
+async function applyCountApprovalAtomically(
+  db: SupabaseClient,
+  input: Parameters<typeof applyCountApproval>[1],
+): Promise<void> {
+  try {
+    await applyCountApproval(db, input);
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof error === "object" && error !== null && "message" in error
+          ? String((error as { message: unknown }).message)
+          : String(error);
+
+    if (message.includes("COUNT_PREVIEW_STALE")) {
+      throw new Error(COUNT_PREVIEW_STALE);
+    }
+    if (message.includes("COUNT_NOT_PENDING")) {
+      throw new Error(COUNT_ALREADY_REVIEWED);
+    }
+    throw error;
   }
 }
 
@@ -240,10 +296,10 @@ async function applyCountReconciliation(
  * Shared by the whole-count reconciliation and by restoring a single excluded
  * line, so the two can never drift apart.
  */
-async function reconcileCountLine(
-  db: SupabaseClient,
+function planCountLine(
   count: InventoryCount,
   line: InventoryCountItem,
+  item: InventoryItem,
   expectedBaseQty: number,
   /**
    * Whether the variance still has to be applied to stock.
@@ -256,19 +312,32 @@ async function reconcileCountLine(
    * the reports stop hiding the line.
    */
   applyToStock = true,
-): Promise<void> {
-  const item = await getInventoryItem(db, line.inventoryItemId);
-  if (!item) return; // item voided/removed since submission — skip its line
-
+): CountPlanLineRow {
   const varianceBaseQty = line.countedBaseQty - expectedBaseQty;
+  const occurredOn = count.effectiveOn ?? todayInBahrain();
+  const live = {
+    baseQty: item.stockBaseQty,
+    valueFils: item.stockValueFils,
+  };
 
   if (varianceBaseQty === 0) {
     // The count agreed with the books. Nothing moved, so nothing is written to
     // stock or to either ledger — a 68-item count that balances should not
     // leave 68 zero-delta rows behind. The line still records a zero so the
     // review page can say "agreed" rather than "—".
-    await updateInventoryCountItemValue(db, line.id, 0);
-    return;
+    return {
+      line_id: line.id,
+      inventory_item_id: item.id,
+      value_fils: 0,
+      writes_stock: false,
+      qty_delta: 0,
+      value_delta: 0,
+      unit_cost_fils: null,
+      occurred_on: occurredOn,
+      qty_before: live.baseQty,
+      value_before: live.valueFils,
+      usage: null,
+    };
   }
 
   /*
@@ -284,53 +353,49 @@ async function reconcileCountLine(
    * now values a missing litre exactly as a sold litre would be valued.
    */
   const unitCostFils = fallbackUnitCostFils(item);
-  const live = {
-    baseQty: item.stockBaseQty,
-    valueFils: item.stockValueFils,
-  };
-  const { state, valueDeltaFils } = applyCountVariance(
+  const { valueDeltaFils } = applyCountVariance(
     live,
     varianceBaseQty,
     unitCostFils,
   );
 
   /*
-   * The business date the count's shrinkage belongs to, shared with the usage
-   * row below. A count is a stock movement like any other and its trace in the
-   * cost history is what lets the position be rebuilt later — including by this
-   * very function on the next count.
+   * Expressed as a signed DELTA on quantity and value, not as the resulting
+   * position. `apply_count_approval` adds it to the shelf under a row lock, so
+   * a movement landing between this calculation and the write cannot be
+   * overwritten wholesale — it is detected, and the whole plan is refused.
+   *
+   * `qty_before` / `value_before` travel with the line for exactly that check.
+   * They matter most when a count writes a shelf to empty: the value delta is
+   * then `-value_before` to the fil, and applying it to any other position
+   * would leave a remainder behind.
    */
-  const occurredOn = count.effectiveOn ?? todayInBahrain();
-
-  if (applyToStock) {
-    await adjustStock(db, item.id, state.baseQty, state.valueFils, {
-      sourceType: "count",
-      sourceId: count.id,
-      occurredOn,
-      qtyBefore: live.baseQty,
-      valueBeforeFils: live.valueFils,
-      note: "reconciled to a physical count",
-    });
-  }
-  await updateInventoryCountItemValue(db, line.id, valueDeltaFils);
-
-  // Ledger convention, unchanged: shrinkage (stock lost) is positive consumed
-  // qty and positive cost; an overage is negative (stock gained back value).
-  const usageRows: InsertInventoryUsageInput[] = [
-    {
-      occurredOn,
-      sourceType: "count",
-      sourceId: count.id,
-      inventoryItemId: item.id,
-      qtyBase: -varianceBaseQty,
-      cogsFils: -valueDeltaFils,
+  return {
+    line_id: line.id,
+    inventory_item_id: item.id,
+    value_fils: valueDeltaFils,
+    writes_stock: applyToStock,
+    qty_delta: varianceBaseQty,
+    value_delta: valueDeltaFils,
+    unit_cost_fils: unitCostFils,
+    // The business date the count's shrinkage belongs to, shared with the
+    // usage row. A count is a stock movement like any other, and its trace in
+    // the cost history is what lets the position be rebuilt later — including
+    // by this very function on the next count.
+    occurred_on: occurredOn,
+    qty_before: live.baseQty,
+    value_before: live.valueFils,
+    // Ledger convention, unchanged: shrinkage (stock lost) is positive
+    // consumed qty and positive cost; an overage is negative (stock gained
+    // back value).
+    usage: {
+      qty_base: -varianceBaseQty,
+      cogs_fils: -valueDeltaFils,
       // Stock missing is shrinkage; stock found is an overage, which is not
       // consumption at all.
-      usageClass: -valueDeltaFils >= 0 ? "shrinkage" : "overage",
+      usage_class: -valueDeltaFils >= 0 ? "shrinkage" : "overage",
     },
-  ];
-
-  await insertUsageRows(db, usageRows);
+  };
 }
 
 /**
@@ -344,30 +409,20 @@ async function revertCountStock(
   db: SupabaseClient,
   countId: string,
 ): Promise<void> {
-  const rows = await listUsageBySource(db, "count", countId);
-  for (const row of rows) {
-    const item = await getInventoryItem(db, row.inventoryItemId);
-    if (!item) continue;
-    await adjustStock(
-      db,
-      item.id,
-      item.stockBaseQty + row.qtyBase,
-      item.stockValueFils + row.cogsFils,
-      {
-        sourceType: "count",
-        sourceId: countId,
-        // The row's own business date: reverting a count booked to last month
-        // takes it out of last month, not out of this one.
-        occurredOn: row.occurredOn,
-        qtyBefore: item.stockBaseQty,
-        valueBeforeFils: item.stockValueFils,
-        note: "count reverted",
-      },
-    );
-  }
-  // Usage rows go (reports must stop counting a reverted count); cost-history
-  // rows stay and the reversal is appended — see inventory-cost-history.ts.
-  await deleteUsageBySource(db, "count", countId);
+  /*
+   * One transaction, in `revert_count_stock`. Reverting a 68-item count used to
+   * be up to 137 separate writes — two per item for the shelf and its history
+   * row, then the usage rows deleted at the end — so a failure part-way left
+   * some items put back, the rest not, and every usage row still in place for
+   * the reports to count.
+   *
+   * The reversal of a recorded movement needs no arithmetic: it is the movement
+   * negated, on the business date it was booked to, so reverting a count booked
+   * to last month takes it out of last month and not out of this one. Usage
+   * rows go (reports must stop counting a reverted count); cost-history rows
+   * stay and the reversal is appended — see inventory-cost-history.ts.
+   */
+  await revertCountStockAtomic(db, countId);
 }
 
 /**
@@ -585,9 +640,21 @@ export async function reviewCount(
     return;
   }
 
+  /*
+   * Two checks, and both are needed.
+   *
+   * This one compares the figures against the fingerprint the owner's page
+   * carried, so an approval of a page that has gone stale is refused before
+   * anything is read for the plan. It cannot close the window on its own: it
+   * runs over a different connection from the writes, and a POS import landing
+   * between the two would be applied over silently.
+   *
+   * The second is inside `apply_count_approval`, which re-checks the same
+   * inputs with the count and every item locked, and abandons the transaction
+   * if they moved. That is the one that holds under concurrency.
+   */
   await assertPreviewIsCurrent(db, id, options);
-  await applyCountReconciliation(db, count, options);
-  await updateInventoryCountStatus(db, id, "approved", reviewedBy);
+  await applyCountReconciliation(db, count, "needs_review", reviewedBy, options);
 }
 
 /**
@@ -599,6 +666,16 @@ export async function reviewCount(
  */
 export const COUNT_PREVIEW_STALE =
   "The expected quantities changed after this page was loaded — refresh the count and check the figures again before approving.";
+
+/**
+ * Raised when the applier finds the count is no longer in the status the
+ * caller expected — someone else reviewed it, or the same approval arrived
+ * twice. Distinct from a stale preview: the figures may have been fine, but the
+ * count has already been dealt with, and applying the plan again would adjust
+ * the same stock a second time.
+ */
+export const COUNT_ALREADY_REVIEWED =
+  "This count has already been reviewed — reload the page to see where it stands.";
 
 /**
  * Refuse to book figures the owner did not see.
@@ -710,17 +787,21 @@ export async function editCount(
   if (count.status === "approved") {
     const updated = await getInventoryCount(db, id);
     if (!updated) throw new Error("Count not found");
-    await applyCountReconciliation(db, updated, options);
-    await updateInventoryCountStatus(db, id, "approved", reviewedBy);
+    await applyCountReconciliation(db, updated, "approved", reviewedBy, options);
   }
 }
 
 /**
  * Owner removes a count RECORD while keeping the stock where the count put it.
  * This is for the owner's "use the count to fix stock, then clean up" flow:
- * the count's ledger rows are deleted (so variance/loss reports no longer
- * include it) and the count itself is hard-deleted (lines cascade). The stock
- * adjustment it made is intentionally NOT reversed.
+ * the count's usage rows are deleted (so variance/loss reports no longer
+ * include it) and the count is marked `voided`, keeping the record and its
+ * lines. The stock adjustment it made is intentionally NOT reversed.
+ *
+ * A SOFT delete deliberately: `inventory_count_items.count_id` cascades, so
+ * deleting the row would take every line with it — the audit trail the owner is
+ * told is kept. Refused on anything but an approved count, because a pending
+ * one has changed no stock and should be rejected instead.
  */
 export async function deleteCountAsOwner(
   db: SupabaseClient,
@@ -898,11 +979,19 @@ export async function restoreCountLine(
   const position = positions.byItem.get(inventoryItemId);
   if (!position) throw new Error("That item no longer exists");
 
-  await reconcileCountLine(
-    db,
-    count,
-    line,
-    position.expectedBaseQty,
-    !stockWasKept,
-  );
+  const item = positions.itemsById.get(inventoryItemId);
+  if (!item) throw new Error("That item no longer exists");
+
+  await applyCountApprovalAtomically(db, {
+    countId,
+    reviewedBy: count.reviewedBy,
+    lines: [
+      planCountLine(count, line, item, position.expectedBaseQty, !stockWasKept),
+    ],
+    guard: positions.guard,
+    // Restoring happens on a count that is already approved and leaves it that
+    // way; the lock and the guard still apply.
+    expectStatus: "approved",
+    setStatus: "approved",
+  });
 }

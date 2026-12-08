@@ -11,6 +11,7 @@ import {
   voidApprovedCount,
   deleteCountAsOwner,
   COUNT_PREVIEW_STALE,
+  COUNT_ALREADY_REVIEWED,
 } from "@/services/inventory-count";
 
 export async function PATCH(
@@ -40,8 +41,13 @@ export async function PATCH(
   } catch (err) {
     const message = err instanceof Error ? err.message : "Review failed";
     // A stale preview is a conflict, not a bad request: the page's remedy is to
-    // reload the figures, so it needs to tell the two apart.
-    const status = message === COUNT_PREVIEW_STALE ? 409 : 400;
+    // reload the figures, so it needs to tell the two apart. A count someone
+    // else has already reviewed is the same kind of answer — the approval was
+    // refused because the world moved, not because the request was wrong.
+    const status =
+      message === COUNT_PREVIEW_STALE || message === COUNT_ALREADY_REVIEWED
+        ? 409
+        : 400;
     return Response.json({ error: message }, { status });
   }
 }

@@ -152,7 +152,7 @@ export async function updateInventoryCountStatus(
   db: SupabaseClient,
   id: string,
   status: string,
-  reviewedBy: string,
+  reviewedBy: string | null,
 ): Promise<void> {
   const { error } = await db
     .from("inventory_counts")
@@ -425,4 +425,86 @@ function toInventoryCountItem(row: any): InventoryCountItem {
         : Boolean(row.excluded_kept_stock),
     createdAt: row.created_at,
   };
+}
+
+/**
+ * Apply a count reconciliation plan in one transaction.
+ *
+ * The plan is computed in `src/services/inventory-count.ts` — this passes it
+ * through. `apply_count_approval` locks the count and every item the plan
+ * touches, refuses a count that is not in `expectStatus` (so a retry or a
+ * second concurrent approval cannot adjust the same stock twice), re-checks
+ * that the position the plan was computed from has not moved, and only then
+ * writes the shelf, the cost history, each line's value, the usage rows and the
+ * status. A failure anywhere leaves nothing changed.
+ */
+export async function applyCountApproval(
+  db: SupabaseClient,
+  input: {
+    countId: string;
+    reviewedBy: string | null;
+    lines: CountPlanLineRow[];
+    guard: {
+      maxSeq: number;
+      pendingPurchases: string[];
+      pendingWaste: string[];
+      receiptDates: string[];
+    } | null;
+    expectStatus: string;
+    setStatus: string;
+  },
+): Promise<void> {
+  const { error } = await db.rpc("apply_count_approval", {
+    p_count_id: input.countId,
+    p_reviewed_by: input.reviewedBy,
+    p_lines: input.lines,
+    p_guard: input.guard
+      ? {
+          max_seq: input.guard.maxSeq,
+          pending_purchases: input.guard.pendingPurchases,
+          pending_waste: input.guard.pendingWaste,
+          receipt_dates: input.guard.receiptDates,
+        }
+      : null,
+    p_expect_status: input.expectStatus,
+    p_set_status: input.setStatus,
+  });
+  if (error) throw error;
+}
+
+/** One plan line, in the snake_case shape the SQL function reads. */
+export interface CountPlanLineRow {
+  line_id: string;
+  inventory_item_id: string;
+  value_fils: number;
+  writes_stock: boolean;
+  qty_delta: number;
+  value_delta: number;
+  unit_cost_fils: number | null;
+  occurred_on: string;
+  qty_before: number;
+  value_before: number;
+  usage: {
+    qty_base: number;
+    cogs_fils: number;
+    usage_class: string;
+  } | null;
+}
+
+/**
+ * Take an approved count's stock effect back out, in one transaction.
+ *
+ * Reads the count's own usage rows and adds back exactly what they say was
+ * consumed, on the business date each was booked to, then deletes them.
+ * Cost-history rows stay and the reversal is appended — that ledger is a
+ * positional chain (see inventory-cost-history.ts).
+ */
+export async function revertCountStockAtomic(
+  db: SupabaseClient,
+  countId: string,
+): Promise<void> {
+  const { error } = await db.rpc("revert_count_stock", {
+    p_count_id: countId,
+  });
+  if (error) throw error;
 }

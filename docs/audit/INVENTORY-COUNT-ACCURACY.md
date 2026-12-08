@@ -147,13 +147,71 @@ Callers that pass no fingerprint (scripts, a historical re-run) are not gated.
 | Waste reported in one month for another books to its business date. | `count_reconciliation.sql` |
 | The chained `lag()` recurrence reproduces the closed form on real tables. | `count_reconciliation.sql`, `count-chain.test.ts` |
 | A worker can read **no** cost history and **no** usage ledger, so no position or COGS leaks; their own count stays readable. | `count_reconciliation.sql` |
+| **Approving a count is one transaction.** A failure part-way applies none of it — not the first line's stock, not a ledger row, not a line value, and the count stays pending. | `count_approval.sql` |
+| Approving the same count **twice** adjusts once; the second is refused by the status gate. | `count_approval.sql`, `count-atomic-approval.test.ts` |
+| Two **concurrent** approvals queue on the count's row lock; the loser finds the status the winner left. | `count_approval.sql` (verified with two live sessions) |
+| A plan computed against a position that has since moved is **refused at write time**, under the row locks — live stock, a ledger row that nets to zero, a pending receipt or waste entry appearing, and a receipt re-dated. | `count_approval.sql` |
+| Reverting an approved count is one transaction, is exact, and leaves later movements alone. | `count_approval.sql` |
+| A refusal reaches the owner as itself: refresh the figures, or the count was already reviewed. | `count-atomic-approval.test.ts` |
 
 The TypeScript tests assert what the services **decide**, against a fake
-Supabase that supports no joins. `supabase/tests/count_reconciliation.sql`
-asserts what the database **does** with those decisions: real `numeric` and
-`bigint` arithmetic, the CHECK constraints, the `ON DELETE CASCADE`, the
-receipt-date join, the pending-movement union, the `lag()` recurrence and RLS.
-Run it with `scripts/dev-db.sh test`.
+Supabase. `supabase/tests/` asserts what the database **does** with those
+decisions: `count_reconciliation.sql` covers real `numeric` and `bigint`
+arithmetic, the CHECK constraints, the `ON DELETE CASCADE`, the receipt-date
+join, the pending-movement union, the `lag()` recurrence and RLS;
+`count_approval.sql` covers the transaction itself — rollback, retry, the
+status gate, the staleness guard under row locks, and reverting. Run both with
+`scripts/dev-db.sh test`.
+
+### How an approval is applied
+
+The service computes a **plan** — one line per counted item, each a signed
+quantity and value delta plus the position it was computed against — and
+`apply_count_approval` (migration `20260819`) applies the whole plan in one
+transaction. All the arithmetic stays in TypeScript: which position the count
+is measured against, the variance, the unit cost chain, whether a zero-variance
+line writes anything. The function decides only two things, from state it reads
+under its own locks: whether the count may be approved at all (the status, read
+`FOR UPDATE`), and whether the plan's inputs still hold (the guard).
+
+Both staleness checks are needed and they are different. The `fingerprint` the
+owner's page carries is compared in the service, so an approval of a stale page
+is refused before anything is read — but it runs over a different connection
+from the writes, so it cannot close the window on its own. The guard is
+re-checked inside the transaction with every row locked, and that is the one
+that holds under concurrency.
+
+### Known hazard — a pending delivery changed AFTER the count that counted it
+
+An approved count's variance is measured against a position that folds in
+receipts still awaiting approval. That is the fix for the owner's milk case and
+it is right: the goods were on the shelf and were counted. **Approving** that
+receipt later lands on the counted figure exactly.
+
+**Rejecting it, or editing its quantity or date, does not.** Those change an
+input the count was already measured against, and nothing re-runs the count:
+
+| 10 L on the books, a 12 L delivery recorded for the count day, 21 L counted | Shelf after |
+|---|---:|
+| count approved, then the delivery approved | 21,000 ml ✓ |
+| count approved, then the delivery **rejected** | 9,000 ml — **out by the whole 12,000** |
+
+The count booked a 1 L shortage against an expected 22 L. If the delivery never
+arrived, the 21 L counted means the books were understating by 11 L, so the
+count should have booked an 11 L overage instead.
+
+The remedy is one the owner already has, and it is exact: re-run the count with
+the same counted numbers (`editCount`), which reverts its effect and re-applies
+a plan recomputed from the position as it now stands — it lands back on 21,000
+with the ledger reconciled. All three cases are pinned in
+`supabase/tests/count_approval.sql` §7.
+
+What is missing is being **told** that a re-run is needed. Nothing refuses the
+rejection and nothing flags the affected count. Whether to refuse it, warn, or
+leave it to the owner's own habit is a product decision, so it is recorded here
+rather than decided in code.
+
+---
 
 ### Known residual — a variance is priced at the live average
 

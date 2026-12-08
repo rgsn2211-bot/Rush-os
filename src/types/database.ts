@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 41 tables, 4 views, 3 enums, 33 functions.
+ * 41 tables, 4 views, 3 enums, 37 functions.
  */
 
 export type Json =
@@ -1797,6 +1797,11 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_count_id uuid, p_reviewed_by uuid, p_lines jsonb, p_guard jsonb, p_expect_status text, p_set_status text) returns void */
+      apply_count_approval: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_closing_id uuid, p_expected_fils bigint, p_variance_fils bigint, p_cash_in_fils bigint, p_settlements jsonb, p_reviewer uuid) returns uuid */
       approve_daily_closing: {
         Args: Record<string, unknown>;
@@ -1917,8 +1922,23 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_count_id uuid) returns void */
+      revert_count_stock: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_commit boolean, p_actor uuid DEFAULT NULL::uuid, p_channel text DEFAULT NULL::text, p_platform text DEFAULT NULL::text) returns SETOF settlement_allocation_plan */
+      run_settlement_allocation_backfill: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_locked_through date, p_note text, p_actor uuid) returns uuid */
       set_period_lock: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** () returns TABLE(channel text, accrued_fils bigint, retired_fils bigint, outstanding_fils bigint, unplaced_payments_fils bigint) */
+      settlement_receivable_summary: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

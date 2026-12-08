@@ -150,6 +150,18 @@ Supabase + Vercel.
   same-day delivery with an "arrived after the count" toggle. The answer is
   passed per approval as `receivedAfterCount` and deliberately NOT stored, so a
   stale answer can never be reused.
+- **Approving a count is ONE transaction** (`apply_count_approval`, migration
+  `20260819`; reverting is `revert_count_stock`). The service computes a plan —
+  per line, a signed quantity and value delta plus the position it was computed
+  against — and the function applies all of it or none. It refuses a count that
+  is not in the expected status, so a retry or two concurrent approvals adjust
+  once, and it re-checks the plan's inputs under row locks, so a POS import or
+  delivery landing mid-approval is detected rather than overwritten. All
+  arithmetic stays in TypeScript; the function decides only the status gate and
+  the guard. See `supabase/tests/count_approval.sql`. One hazard remains and is
+  NOT fixed: rejecting or editing a pending delivery that an approved count
+  folded in leaves that count's variance wrong — re-run the count
+  (`editCount`), see "Known hazard" in `docs/audit/INVENTORY-COUNT-ACCURACY.md`.
 - **The count review page previews the money before approval** (`previewCount`),
   from the same functions the approval uses: per-line and net value, pending
   work for that date, same-day deliveries, and items left uncounted shown

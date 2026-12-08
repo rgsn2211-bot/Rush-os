@@ -11,6 +11,7 @@ import {
 } from "@/lib/calculations/stock-position";
 import { listCostHistoryForItems } from "@/repositories/inventory-cost-history";
 import { listInventoryItems } from "@/repositories/inventory-items";
+import type { InventoryItem } from "@/types/inventory";
 import {
   getPurchaseReceiptDates,
   listUnlandedReceiptLines,
@@ -47,6 +48,32 @@ export interface ItemPosition {
   pending: PendingMovement[];
 }
 
+/**
+ * The inputs an expected position was computed from, in a form the database can
+ * re-check under its own locks.
+ *
+ * Every figure a count books is derived from a position read over one
+ * connection and written over another. Between the two, a POS file can import,
+ * a delivery can be approved or a receipt can be re-dated — and the deltas
+ * already computed would then be applied to a shelf they no longer describe.
+ * `apply_count_approval` recomputes each of these at write time and abandons
+ * the transaction if any has moved.
+ *
+ * Live stock is not here: it is guarded per line, because each line already
+ * carries the position its own delta was computed against. These four are the
+ * inputs that can move WITHOUT live stock moving.
+ */
+export interface CountGuard {
+  /** Highest ledger row seen for these items — catches a movement that nets to zero. */
+  maxSeq: number;
+  /** `id:date` per receipt awaiting approval: on the shelf, not in the ledger. */
+  pendingPurchases: string[];
+  /** `id:date` per waste entry awaiting approval: off the shelf, not in the ledger. */
+  pendingWaste: string[];
+  /** `id:date` per landed receipt — an edit to `purchased_on` re-dates a movement. */
+  receiptDates: string[];
+}
+
 export interface CountPositions {
   byItem: Map<string, ItemPosition>;
   /**
@@ -56,6 +83,13 @@ export interface CountPositions {
    * shelf when the shelf was counted cannot be derived — only asked.
    */
   sameDayPurchaseIds: string[];
+  /**
+   * The items, already read here. Planning a line needs the live position and
+   * the cost-fallback fields, and reading them again per line would be a second
+   * read of the same rows — and a second chance for them to disagree.
+   */
+  itemsById: Map<string, InventoryItem>;
+  guard: CountGuard;
 }
 
 export async function buildCountPositions(
@@ -66,7 +100,17 @@ export async function buildCountPositions(
 ): Promise<CountPositions> {
   const itemIds = [...new Set(inventoryItemIds)];
   if (itemIds.length === 0) {
-    return { byItem: new Map(), sameDayPurchaseIds: [] };
+    return {
+      byItem: new Map(),
+      sameDayPurchaseIds: [],
+      itemsById: new Map(),
+      guard: {
+        maxSeq: 0,
+        pendingPurchases: [],
+        pendingWaste: [],
+        receiptDates: [],
+      },
+    };
   }
   const wanted = new Set(itemIds);
 
@@ -171,5 +215,43 @@ export async function buildCountPositions(
     }
   }
 
-  return { byItem, sameDayPurchaseIds: [...sameDay] };
+  /*
+   * The guard, built from the very reads the arithmetic above used — not from a
+   * fresh query, which could already disagree with them.
+   *
+   * Order does not matter: `apply_count_approval` re-sorts both sides in SQL,
+   * so the two never have to agree on how text collates. Duplicates do matter,
+   * because the database side selects DISTINCT.
+   */
+  const guard: CountGuard = {
+    maxSeq: history.reduce((max, h) => (h.seq > max ? h.seq : max), 0),
+    pendingPurchases: [
+      ...new Set(
+        unlanded
+          .filter((l) => wanted.has(l.inventoryItemId))
+          .map((l) => `${l.purchaseId}:${l.purchasedOn}`),
+      ),
+    ].sort(),
+    pendingWaste: [
+      ...new Set(
+        unappliedWaste
+          .filter((l) => wanted.has(l.inventoryItemId))
+          .map((l) => `${l.wasteLogId}:${l.effectiveOn}`),
+      ),
+    ].sort(),
+    receiptDates: [
+      ...new Set(
+        purchaseIds
+          .filter((id) => receiptDates.has(id))
+          .map((id) => `${id}:${receiptDates.get(id)}`),
+      ),
+    ].sort(),
+  };
+
+  return {
+    byItem,
+    sameDayPurchaseIds: [...sameDay],
+    itemsById: new Map(items.map((i) => [i.id, i])),
+    guard,
+  };
 }
