@@ -19,15 +19,19 @@ Run against a local Postgres cluster seeded with production's shape — 159
 closings, 11,772 usage rows, 2,844 POS sales rows, 804 settlements, 187
 settlement payments:
 
-- **All 23 migrations apply** to a database at production's current schema.
-  (23, not 20: the twenty you approved, plus three the review and the rehearsal
-  added. None changes a financial figure — see the note at the end of this
-  document.)
+- **All 24 migrations apply** to a database at production's current schema.
+  (24, not 20: the twenty you approved, plus four added since by the review, the
+  rehearsal and the count-atomicity work. None changes a financial figure — see
+  the note at the end of this document.)
 - **`20260810`'s allocation backfill replayed 183 receipts with 0 fils
   unplaced.**
-- **33 verification checks pass**, including the four renames, the `fee_kind`
+- **36 verification checks pass**, including the four renames, the `fee_kind`
   mapping against production's real fee labels, "no payout has two bank
-  movements", and four on the grants behind the security fix below.
+  movements", four on the grants behind the security fix below, and three on
+  `20260819`'s count appliers — that all five exist, that the three entry points
+  are callable by a signed-in user, and that the two internal helpers are not
+  (a caller who could reach them would be writing a plan straight past the
+  status gate and the staleness guard).
 - **Backup restores** with no errors and all 13 tables matching.
 - **214 SQL cases in 19 files, 703 unit tests in 67 files**, typecheck clean,
   `next build` 92 pages.
@@ -364,21 +368,30 @@ not a first run:
 
 ---
 
-## About the migration count: 23, not 20
+## About the migration count: 24, not 20
 
-You approved twenty. Three more now sit after them, added by the review and the
-rehearsal, each because something you asked for turned it up. **None changes a
-financial figure.**
+You approved twenty. Four more now sit after them, added by the review, the
+rehearsal and the count-atomicity work, each because something you asked for
+turned it up. **None changes a financial figure.**
 
 | Migration | Why it exists |
 |---|---|
 | `20260816_allocation_backfill` | A previewable, re-runnable allocation pass, with a runtime assertion that the cash ledger does not move. This came straight from your "ensure it does not create duplicate bank movements" — `20260810` already does the allocating, and this is what lets us *see* what it did |
 | `20260817_definer_search_path` | A privilege escalation in the two functions every permission rule in the database is written in terms of. A signed-in worker could have made themselves the owner |
 | `20260818_worker_view_grants` | The one described at the top: four views readable and writable without signing in |
+| `20260819_atomic_count_approval` | Approving, reverting and correcting an inventory count each in ONE transaction. From your "a failed approval must not leave partially adjusted inventory, inconsistent ledgers or duplicate adjustments on retry". It changes how the same arithmetic is *written*, not what it computes |
 
 If you would rather hold the two security fixes back and ship only the twenty,
 say so and I will separate them — but I would advise against it for `20260818`,
 since the current state is a publicly writable stock ledger.
+
+**`20260819` cannot be held back separately.** It is the only one of the four
+the branch's code *requires*: count approval and count correction call its
+functions, so deploying the code without the migration breaks approving a count
+outright. It is purely additive — three granted functions, two internal ones, no
+rename, no backfill, nothing destructive — so applying it ahead of the code is
+harmless; the reverse is not. In practice this changes nothing, because the four
+renames already force code and migrations into the same window.
 
 ## What I will not do without you saying so, in writing, separately
 

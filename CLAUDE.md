@@ -158,10 +158,32 @@ Supabase + Vercel.
   once, and it re-checks the plan's inputs under row locks, so a POS import or
   delivery landing mid-approval is detected rather than overwritten. All
   arithmetic stays in TypeScript; the function decides only the status gate and
-  the guard. See `supabase/tests/count_approval.sql`. One hazard remains and is
-  NOT fixed: rejecting or editing a pending delivery that an approved count
-  folded in leaves that count's variance wrong — re-run the count
-  (`editCount`), see "Known hazard" in `docs/audit/INVENTORY-COUNT-ACCURACY.md`.
+  the guard. See `supabase/tests/count_approval.sql`.
+- **Correcting a count is ONE transaction too** (`apply_count_edit`, same
+  migration): the guard, the revert, the header, the line set, the re-applied
+  plan, the status last. A failure part-way leaves the count, its lines and the
+  shelf exactly as they were. The plan is computed BEFORE the revert, against
+  the position it will leave (the count's own usage rows added back), and each
+  line's `qty_before`/`value_before` is re-checked against the locked row after
+  the revert, so the prediction is verified rather than trusted. Note
+  `liveDeltaByItem` moves only the live figures a line is *planned from* — the
+  EXPECTED position is already invariant across the revert, because
+  `excludeSourceId` unwinds the count's own rows either way. Line ids are minted
+  in the service, since the plan addresses lines by id.
+- **Changing a pending purchase or waste entry that an approved count folded in
+  needs explicit confirmation** (`src/services/count-impact.ts`). The count was
+  measured against a position that included it, so rejecting, cancelling,
+  re-sizing or re-dating it leaves that count's stock wrong. The service names
+  the affected counts and what the change does to each; `rejectPurchase`,
+  `cancelPurchase`, `updatePurchase`, `reviewWaste` (reject) and `editWaste`
+  refuse with 409 + the impact until the request carries `confirmCountImpact`.
+  Nothing is forbidden — a pending record is often wrong because a human erred.
+  The remedy is `reconcileCount` (`action: "rerun"`), which re-runs the count
+  through the SAME plan builder, applier and transaction as `editCount` while
+  restating no number; it is offered in the warning panel and on the count page.
+  One worker-facing refusal: a worker cannot delete their own pending waste
+  entry an approved count depended on (they cannot see the figures or re-run a
+  count), and is told the owner can.
 - **The count review page previews the money before approval** (`previewCount`),
   from the same functions the approval uses: per-line and net value, pending
   work for that date, same-day deliveries, and items left uncounted shown

@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 41 tables, 4 views, 3 enums, 37 functions.
+ * 41 tables, 4 views, 3 enums, 38 functions.
  */
 
 export type Json =
@@ -1799,6 +1799,11 @@ export interface Database {
       };
       /** (p_count_id uuid, p_reviewed_by uuid, p_lines jsonb, p_guard jsonb, p_expect_status text, p_set_status text) returns void */
       apply_count_approval: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_count_id uuid, p_reviewed_by uuid, p_notes text, p_effective_on date, p_lines jsonb, p_plan jsonb, p_guard jsonb, p_expect_status text, p_set_status text, p_revert_first boolean) returns void */
+      apply_count_edit: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

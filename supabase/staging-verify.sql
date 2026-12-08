@@ -398,6 +398,53 @@ BEGIN
     v_fail := v_fail + 1;
   END IF;
 
+  -- -- 15. 20260819's count appliers exist, and only the right ones are
+  -- --     callable ---------------------------------------------------------
+  -- The branch's code CALLS these on every count approval and correction, so
+  -- a deploy without the migration breaks approving a count outright. This is
+  -- the check that proves the two are in step.
+  SELECT count(*) INTO v_n
+  FROM pg_proc
+  WHERE pronamespace = 'public'::regnamespace
+    AND proname IN ('apply_count_approval', 'apply_count_edit',
+                    'revert_count_stock', 'check_count_guard',
+                    'apply_count_plan_lines');
+  IF v_n = 5 THEN
+    RAISE NOTICE 'PASS  all 5 count appliers exist';
+  ELSE
+    RAISE NOTICE 'FAIL  % of 5 count appliers exist', v_n;
+    v_fail := v_fail + 1;
+  END IF;
+
+  -- The three entry points are the owner's; the two helpers are internal and
+  -- must not be reachable from a session, or a caller could write a plan
+  -- straight past the status gate and the staleness guard.
+  SELECT count(*) INTO v_n
+  FROM pg_proc p
+  WHERE p.pronamespace = 'public'::regnamespace
+    AND p.proname IN ('apply_count_approval', 'apply_count_edit',
+                      'revert_count_stock')
+    AND has_function_privilege('authenticated', p.oid, 'EXECUTE');
+  IF v_n = 3 THEN
+    RAISE NOTICE 'PASS  the 3 count entry points are granted to authenticated';
+  ELSE
+    RAISE NOTICE 'FAIL  % of 3 count entry points are callable', v_n;
+    v_fail := v_fail + 1;
+  END IF;
+
+  SELECT count(*) INTO v_n
+  FROM pg_proc p
+  WHERE p.pronamespace = 'public'::regnamespace
+    AND p.proname IN ('check_count_guard', 'apply_count_plan_lines')
+    AND (has_function_privilege('authenticated', p.oid, 'EXECUTE')
+      OR has_function_privilege('anon', p.oid, 'EXECUTE'));
+  IF v_n = 0 THEN
+    RAISE NOTICE 'PASS  the 2 internal count helpers are revoked';
+  ELSE
+    RAISE NOTICE 'FAIL  % internal count helper(s) are callable from a session', v_n;
+    v_fail := v_fail + 1;
+  END IF;
+
   RAISE NOTICE '';
   IF v_fail = 0 THEN
     RAISE NOTICE '=== all checks passed ===';

@@ -153,6 +153,12 @@ Callers that pass no fingerprint (scripts, a historical re-run) are not gated.
 | A plan computed against a position that has since moved is **refused at write time**, under the row locks — live stock, a ledger row that nets to zero, a pending receipt or waste entry appearing, and a receipt re-dated. | `count_approval.sql` |
 | Reverting an approved count is one transaction, is exact, and leaves later movements alone. | `count_approval.sql` |
 | A refusal reaches the owner as itself: refresh the figures, or the count was already reviewed. | `count-atomic-approval.test.ts` |
+| **Correcting a count is one transaction.** Revert, header, line set and re-apply all land or none do — a failure part-way leaves the count, its lines and the shelf exactly as they were. | `count_approval.sql` §8, `count-atomic-edit.test.ts` |
+| A correction's plan is measured against the shelf the revert **will** leave, and the applier re-checks that prediction under the row locks before writing. | `count_approval.sql` §8, `count-atomic-edit.test.ts` |
+| The staleness guard runs **before** the revert, so a refused correction never takes the old effect off. | `count_approval.sql` §8 |
+| Changing a pending purchase or waste entry an approved count folded in is **refused until the owner confirms**, and nothing is written when it is. | `count-impact.test.ts` |
+| Re-running the count afterwards lands back on the counted figure exactly, with the ledger reconciled. | `count-impact.test.ts`, `count_approval.sql` §7 |
+| A change that touched no approved count needs no confirmation: a later date, a delivery entered after the approval, a pending count, an excluded line, a cost-only edit. | `count-impact.test.ts` |
 
 The TypeScript tests assert what the services **decide**, against a fake
 Supabase. `supabase/tests/` asserts what the database **does** with those
@@ -181,7 +187,38 @@ from the writes, so it cannot close the window on its own. The guard is
 re-checked inside the transaction with every row locked, and that is the one
 that holds under concurrency.
 
-### Known hazard — a pending delivery changed AFTER the count that counted it
+### How a correction is applied
+
+Correcting a count has two halves that must not come apart: take the old stock
+effect off, then put the corrected one on. They used to be two round trips, so a
+failure between them left the count still marked approved with its stock
+reverted and its ledger rows gone — the shelf short by the whole original
+variance, and nothing on the count to say so.
+
+`apply_count_edit` (same migration) does all of it at once: the guard, the
+revert, the header, the line set, the re-applied plan, the status last.
+
+Closing that window moved the arithmetic earlier. The plan is computed **before**
+the revert, against the position it will leave — the count's own usage rows
+added back, which is exactly what `revert_count_stock` does. Each line carries
+that position as `qty_before` / `value_before`, and the applier compares them to
+the locked row *after* reverting, so the prediction is verified rather than
+trusted: if it were ever wrong the correction is refused, not applied.
+
+Two consequences worth stating, because they are easy to get wrong:
+
+- **The expected position is invariant across the revert.** `excludeSourceId`
+  already unwinds the count's own ledger rows, and the revert changes live stock
+  by exactly the sum of those rows, so unwinding them from either side of it
+  lands on the same number. `liveDeltaByItem` therefore moves only the live
+  figures a line is *planned from*, never the unwind's starting point —
+  adjusting both would subtract the count's effect twice. (It was wrong in
+  exactly that way for one run during development; three tests caught it.)
+- **Line ids are minted in the service**, because the plan applied in the same
+  transaction addresses lines by id. A line that survives a correction keeps the
+  id it had, so an exclusion stays attached to the line it was made on.
+
+### A pending delivery changed AFTER the count that counted it — handled
 
 An approved count's variance is measured against a position that folds in
 receipts still awaiting approval. That is the fix for the owner's milk case and
@@ -206,10 +243,72 @@ a plan recomputed from the position as it now stands — it lands back on 21,000
 with the ledger reconciled. All three cases are pinned in
 `supabase/tests/count_approval.sql` §7.
 
-What is missing is being **told** that a re-run is needed. Nothing refuses the
-rejection and nothing flags the affected count. Whether to refuse it, warn, or
-leave it to the owner's own habit is a product decision, so it is recorded here
-rather than decided in code.
+#### What now happens
+
+`src/services/count-impact.ts` answers the question the owner could not see:
+before a pending purchase or waste entry is rejected, cancelled or edited, it
+finds the approved counts that folded it in and says what the change does to
+each — per item, how far the shelf will be left out, in stock units and in fils.
+
+The rule is deliberately narrow, so a warning means something:
+
+| Condition | Why |
+|---|---|
+| the record is still **pending** | only a pending record is folded in as pending work; an approved one is in the ledger, where the count read it like any other movement |
+| the count is **approved** | a pending count has booked nothing and will be measured afresh whenever it is approved |
+| the record's business date is **on or before** the count's | a delivery that arrived after the shelf was counted was never on it |
+| the count has a **non-excluded line** for one of the record's items | an excluded line is out of the reports by the owner's own decision |
+| the record existed **when the count was approved** (`createdAt <= reviewedAt`) | one entered afterwards was not part of the position the count was measured against |
+
+Guarded entry points: `rejectPurchase`, `cancelPurchase`, `updatePurchase`,
+`reviewWaste` (reject) and `editWaste`. Each throws `CountImpactError`, which
+the route answers as **409 with the impact attached**, and goes through unchanged
+once the request carries `confirmCountImpact`.
+
+**Nothing is forbidden.** A pending record is often wrong precisely because a
+human made a mistake, and refusing to let the owner fix it would be worse than
+the inconsistency. The requirement is only that it is never silent.
+
+A **date** change counts as much as a quantity change: moving a delivery to a
+day after a count takes it off the shelf that was counted, even though its
+quantity did not move.
+
+#### The remedy, reusing what already existed
+
+`reconcileCount` (`src/services/inventory-count.ts`) re-runs an approved count
+against the books as they now stand, keeping every counted number. It goes
+through the **same** plan builder, the same applier and the same single
+transaction as `editCount`; the only difference is that it restates nothing, so
+a stored base quantity never has to survive a round trip through stock units.
+Exposed as `action: "rerun"` on `PATCH /api/inventory-count/[id]`.
+
+It is reachable twice over, on purpose:
+
+- from the warning panel, straight after the change, which stays on screen
+  saying the stock is wrong until each count is re-run;
+- from the count's own page at any time, so a browser closed half way through
+  cannot leave the stock wrong with nowhere to put it right.
+
+The same-day "arrived after the count" question is asked again for a re-run
+rather than remembered — the toggles are shown on an approved count for exactly
+that, since a stale answer would do its damage precisely here.
+
+#### The one restriction this adds
+
+A worker cannot delete their own pending waste entry that an approved count
+depended on. They cannot be shown the consequence (workers see no financial
+data) and cannot re-run a count, so the entry stays and they are told the owner
+can remove it. Every other entry still deletes. This is the narrowest refusal
+that keeps the books honest, and it falls on the worker, never on the owner.
+
+#### Still out of scope
+
+Reversing an **approved** purchase or waste entry that an approved count was
+measured against. There the quantity is in the ledger, where the count read it
+like any other movement, and `cancelPurchase` / `voidApprovedWaste` already
+unwind it as a dated movement of its own. The count's variance is unaffected by
+that reversal in quantity terms; what moves is the period the goods belong to.
+Deliberately left alone.
 
 ---
 

@@ -26,12 +26,19 @@ was deployed. Every figure quoted from production came from a read-only `SELECT`
 > Security subsection. **This raises the priority of the deployment window: the
 > fix ships with it.**
 >
-> **The pending migration count is now 23, not 20.** The twenty you approved are
-> unchanged. Three were added by the review and the rehearsal, all of them
-> because you asked for something that turned them up: `20260816` (the
-> previewable allocation pass, from "ensure it does not create duplicate bank
-> movements"), `20260817` (the `is_owner()` privilege escalation) and `20260818`
-> (this one). None of them changes a financial figure.
+> **The pending migration count is now 24, not 20.** The twenty you approved are
+> unchanged. Four were added since, all of them because you asked for something
+> that turned them up: `20260816` (the previewable allocation pass, from "ensure
+> it does not create duplicate bank movements"), `20260817` (the `is_owner()`
+> privilege escalation), `20260818` (this one) and `20260819` (approving and
+> correcting an inventory count in one transaction, from "a failed approval must
+> not leave partially adjusted inventory"). None of them changes a financial
+> figure.
+>
+> **`20260819` is required by the code in this branch**, which is the one thing
+> that separates it from the other three: count approval and count correction now
+> call its functions. Deploying the code without it breaks approving a count
+> outright — which only reinforces the one-window rule below.
 
 
 ### 1. Deploying code and applying migrations must happen in one window. Neither order is safe alone.
@@ -59,7 +66,7 @@ report a *better* profit than the truth — **90,871 fils** of it inside the
 audited 1 Aug – 3 Dec window, **167,666 fils** across all time.
 
 **Therefore: a short maintenance window is mandatory.** Put the app in
-maintenance, back up, run all 23 migrations, deploy, verify, reopen. The
+maintenance, back up, run all 24 migrations, deploy, verify, reopen. The
 full procedure is §7. Expect roughly 15 minutes of downtime, chosen outside
 trading hours.
 
@@ -845,26 +852,29 @@ staging rehearsal below exercises it.
 
 ---
 
-## 5. The pending migrations — twenty approved, plus three the review added
+## 5. The pending migrations — twenty approved, plus four added since
 
 **Count confirmed against production, read-only:** 37 applied in production, so
 the twenty you approved are `20260727` through `20260815`, with no gaps and no
 duplicate version numbers.
 
-**Three more now sit after them, and you have not seen them before.** They were
-added by this review and by the staging rehearsal, each because something you
-asked for turned it up. None changes a financial figure; the first is tooling
-for a requirement you set, the other two are security fixes.
+**Four more now sit after them, and you have not seen them before.** They were
+added by this review, by the staging rehearsal, and by the count-atomicity work
+you asked for afterwards — each because something you asked for turned it up.
+None changes a financial figure; the first is tooling for a requirement you set,
+the next two are security fixes, the last is the atomicity you asked for.
 
 | # | Migration | Why it exists | Changes a figure? |
 |---|---|---|---|
 | 21 | `20260816_allocation_backfill` | A previewable, re-runnable allocation pass with a runtime assertion that the cash ledger does not move. From your "ensure it does not create duplicate bank movements" | No — `20260810` has already done the allocating; this can see what it did and finish anything left |
 | 22 | `20260817_definer_search_path` | The `is_owner()` / `is_pos_manager()` privilege escalation | No |
 | 23 | `20260818_worker_view_grants` | Four views readable and writable without signing in | No |
+| 24 | `20260819_atomic_count_approval` | Approving, reverting and correcting an inventory count each in ONE transaction. From "a failed approval must not leave partially adjusted inventory, inconsistent ledgers or duplicate adjustments on retry" | No — it changes how the same arithmetic is written, not what it computes |
 
-So **23 pending**, of which 20 are the approved set unchanged. All 60 replay
-cleanly from an empty cluster (`scripts/dev-db.sh reset`), which is the
-rollback-safety test that matters most: the repo is the schema.
+So **24 pending**, of which 20 are the approved set unchanged. All 61 replay
+cleanly from an empty cluster (`scripts/dev-db.sh reset`: "Replayed 61
+migrations into rushos", 41 tables in `public`), which is the rollback-safety
+test that matters most: the repo is the schema.
 
 | # | Migration | What it does | Rename? | Backfill? | Destructive? |
 |---|---|---|---|---|---|
@@ -1067,17 +1077,27 @@ before the live one.
    protection bypass; the point is that no worker submits during the window).
 2. **Confirm no session is mid-EOD.** A closing approval in flight during a
    rename is the worst case.
-3. **Apply the migrations (23, see the note at the top):**
+3. **Apply the migrations (24, see the note at the top):**
    ```bash
    supabase db push --db-url "$PROD_DB_URL"
    ```
 4. **Watch for the first failure.** Each migration is transactional, so a failure
    rolls that one back and stops the run. If one fails: stop, do not retry
    blindly, read the error, and decide restore-or-fix with the person on call.
-5. **Confirm 57 applied:**
+5. **Confirm 61 applied:**
    ```bash
    supabase migration list --db-url "$PROD_DB_URL"
    ```
+6. **Confirm `20260819`'s four functions exist**, because the new code calls two
+   of them on every count approval and correction and will fail without them:
+   ```bash
+   psql "$PROD_DB_URL" -c "SELECT proname FROM pg_proc WHERE proname IN
+     ('apply_count_approval','apply_count_edit','revert_count_stock',
+      'check_count_guard','apply_count_plan_lines') ORDER BY proname"
+   ```
+   Expect all five. `apply_count_approval`, `apply_count_edit` and
+   `revert_count_stock` are granted to `authenticated`; `check_count_guard` and
+   `apply_count_plan_lines` are internal and revoked from `PUBLIC`.
 
 ### Stage 4 — deploy
 
@@ -1102,8 +1122,17 @@ Run these and compare against the figures from stage 2.5:
    them show a `paid_on` different from `recognised_on`.
 6. **Open an inventory item's cost breakdown** and confirm the running average
    reconciles.
-7. **Sign in as a worker** and confirm no financial figure is visible.
-8. **Lift maintenance.**
+7. **Open the most recent approved stock count** and confirm its lines, its
+   values and its total read exactly as they did before the deploy. `20260819`
+   changes how an approval is *written*, not what it computes, so a count that
+   was already booked must not move by a single fil.
+8. **Approve one small stock count end to end** — ideally a one- or two-item
+   count you create for the purpose — and confirm the shelf, the cost history
+   row and the usage row all appear. This is the one new code path that cannot
+   work at all without `20260819`, so it is the check that proves the migration
+   and the deploy are in step.
+9. **Sign in as a worker** and confirm no financial figure is visible.
+10. **Lift maintenance.**
 
 ### Stage 6 — after reopening (no downtime)
 

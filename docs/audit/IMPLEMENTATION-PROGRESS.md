@@ -3739,11 +3739,15 @@ staging verification, and `scripts/staging.sh anon-probe` —
 `scripts/staging-anon-probe.mjs` — which runs the read and the rejected write
 over real PostgREST, the layer the local harness cannot reach.
 
-### The pending count is 23, not 20
+### The pending count is 24, not 20
 
 The twenty approved are unchanged (`20260727`–`20260815`). `20260816`
 (previewable allocation pass), `20260817` and `20260818` were added by the
-review and the rehearsal. None changes a financial figure.
+review and the rehearsal; `20260819` (approving, reverting and correcting a
+count each in one transaction) by the count-atomicity work. None changes a
+financial figure. `20260819` is the only one the branch's code requires, so it
+must land in the same window as the deploy — which the four renames already
+force anyway.
 
 ### Still outstanding, and it needs the owner
 
