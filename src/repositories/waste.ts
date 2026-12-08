@@ -65,6 +65,47 @@ export async function listPendingWasteLogs(
   return enrichWasteLogs(db, data.map(toWasteLog));
 }
 
+/**
+ * Waste that is recorded but not yet deducted from stock.
+ *
+ * The mirror of `listUnlandedReceiptLines`: the spoiled stock is already off
+ * the shelf, so a count taken afterwards must include the loss in its expected
+ * position — otherwise the count books the missing stock as shrinkage and the
+ * waste approval then deducts it a second time.
+ *
+ * Quantity and date only; the value is set at approval from the item's average.
+ */
+export interface UnappliedWasteLine {
+  wasteLogId: string;
+  inventoryItemId: string;
+  /** Business date the loss is reported on. */
+  effectiveOn: string;
+  baseQty: number;
+}
+
+export async function listUnappliedWasteLines(
+  db: SupabaseClient,
+): Promise<UnappliedWasteLine[]> {
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("waste_logs")
+        .select("id, inventory_item_id, effective_on, occurred_at, base_qty")
+        .eq("status", "needs_review"),
+    ),
+  );
+  return data.map((r) => ({
+    wasteLogId: String(r.id),
+    inventoryItemId: String(r.inventory_item_id),
+    // `effective_on` is the business date; fall back to the day it was logged
+    // for rows written before that column existed.
+    effectiveOn: String(
+      r.effective_on ?? String(r.occurred_at ?? "").slice(0, 10),
+    ),
+    baseQty: Number(r.base_qty),
+  }));
+}
+
 /** Non-voided waste logs that occurred on a given date, with item + submitter names. */
 export async function listWasteLogsForDate(
   db: SupabaseClient,

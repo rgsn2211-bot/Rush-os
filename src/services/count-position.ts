@@ -1,0 +1,175 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { StockState } from "@/lib/calculations/costing";
+import {
+  expectedBaseQtyAsAt,
+  positionAsAt,
+  sameDayReceipts,
+  type MovementRow,
+  type PendingMovement,
+  type PositionAsAtOptions,
+  type ReceiptDates,
+} from "@/lib/calculations/stock-position";
+import { listCostHistoryForItems } from "@/repositories/inventory-cost-history";
+import { listInventoryItems } from "@/repositories/inventory-items";
+import {
+  getPurchaseReceiptDates,
+  listUnlandedReceiptLines,
+} from "@/repositories/purchases";
+import { listUnappliedWasteLines } from "@/repositories/waste";
+
+/**
+ * Rebuild what the books said each item held on a given business date.
+ *
+ * This is the input a physical count has to be measured against, and getting it
+ * from `inventory_items.stock_base_qty` — which only ever holds the position NOW
+ * — is the whole of BUG 1. Three sources are needed to answer it honestly:
+ *
+ *  1. `inventory_cost_history`, the landed movements. It reconciles exactly
+ *     against every item, but its `occurred_on` is not always the business date,
+ *     so each receipt's date is resolved through `purchases.purchased_on`.
+ *  2. Receipts recorded but not yet approved. The goods are on the shelf and
+ *     were counted; the ledger has no row for them yet.
+ *  3. Waste recorded but not yet approved. The goods are already off the shelf
+ *     and were not counted; the ledger has no row for them yet.
+ *
+ * Leaving (2) and (3) out is what made approval order matter. Including them is
+ * what makes the two orders in the owner's milk case produce the same books.
+ *
+ * Read in four queries regardless of how many items the count covers.
+ */
+
+export interface ItemPosition {
+  /** From landed ledger movements only — the value side is trustworthy here. */
+  landed: StockState;
+  /** Landed quantity plus anything recorded for the date and still pending. */
+  expectedBaseQty: number;
+  /** The pending movements folded in, so the review page can name them. */
+  pending: PendingMovement[];
+}
+
+export interface CountPositions {
+  byItem: Map<string, ItemPosition>;
+  /**
+   * Purchases dated on the count's own day, landed or not.
+   *
+   * `occurred_on` is a date, not a timestamp, so whether a delivery was on the
+   * shelf when the shelf was counted cannot be derived — only asked.
+   */
+  sameDayPurchaseIds: string[];
+}
+
+export async function buildCountPositions(
+  db: SupabaseClient,
+  effectiveOn: string,
+  inventoryItemIds: string[],
+  options: PositionAsAtOptions = {},
+): Promise<CountPositions> {
+  const itemIds = [...new Set(inventoryItemIds)];
+  if (itemIds.length === 0) {
+    return { byItem: new Map(), sameDayPurchaseIds: [] };
+  }
+  const wanted = new Set(itemIds);
+
+  const [history, unlanded, unappliedWaste, items] = await Promise.all([
+    listCostHistoryForItems(db, itemIds),
+    listUnlandedReceiptLines(db),
+    listUnappliedWasteLines(db),
+    listInventoryItems(db),
+  ]);
+  // The position is recovered by unwinding later movements from where each item
+  // stands now, so the live figure is the starting point.
+  const liveByItem = new Map(
+    items.map((i) => [
+      i.id,
+      { baseQty: i.stockBaseQty, valueFils: i.stockValueFils },
+    ]),
+  );
+
+  // Every receipt movement's true date, in one read.
+  const purchaseIds = [
+    ...new Set(
+      history
+        .filter(
+          (h) =>
+            (h.sourceType === "purchase" ||
+              h.sourceType === "purchase_reverse") &&
+            h.sourceId !== null,
+        )
+        .map((h) => h.sourceId as string),
+    ),
+  ];
+  const receiptDates: ReceiptDates = await getPurchaseReceiptDates(
+    db,
+    purchaseIds,
+  );
+
+  const rowsByItem = new Map<string, MovementRow[]>();
+  for (const h of history) {
+    const row: MovementRow = {
+      sourceType: h.sourceType,
+      sourceId: h.sourceId,
+      occurredOn: h.occurredOn,
+      qtyDelta: h.qtyDelta,
+      valueDeltaFils: h.valueDeltaFils,
+    };
+    const list = rowsByItem.get(h.inventoryItemId);
+    if (list) list.push(row);
+    else rowsByItem.set(h.inventoryItemId, [row]);
+  }
+
+  const pendingByItem = new Map<string, PendingMovement[]>();
+  const addPending = (p: PendingMovement) => {
+    if (!wanted.has(p.inventoryItemId)) return;
+    const list = pendingByItem.get(p.inventoryItemId);
+    if (list) list.push(p);
+    else pendingByItem.set(p.inventoryItemId, [p]);
+  };
+  for (const line of unlanded) {
+    addPending({
+      kind: "purchase",
+      sourceId: line.purchaseId,
+      inventoryItemId: line.inventoryItemId,
+      effectiveOn: line.purchasedOn,
+      qtyDelta: line.baseQty,
+    });
+  }
+  for (const line of unappliedWaste) {
+    addPending({
+      kind: "waste",
+      sourceId: line.wasteLogId,
+      inventoryItemId: line.inventoryItemId,
+      effectiveOn: line.effectiveOn,
+      // Waste took stock OFF the shelf.
+      qtyDelta: -line.baseQty,
+    });
+  }
+
+  const byItem = new Map<string, ItemPosition>();
+  const sameDay = new Set<string>();
+  for (const itemId of itemIds) {
+    const rows = rowsByItem.get(itemId) ?? [];
+    const pending = pendingByItem.get(itemId) ?? [];
+    const live = liveByItem.get(itemId) ?? { baseQty: 0, valueFils: 0 };
+    const landed = positionAsAt(live, rows, receiptDates, effectiveOn, options);
+    byItem.set(itemId, {
+      landed,
+      expectedBaseQty: expectedBaseQtyAsAt(
+        landed,
+        pending,
+        effectiveOn,
+        options,
+      ),
+      pending: pending.filter((p) => p.effectiveOn <= effectiveOn),
+    });
+    for (const id of sameDayReceipts(
+      rows,
+      receiptDates,
+      effectiveOn,
+      pending,
+    )) {
+      sameDay.add(id);
+    }
+  }
+
+  return { byItem, sameDayPurchaseIds: [...sameDay] };
+}

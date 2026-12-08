@@ -10,6 +10,7 @@ import {
   editCount,
   voidApprovedCount,
   deleteCountAsOwner,
+  COUNT_PREVIEW_STALE,
 } from "@/services/inventory-count";
 
 export async function PATCH(
@@ -30,12 +31,18 @@ export async function PATCH(
     if (parsed.data.action === "void") {
       await voidApprovedCount(db, id, authUser.id);
     } else {
-      await reviewCount(db, id, parsed.data.action, authUser.id);
+      await reviewCount(db, id, parsed.data.action, authUser.id, {
+        receivedAfterCount: parsed.data.receivedAfterCount,
+        fingerprint: parsed.data.fingerprint,
+      });
     }
     return Response.json({ success: true });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Review failed";
-    return Response.json({ error: message }, { status: 400 });
+    // A stale preview is a conflict, not a bad request: the page's remedy is to
+    // reload the figures, so it needs to tell the two apart.
+    const status = message === COUNT_PREVIEW_STALE ? 409 : 400;
+    return Response.json({ error: message }, { status });
   }
 }
 
@@ -76,11 +83,11 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const db = await createClient();
-  await requireOwner(db);
+  const authUser = await requireOwner(db);
 
   const { id } = await params;
   try {
-    await deleteCountAsOwner(db, id);
+    await deleteCountAsOwner(db, id, authUser.id);
     return new Response(null, { status: 204 });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Delete failed";

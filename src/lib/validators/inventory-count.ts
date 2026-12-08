@@ -43,6 +43,26 @@ export const inventoryCountEditSchema = z.object({
 export type InventoryCountEditInput = z.infer<typeof inventoryCountEditSchema>;
 
 /**
+ * Purchases the owner says arrived AFTER the shelf was counted.
+ *
+ * Only ever meaningful for a delivery dated on the count's own day. Stock
+ * movements carry a date, not a time, so whether the van came before or after
+ * closing cannot be derived from the data — only asked. Not stored on the
+ * count: it is asked again every time a count is reconciled, so a stale answer
+ * can never be silently reused.
+ */
+export const receivedAfterCount = z.array(z.string().uuid()).optional();
+
+/**
+ * The digest of the preview the owner was looking at.
+ *
+ * Sent back with the approval so a page whose figures have moved — a delivery
+ * landed, waste was approved, a POS file was imported — is refused instead of
+ * booking numbers the owner never saw.
+ */
+export const previewFingerprint = z.string().min(1).max(200).optional();
+
+/**
  * Owner acts on ONE line of an approved count.
  *
  * - `exclude_keep_stock` — the shelf really holds the counted amount, but the
@@ -60,4 +80,6 @@ export type CountLineActionInput = z.infer<typeof countLineActionSchema>;
 /** approve/reject a pending count; void reverses an approved one. */
 export const inventoryCountReviewSchema = z.object({
   action: z.enum(["approve", "reject", "void"]),
+  receivedAfterCount,
+  fingerprint: previewFingerprint,
 });

@@ -72,6 +72,30 @@ export async function listCostHistory(
   return data.map(toCostHistory);
 }
 
+/**
+ * The movements of SEVERAL items in one read, for rebuilding the position each
+ * line of a count must be measured against.
+ *
+ * A count covers up to 68 items; reading each one's history separately is 68
+ * round trips before a single variance is known. Ordered by `seq` for the same
+ * reason as `listCostHistory` — and because `seq` is a total order, the paged
+ * read stays correct without a tiebreaker.
+ */
+export async function listCostHistoryForItems(
+  db: SupabaseClient,
+  inventoryItemIds: string[],
+): Promise<InventoryCostHistory[]> {
+  if (inventoryItemIds.length === 0) return [];
+  const data = await fetchAllPaged<DbRow>(() =>
+    db
+      .from("inventory_cost_history")
+      .select("*")
+      .in("inventory_item_id", inventoryItemIds)
+      .order("seq", { ascending: true }),
+  );
+  return data.map(toCostHistory);
+}
+
 /*
  * There is deliberately no delete-by-source here.
  *

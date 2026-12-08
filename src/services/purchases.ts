@@ -417,8 +417,19 @@ export async function receivePurchaseByOwner(
     throw new Error("Only an open order can be received");
   }
   const prepaid = existing.purchase.paidOn !== null;
-  // One date for the whole receipt: the stock, its cost-history rows and
-  // `received_on` must agree, or the panel's running average sorts wrongly.
+  /*
+   * One date for the whole receipt: the stock, its cost-history rows and
+   * `received_on` must agree, or the panel's running average sorts wrongly.
+   *
+   * `today()` is right HERE and is deliberately left alone, unlike
+   * `approvePurchase`. This path receives an open ORDER, where `purchased_on`
+   * is the day the order was placed — dating stock to it would push receipts
+   * weeks too early, the same error as BUG 2 in the other direction. The owner
+   * is physically taking the delivery when this runs, so today is the arrival
+   * date. (No purchase has ever used this path: 0 of 103 approved purchases
+   * were ever `ordered`. If an order is one day received days late, the fix is
+   * an "arrived on" field in `purchaseReceiveSchema`, not this date.)
+   */
   const receivedOn = today();
 
   let totalFils = 0;
@@ -545,7 +556,22 @@ export async function approvePurchase(
   }
 
   let totalFils = 0;
-  const approvedOn = today();
+  /*
+   * Stock lands on the day the goods ARRIVED, not the day the owner got round
+   * to approving — BUG 2 in the audit, and the reason inventory counts could
+   * not be measured against a date at all.
+   *
+   * `purchased_on` is what the worker recorded when they put the delivery in,
+   * so it is the receipt date. Using `today()` here stamped 76 of 103 approved
+   * purchases with a date up to 58 days late, which drove items negative and
+   * made the ledger unable to say what a shelf held on any past day.
+   *
+   * This is the same convention `recordPurchase` already uses for an owner's
+   * own purchase (`receivedOn: purchasedOn`, :253 and :275) — approval was the
+   * one path that disagreed with it. Payment dating (`paid_on`) is a separate
+   * fact and is untouched; no historical row is rewritten.
+   */
+  const receivedOn = existing.purchase.purchasedOn;
 
   for (const entry of input.items) {
     const pi = existing.items.find((i) => i.id === entry.purchaseItemId);
@@ -563,12 +589,12 @@ export async function approvePurchase(
 
     await landStock(db, pi.inventoryItemId, pi.baseQty, lineTotalFils, {
       purchaseId,
-      receivedOn: approvedOn,
+      receivedOn,
       unitCostFils: entry.unitCostFils,
     });
   }
 
-  await approvePurchaseRecord(db, purchaseId, totalFils, approvedOn);
+  await approvePurchaseRecord(db, purchaseId, totalFils, receivedOn);
 
   // Worker cash purchase: register cash left the drawer when the worker
   // recorded it. Keep the drawer truthful — repost the payment at the approved

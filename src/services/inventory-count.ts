@@ -38,7 +38,17 @@ import {
   type InsertInventoryUsageInput,
 } from "@/repositories/inventory-usage";
 import { listInventoryItemsOps } from "@/repositories/worker-inventory";
-import { reconcileCount, stockToBaseQty } from "@/lib/calculations/costing";
+import { stockToBaseQty } from "@/lib/calculations/costing";
+import {
+  applyCountVariance,
+  countFingerprint,
+  type CountPreviewLine,
+  type PendingMovement,
+} from "@/lib/calculations/stock-position";
+import { listPurchaseSummaries } from "@/repositories/purchases";
+import { listSuppliers } from "@/repositories/suppliers";
+import { buildCountPositions } from "./count-position";
+import { fallbackUnitCostFils } from "./inventory-costing";
 import { todayInBahrain } from "@/lib/dates";
 
 /**
@@ -149,16 +159,46 @@ export async function deleteOwnCount(
 }
 
 /**
- * Reconcile every line of a session: each item's on-hand is SET to the counted
- * quantity and revalued at its current weighted-average cost (the physical
- * count is the source of truth, so this is an absolute set, correct even if
- * stock drifted since submission). The value change is stored per line —
- * negative for a shortage (shrinkage loss), positive for an overage — and each
- * non-zero variance writes a usage-ledger row.
+ * What the owner may decide at the moment a count is reconciled.
+ *
+ * Both are deliberately per-approval rather than stored on the count: the
+ * review page asks them every time reconciliation runs — approving or editing —
+ * so an answer can never be silently lost or silently reused.
+ */
+export interface CountApprovalOptions {
+  /**
+   * Purchases the owner says arrived AFTER the shelf was counted.
+   *
+   * Only ever relevant for a delivery dated on the count's own day.
+   * `occurred_on` is a date, not a timestamp, so this cannot be derived from the
+   * data — only asked. The default (not listed = already on the shelf) is right
+   * for a shop that counts at or after close.
+   */
+  receivedAfterCount?: readonly string[];
+  /**
+   * The digest of the preview the owner actually looked at. When given, the
+   * figures are recomputed and the approval is refused if anything moved.
+   */
+  fingerprint?: string;
+}
+
+/**
+ * Reconcile every line of a session against the position its OWN date held.
+ *
+ * Each line's variance is `counted − expected-as-at-the-count-date`, and that
+ * variance is applied to stock as a delta. Movements that happened between the
+ * count and its approval therefore survive untouched; only what the count
+ * actually found missing (or found extra) is booked.
+ *
+ * This replaced an absolute set — on-hand was set to the counted quantity and
+ * re-priced — which is BUG 1 in the audit: every sale, delivery and waste in
+ * the approval gap was erased from the quantity and re-booked as shrinkage or
+ * overage on top of the COGS it already carried. A four-day gap put 33 of 66
+ * lines wrong in one November count.
  *
  * Ledger rows are dated by the count's `effectiveOn` business date, NOT the day
  * this runs, so a count of last month's shelves reports its shrinkage in last
- * month.
+ * month. That is unchanged.
  *
  * Shared by the approval path and the approved-count editor, which reverts
  * first and then calls this again.
@@ -166,21 +206,36 @@ export async function deleteOwnCount(
 async function applyCountReconciliation(
   db: SupabaseClient,
   count: InventoryCount,
+  options: CountApprovalOptions = {},
 ): Promise<void> {
   const lines = await getInventoryCountItems(db, count.id);
+  // A line the owner excluded from reports stays excluded across edits —
+  // re-running reconciliation must not resurrect it.
+  const active = lines.filter((l) => !l.excludedAt);
+  if (active.length === 0) return;
 
-  for (const line of lines) {
-    // A line the owner excluded from reports stays excluded across edits —
-    // re-running reconciliation must not resurrect it.
-    if (line.excludedAt) continue;
-    await reconcileCountLine(db, count, line);
+  const effectiveOn = count.effectiveOn ?? todayInBahrain();
+  const positions = await buildCountPositions(
+    db,
+    effectiveOn,
+    active.map((l) => l.inventoryItemId),
+    {
+      excludeSourceId: count.id,
+      receivedAfterCount: options.receivedAfterCount,
+    },
+  );
+
+  for (const line of active) {
+    const position = positions.byItem.get(line.inventoryItemId);
+    if (!position) continue; // item voided/removed since submission
+    await reconcileCountLine(db, count, line, position.expectedBaseQty);
   }
 }
 
 /**
- * Reconcile ONE line: set the item's on-hand to what was counted, revalue it at
- * its current weighted-average cost, store the value change on the line, and
- * write the usage-ledger row for a non-zero variance.
+ * Reconcile ONE line against what the books say its shelf held on the count's
+ * date: store the value change on the line, move stock by the variance, and
+ * write the usage-ledger row.
  *
  * Shared by the whole-count reconciliation and by restoring a single excluded
  * line, so the two can never drift apart.
@@ -189,58 +244,89 @@ async function reconcileCountLine(
   db: SupabaseClient,
   count: InventoryCount,
   line: InventoryCountItem,
+  expectedBaseQty: number,
+  /**
+   * Whether the variance still has to be applied to stock.
+   *
+   * False for exactly one case: restoring a line that was excluded with its
+   * stock KEPT. There the count's correction was deliberately left on the shelf
+   * and only its ledger rows were removed, so the shelf is already right and
+   * moving it again would apply the same variance twice. The line and the
+   * ledger rows are still written, which is the whole point of restoring —
+   * the reports stop hiding the line.
+   */
+  applyToStock = true,
 ): Promise<void> {
   const item = await getInventoryItem(db, line.inventoryItemId);
   if (!item) return; // item voided/removed since submission — skip its line
 
-  // Reconcile against the LIVE on-hand (stock may have drifted since the
-  // worker snapshotted the expected amount) — the physical count wins.
-  const liveVarianceBaseQty = line.countedBaseQty - item.stockBaseQty;
+  const varianceBaseQty = line.countedBaseQty - expectedBaseQty;
 
-  const { state, varianceFils } = reconcileCount(
-    { baseQty: item.stockBaseQty, valueFils: item.stockValueFils },
-    line.countedBaseQty,
-    item.defaultCostFils,
+  if (varianceBaseQty === 0) {
+    // The count agreed with the books. Nothing moved, so nothing is written to
+    // stock or to either ledger — a 68-item count that balances should not
+    // leave 68 zero-delta rows behind. The line still records a zero so the
+    // review page can say "agreed" rather than "—".
+    await updateInventoryCountItemValue(db, line.id, 0);
+    return;
+  }
+
+  /*
+   * The variance is priced at the item's own cost and that price is held
+   * CONSTANT across the adjustment.
+   *
+   * The old path re-valued the whole remaining position at the average — or at
+   * `default_cost_fils` when the position was empty — so a count could change
+   * what the stock that STAYED on the shelf was worth. That is how five items
+   * ended up carrying an average above the highest price ever paid for them.
+   * `fallbackUnitCostFils` is the same chain POS and waste consumption use
+   * (live average -> last known average -> the owner's default cost), so a count
+   * now values a missing litre exactly as a sold litre would be valued.
+   */
+  const unitCostFils = fallbackUnitCostFils(item);
+  const live = {
+    baseQty: item.stockBaseQty,
+    valueFils: item.stockValueFils,
+  };
+  const { state, valueDeltaFils } = applyCountVariance(
+    live,
+    varianceBaseQty,
+    unitCostFils,
   );
 
   /*
    * The business date the count's shrinkage belongs to, shared with the usage
-   * row below.
-   *
-   * A count is the one movement that REVALUES stock as well as moving it
-   * (`reconcileCount` re-prices what remains at the current average, or at the
-   * item's default cost when there is nothing to derive one from). That
-   * revaluation left no trace anywhere before this ledger, which is why three
-   * items carry averages above their highest-ever purchase price and the audit
-   * could not explain them. This row is that trace.
+   * row below. A count is a stock movement like any other and its trace in the
+   * cost history is what lets the position be rebuilt later — including by this
+   * very function on the next count.
    */
   const occurredOn = count.effectiveOn ?? todayInBahrain();
 
-  await adjustStock(db, item.id, state.baseQty, state.valueFils, {
-    sourceType: "count",
-    sourceId: count.id,
-    occurredOn,
-    qtyBefore: item.stockBaseQty,
-    valueBeforeFils: item.stockValueFils,
-    note: "reconciled to a physical count",
-  });
-  await updateInventoryCountItemValue(db, line.id, varianceFils);
+  if (applyToStock) {
+    await adjustStock(db, item.id, state.baseQty, state.valueFils, {
+      sourceType: "count",
+      sourceId: count.id,
+      occurredOn,
+      qtyBefore: live.baseQty,
+      valueBeforeFils: live.valueFils,
+      note: "reconciled to a physical count",
+    });
+  }
+  await updateInventoryCountItemValue(db, line.id, valueDeltaFils);
 
-  // Ledger convention: shrinkage (stock lost) is positive consumed qty and
-  // positive cost; an overage is negative (stock gained back value).
-  if (liveVarianceBaseQty === 0) return;
-
+  // Ledger convention, unchanged: shrinkage (stock lost) is positive consumed
+  // qty and positive cost; an overage is negative (stock gained back value).
   const usageRows: InsertInventoryUsageInput[] = [
     {
       occurredOn,
       sourceType: "count",
       sourceId: count.id,
       inventoryItemId: item.id,
-      qtyBase: -liveVarianceBaseQty,
-      cogsFils: -varianceFils,
+      qtyBase: -varianceBaseQty,
+      cogsFils: -valueDeltaFils,
       // Stock missing is shrinkage; stock found is an overage, which is not
       // consumption at all.
-      usageClass: -varianceFils >= 0 ? "shrinkage" : "overage",
+      usageClass: -valueDeltaFils >= 0 ? "shrinkage" : "overage",
     },
   ];
 
@@ -285,14 +371,208 @@ async function revertCountStock(
 }
 
 /**
- * Owner reviews a count session. Approving reconciles stock to the counted
- * quantities; rejecting voids the session with no inventory change.
+ * What approving a count would do, before anything is written.
+ *
+ * The review page had no money on it at all: `valueCell` showed `—` until the
+ * count was already approved, and there was no total anywhere. The owner was
+ * approving a quantity variance with no idea what it would cost. This computes
+ * the same figures, from the same functions, that the approval will book.
+ *
+ * It also carries a `fingerprint`. Between loading the page and pressing
+ * approve, a delivery can land, waste can be approved or a POS file can be
+ * imported — and every variance on the page moves. Passing the fingerprint back
+ * to `reviewCount` makes a stale page refuse rather than book figures the owner
+ * never saw.
+ *
+ * Read-only: nothing here writes.
+ */
+export interface CountPreview {
+  countId: string;
+  effectiveOn: string;
+  lines: CountPreviewLine[];
+  /** Net money the approval would book. Negative is a loss. */
+  totalValueDeltaFils: number;
+  countedItems: number;
+  /**
+   * Items that exist but are not on this count at all.
+   *
+   * A partial count is deliberate and supported, so these are listed rather
+   * than treated as zero: an item nobody counted must not be adjusted, and the
+   * owner needs to see the difference between "counted and empty" and "not
+   * counted" before approving.
+   */
+  uncounted: { id: string; name: string; stockUnit: string }[];
+  /**
+   * Movements recorded for the count's date but not yet applied to stock, and
+   * already folded into the expected quantities above.
+   *
+   * These are what explains a variance the owner cannot account for, which is
+   * why they are named on the review page rather than left implicit.
+   */
+  pending: PendingMovementView[];
+  /** Deliveries dated on the count's own day — the ambiguous ones. */
+  sameDayReceipts: SameDayReceiptView[];
+  fingerprint: string;
+}
+
+/** A pending movement with the names needed to put it on a screen. */
+export interface PendingMovementView extends PendingMovement {
+  itemName: string;
+  stockUnit: string;
+  basePerStock: number;
+  href: string;
+}
+
+/**
+ * A delivery dated on the count's own day.
+ *
+ * Stock movements carry a date, not a time, so whether the van came before or
+ * after the shelf was counted cannot be derived from the data. The default is
+ * that it was on the shelf; this is what the owner is shown so they can say
+ * otherwise.
+ */
+export interface SameDayReceiptView {
+  purchaseId: string;
+  supplierName: string;
+  purchasedOn: string;
+  /** needs_review means it has not reached stock yet. */
+  status: string;
+  totalFils: number;
+  href: string;
+}
+
+export async function previewCount(
+  db: SupabaseClient,
+  id: string,
+  options: CountApprovalOptions = {},
+): Promise<CountPreview> {
+  const count = await getInventoryCount(db, id);
+  if (!count) throw new Error("Count not found");
+
+  const allLines = await getInventoryCountItems(db, id);
+  const lines = allLines.filter((l) => !l.excludedAt);
+  const items = await listInventoryItems(db);
+  const itemMap = new Map(items.map((i) => [i.id, i]));
+
+  const effectiveOn = count.effectiveOn ?? todayInBahrain();
+  const positions = await buildCountPositions(
+    db,
+    effectiveOn,
+    lines.map((l) => l.inventoryItemId),
+    {
+      excludeSourceId: count.id,
+      receivedAfterCount: options.receivedAfterCount,
+    },
+  );
+
+  const previewLines: CountPreviewLine[] = [];
+  const pending: PendingMovementView[] = [];
+  for (const line of lines) {
+    const item = itemMap.get(line.inventoryItemId);
+    const position = positions.byItem.get(line.inventoryItemId);
+    if (!item || !position) continue;
+
+    const varianceBaseQty = line.countedBaseQty - position.expectedBaseQty;
+    const unitCostFils = fallbackUnitCostFils(item);
+    // The SAME function the approval uses, so the preview cannot drift from
+    // what gets booked.
+    const { valueDeltaFils } =
+      varianceBaseQty === 0
+        ? { valueDeltaFils: 0 }
+        : applyCountVariance(
+            { baseQty: item.stockBaseQty, valueFils: item.stockValueFils },
+            varianceBaseQty,
+            unitCostFils,
+          );
+
+    previewLines.push({
+      inventoryItemId: item.id,
+      itemName: item.name,
+      stockUnit: item.stockUnit,
+      basePerStock: item.basePerStock,
+      expectedBaseQty: position.expectedBaseQty,
+      countedBaseQty: line.countedBaseQty,
+      varianceBaseQty,
+      valueDeltaFils,
+      unitCostFils,
+    });
+    for (const p of position.pending) {
+      pending.push({
+        ...p,
+        itemName: item.name,
+        stockUnit: item.stockUnit,
+        basePerStock: item.basePerStock,
+        href:
+          p.kind === "purchase"
+            ? `/owner/purchases/${p.sourceId}`
+            : `/owner/waste/${p.sourceId}`,
+      });
+    }
+  }
+
+  // Largest money impact first: that is the order worth reviewing in.
+  previewLines.sort(
+    (a, b) => Math.abs(b.valueDeltaFils) - Math.abs(a.valueDeltaFils),
+  );
+
+  // Every item the count has a line for, excluded ones included: an excluded
+  // line is still a counted item, not an uncounted one.
+  const onCount = new Set(allLines.map((l) => l.inventoryItemId));
+
+  // Name the ambiguous deliveries. Usually none, at most a handful, so these
+  // two reads only happen when there is something to ask about.
+  const sameDayReceipts: SameDayReceiptView[] = [];
+  if (positions.sameDayPurchaseIds.length > 0) {
+    const [summaries, suppliers] = await Promise.all([
+      listPurchaseSummaries(db, positions.sameDayPurchaseIds),
+      listSuppliers(db),
+    ]);
+    const supplierNames = new Map(suppliers.map((s) => [s.id, s.name]));
+    for (const s of summaries) {
+      sameDayReceipts.push({
+        purchaseId: s.id,
+        supplierName:
+          (s.supplierId && supplierNames.get(s.supplierId)) ?? "No supplier",
+        purchasedOn: s.purchasedOn,
+        status: s.status,
+        totalFils: s.totalFils,
+        href: `/owner/purchases/${s.id}`,
+      });
+    }
+    sameDayReceipts.sort((a, b) =>
+      a.supplierName.localeCompare(b.supplierName),
+    );
+  }
+
+  return {
+    countId: count.id,
+    effectiveOn,
+    lines: previewLines,
+    totalValueDeltaFils: previewLines.reduce(
+      (sum, l) => sum + l.valueDeltaFils,
+      0,
+    ),
+    countedItems: previewLines.length,
+    uncounted: items
+      .filter((i) => !onCount.has(i.id))
+      .map((i) => ({ id: i.id, name: i.name, stockUnit: i.stockUnit })),
+    pending,
+    sameDayReceipts,
+    fingerprint: countFingerprint(effectiveOn, previewLines),
+  };
+}
+
+/**
+ * Owner reviews a count session. Approving books each line's variance against
+ * the position its own date held; rejecting voids the session with no inventory
+ * change.
  */
 export async function reviewCount(
   db: SupabaseClient,
   id: string,
   action: "approve" | "reject",
   reviewedBy: string,
+  options: CountApprovalOptions = {},
 ): Promise<void> {
   const count = await getInventoryCount(db, id);
   if (!count) throw new Error("Count not found");
@@ -305,8 +585,38 @@ export async function reviewCount(
     return;
   }
 
-  await applyCountReconciliation(db, count);
+  await assertPreviewIsCurrent(db, id, options);
+  await applyCountReconciliation(db, count, options);
   await updateInventoryCountStatus(db, id, "approved", reviewedBy);
+}
+
+/**
+ * The refusal when the figures moved under the owner.
+ *
+ * Exported so the API layer can answer 409 rather than a generic 400 — the page
+ * needs to tell a stale preview apart from a real failure, because the remedy
+ * is different: reload the figures, not fix the input.
+ */
+export const COUNT_PREVIEW_STALE =
+  "The expected quantities changed after this page was loaded — refresh the count and check the figures again before approving.";
+
+/**
+ * Refuse to book figures the owner did not see.
+ *
+ * Checked before anything is written, so a refusal leaves the count exactly as
+ * it was: still pending, nothing in either ledger. Callers that pass no
+ * fingerprint (scripts, the historical re-run) are not gated.
+ */
+async function assertPreviewIsCurrent(
+  db: SupabaseClient,
+  id: string,
+  options: CountApprovalOptions,
+): Promise<void> {
+  if (options.fingerprint === undefined) return;
+  const fresh = await previewCount(db, id, options);
+  if (fresh.fingerprint !== options.fingerprint) {
+    throw new Error(COUNT_PREVIEW_STALE);
+  }
 }
 
 /**
@@ -363,17 +673,23 @@ async function replaceCountLines(
  *
  * - Pending: only the stored numbers change; stock is untouched until approval.
  * - Approved: the count's stock effects are reverted from its ledger rows, the
- *   lines are replaced, and the reconciliation is re-applied. Because
- *   reconciliation is an ABSOLUTE set, this lands on exactly the corrected
- *   quantities from whatever the stock is now. Changing only `effectiveOn`
- *   re-dates the ledger rows through the same path, so a loss booked to the
- *   wrong month can be moved after the fact.
+ *   lines are replaced, and the reconciliation is re-applied — now against the
+ *   position the count's own date held, so an edit lands on the corrected
+ *   variance without disturbing anything that moved since. Changing only
+ *   `effectiveOn` re-dates the ledger rows AND re-measures against the new
+ *   date's position through the same path, so a loss booked to the wrong month
+ *   can be moved after the fact and comes out right for that month.
+ *
+ * `options.receivedAfterCount` is asked again here rather than remembered from
+ * the original approval: the same-day question is a judgement about one
+ * delivery, and silently reusing a stale answer would be worse than asking.
  */
 export async function editCount(
   db: SupabaseClient,
   id: string,
   input: InventoryCountEditInput,
   reviewedBy: string,
+  options: CountApprovalOptions = {},
 ): Promise<void> {
   const count = await getInventoryCount(db, id);
   if (!count) throw new Error("Count not found");
@@ -394,7 +710,7 @@ export async function editCount(
   if (count.status === "approved") {
     const updated = await getInventoryCount(db, id);
     if (!updated) throw new Error("Count not found");
-    await applyCountReconciliation(db, updated);
+    await applyCountReconciliation(db, updated, options);
     await updateInventoryCountStatus(db, id, "approved", reviewedBy);
   }
 }
@@ -409,12 +725,38 @@ export async function editCount(
 export async function deleteCountAsOwner(
   db: SupabaseClient,
   id: string,
+  reviewedBy: string,
 ): Promise<void> {
   const count = await getInventoryCount(db, id);
   if (!count) throw new Error("Count not found");
 
+  // Only a count that actually moved stock can be "removed while keeping the
+  // stock" — there is nothing to keep otherwise, and this used to be callable
+  // on a pending count, hard-deleting a submission the worker had made and the
+  // owner had not yet looked at. Rejecting one keeps the record instead.
+  if (count.status !== "approved") {
+    throw new Error(
+      count.status === "needs_review"
+        ? "This count has not been approved, so it has not changed any stock. Reject it instead — that keeps the record."
+        : "Only an approved count can have its record removed.",
+    );
+  }
+
+  // Reports stop counting it: the usage rows are what Losses, Profit and the
+  // count report read. The cost-history rows stay — that ledger is a positional
+  // chain and the stock change is deliberately being kept (see
+  // inventory-cost-history.ts).
   await deleteUsageBySource(db, "count", id);
-  await deleteInventoryCount(db, id);
+
+  // Soft delete. The record and its lines are kept, so an accidental click
+  // cannot destroy what the worker counted, and the note says plainly that the
+  // stock change was left in place — which is what distinguishes this from a
+  // void, where the stock went back.
+  const marker = `Record removed by the owner on ${todayInBahrain()}; its stock adjustment was deliberately kept.`;
+  await updateInventoryCountMeta(db, id, {
+    notes: count.notes ? `${count.notes}\n${marker}` : marker,
+  });
+  await updateInventoryCountStatus(db, id, "voided", reviewedBy);
 }
 
 /**
@@ -512,14 +854,15 @@ export async function excludeCountLine(
 }
 
 /**
- * Owner puts an excluded line back. The line is reconciled again from scratch —
- * an absolute set, so it lands on the counted quantity whatever stock has done
- * meanwhile — and its variance reappears in the reports.
+ * Owner puts an excluded line back. The line is reconciled again from scratch
+ * against the position its count's date held, so its variance reappears in the
+ * reports at the figure the count actually found.
  */
 export async function restoreCountLine(
   db: SupabaseClient,
   countId: string,
   inventoryItemId: string,
+  options: CountApprovalOptions = {},
 ): Promise<void> {
   const count = await getInventoryCount(db, countId);
   if (!count) throw new Error("Count not found");
@@ -532,11 +875,34 @@ export async function restoreCountLine(
   if (!line) throw new Error("That item is not on this count");
   if (!line.excludedAt) throw new Error("That line is not excluded");
 
+  // Read before the flags are cleared: how the line was excluded decides
+  // whether its variance still has to be applied to the shelf.
+  const stockWasKept = line.excludedKeptStock === true;
+
   await updateInventoryCountItemExclusion(db, line.id, {
     excludedAt: null,
     excludedBy: null,
     keptStock: null,
   });
 
-  await reconcileCountLine(db, count, line);
+  const effectiveOn = count.effectiveOn ?? todayInBahrain();
+  const positions = await buildCountPositions(
+    db,
+    effectiveOn,
+    [inventoryItemId],
+    {
+      excludeSourceId: count.id,
+      receivedAfterCount: options.receivedAfterCount,
+    },
+  );
+  const position = positions.byItem.get(inventoryItemId);
+  if (!position) throw new Error("That item no longer exists");
+
+  await reconcileCountLine(
+    db,
+    count,
+    line,
+    position.expectedBaseQty,
+    !stockWasKept,
+  );
 }
