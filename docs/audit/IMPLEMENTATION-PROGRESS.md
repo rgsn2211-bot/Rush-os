@@ -3758,3 +3758,96 @@ Wait for the staging project's connection string and anon key, then
 `scripts/staging.sh migrate && verify && cap-check`, create the three logins and
 hand over a preview URL. Phase 5 (Part A historical corrections) and the Talabat
 split stay skipped pending separate explicit approval.
+
+---
+
+# DEPLOYED TO PRODUCTION — 2026-12-08
+
+All 23 pending migrations applied, the application deployed, and the figures
+verified against live production. The owner approved each step.
+
+## How the migrations were applied
+
+The deployment host has psql 17.12 but not the Supabase CLI, so
+`supabase db push` was not available. `scripts/build-deploy-bundle.sh`
+concatenated the 23 migrations into `supabase/deploy/apply-pending.sql` as a
+single transaction. Every one of them was first checked for DDL that cannot run
+inside a transaction (`CONCURRENTLY`, `VACUUM`, `REINDEX`,
+`ALTER TYPE ... ADD VALUE`, `CREATE/ALTER DATABASE`, `ALTER SYSTEM`) — none use
+any. A naive grep also flagged two `END;` lines, both false positives: a `CASE`
+expression in `20260809` and a plpgsql block inside a dollar-quoted body in
+`20260816`.
+
+Rehearsed against a restore of the real backup before the window:
+
+| Test | Result |
+|---|---|
+| Bundle applies to real production data | 0 errors, 23/23 |
+| `staging-verify.sql` afterwards | 33/33 pass |
+| Second run of the bundle | refused; nothing changed |
+| Failure injected after migration 16 | database identical to its pre-run snapshot |
+
+The last row is the one that mattered: the pre-flight guard, the single
+transaction and the recorded `schema_migrations` rows together mean a failure
+part-way through could not leave the schema stranded between two states.
+
+## Deployment
+
+`main` was fast-forwarded to `05445b7`, byte-identical to the tested branch
+(41 commits, 0 divergent). There is no `vercel.json`, so the push to `main` is
+the deploy. Vercel reported the Production deployment `success`.
+
+## Verified on live production, read-only
+
+Recomputed in SQL, independently of the application (requirement 6):
+
+| Line | Live | Audited benchmark |
+|---|---:|---:|
+| Revenue | 4,697,219 | 4,697,219 |
+| COGS | 1,480,274 | 1,480,274 |
+| Expenses | 3,310,280 | 3,310,280 |
+| Delivery fees | 269,380 | 269,380 |
+| Other fees | 90,871 | 90,871 |
+| Losses | 121,779 | 121,779 |
+| Other P&L | −174,099 | −174,099 |
+| **Net profit** | **−749,464** | **−749,464** |
+
+Every line agrees to the fil. Supporting figures: 60 migrations recorded, last
+`20260818`; all 28 pre-existing tables at their exact pre-migration row counts
+(19,251 rows, 0 differences); 551 allocation rows; 376 days fully retired;
+settlements outstanding 912,269 fils (card 379,324 / delivery 313,265 /
+BenefitPay 219,680), down from 5,520,729; bank −247,407; register −35,629; no
+`SECURITY DEFINER` function missing `pg_temp`.
+
+The 1,000-row cap, measured on live data: the capped read returns **0** COGS for
+1 Aug – 3 Dec against a true 1,480,274, over 8,567 ledger rows in the window.
+
+### Two reconciliations worth recording
+
+**The unplaced-receipt figure has two correct values.** `20260810` reported
+76,726 fils unplaced; section 6 of `post-migration-figures.sql` reports 67,029.
+Both are right over different sets: the migration replays
+`kind = 'payout' OR fee_is_additional_to_accrual(...)`, which is 183 rows — 177
+payouts (67,029 unplaced) plus 6 processing-fee rows (9,697). 67,029 + 9,697 =
+76,726.
+
+**`.backup/production-manifest.txt` had a wrong footer total.** It said 18,749;
+its own per-table lines sum to 19,251, and that figure was quoted to the owner
+during backup verification. The per-table comparison — which is what the backup
+check actually ran on — was correct: re-reading the dump with
+`scripts/dump-row-counts.awk` gives 19,251 rows across 28 tables, agreeing with
+production on every table. Only the sum was wrong; the backup is complete and
+the footer is corrected.
+
+### Exact next step
+
+Owner click-through of the live app as owner and as worker (no credentials are
+held here, and none will be requested). Then Part A historical corrections, one
+at a time, each on the owner's explicit approval. Correction 1 is ready: the
+duplicate bank credit of 39,997 fils on 2026-07-01 — `cash_movements`
+`248e05d6`, `source_type = 'settlement'`, which the allocation ledger now shows
+corresponds to nothing, while the payout half (`1d29616b`, payment `6c098d53`)
+is allocated against settlement `d18eb4ec` alongside payment `8aa68a0b`
+(39,997 + 2,703 = 42,700 expected). Note `removeCashMovement` correctly refuses
+to delete a source-linked movement, so this correction cannot be made through
+the Cash Log and must be an explicit, audited change.
