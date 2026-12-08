@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { requireOwner } from "@/lib/auth";
-import { getCountWithItems } from "@/services/inventory-count";
+import { getCountWithItems, previewCount } from "@/services/inventory-count";
 import { getAllItems } from "@/services/inventory";
 import { PageHeader } from "@/components/ui/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +22,12 @@ export default async function InventoryCountDetailPage({
     getAllItems(db),
   ]);
   if (!count) notFound();
+
+  // What approving would book, computed before the owner decides. Only for a
+  // count that has not been approved yet: once it is approved the figures on
+  // the page are the ones that were actually booked.
+  const preview =
+    count.status === "needs_review" ? await previewCount(db, id) : null;
 
   function statusBadge(status: string) {
     switch (status) {
@@ -53,7 +59,7 @@ export default async function InventoryCountDetailPage({
         actions={statusBadge(count.status)}
       />
 
-      <InventoryCountDetail count={count} items={items} />
+      <InventoryCountDetail count={count} items={items} preview={preview} />
     </div>
   );
 }
