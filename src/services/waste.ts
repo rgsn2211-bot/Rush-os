@@ -33,6 +33,11 @@ import {
 } from "@/lib/calculations/costing";
 import { fallbackUnitCostFils } from "@/services/inventory-costing";
 import { todayInBahrain } from "@/lib/dates";
+import {
+  assertCountImpactConfirmed,
+  describeCountImpact,
+  type CountImpactConfirmation,
+} from "./count-impact";
 
 /**
  * Worker logs waste. The quantity arrives in the item's stock unit and is
@@ -125,6 +130,27 @@ export async function deleteOwnWaste(
   if (log.status !== "needs_review") {
     throw new Error("Can only delete pending logs");
   }
+
+  /*
+   * A stock count the owner has already approved may have been measured against
+   * a shelf this loss had left, in which case deleting it leaves that count's
+   * stock overstated. The owner gets the figures and decides; a worker cannot
+   * be shown them (workers see no financial data) and cannot re-run a count, so
+   * the entry stays and they are told who can remove it.
+   *
+   * The only restriction this adds, and it is narrow: a worker's own pending
+   * entry from before an approved count. Everything else still deletes.
+   */
+  const impact = await describeCountImpact(db, "waste", logId, {
+    action: "remove",
+  });
+  if (impact.counts.length > 0) {
+    throw new Error(
+      "A stock count already approved by the owner includes this entry — ask " +
+        "the owner to remove it.",
+    );
+  }
+
   await deleteWasteLog(db, logId);
 }
 
@@ -141,6 +167,7 @@ export async function reviewWaste(
   id: string,
   action: "approve" | "reject",
   reviewedBy: string,
+  confirmation: CountImpactConfirmation = {},
 ): Promise<void> {
   const log = await getWasteLog(db, id);
   if (!log) throw new Error("Waste log not found");
@@ -149,6 +176,19 @@ export async function reviewWaste(
   }
 
   if (action === "reject") {
+    /*
+     * An approved count may have been measured against a shelf this loss had
+     * already left: the stock was gone when the worker counted, so the count
+     * folded the pending entry in and booked no variance for it. Rejecting the
+     * entry then leaves that count's stock overstated by the wasted quantity.
+     */
+    await assertCountImpactConfirmed(
+      db,
+      "waste",
+      id,
+      { action: "remove" },
+      confirmation,
+    );
     await updateWasteStatus(db, id, "voided", reviewedBy, 0);
     return;
   }
@@ -286,6 +326,7 @@ export async function editWaste(
   id: string,
   input: WasteEditInput,
   reviewedBy: string,
+  confirmation: CountImpactConfirmation = {},
 ): Promise<void> {
   const log = await getWasteLog(db, id);
   if (!log) throw new Error("Waste log not found");
@@ -300,6 +341,24 @@ export async function editWaste(
     if (!item) throw new Error("Inventory item not found");
     baseQty = stockToBaseQty(input.stockQty, item.basePerStock);
   }
+
+  /*
+   * Re-sizing or re-dating a PENDING entry moves the shelf an approved count
+   * was measured against. A no-op for an approved entry, whose quantity is in
+   * the ledger where the count read it like any other movement. Checked before
+   * anything is written.
+   */
+  await assertCountImpactConfirmed(
+    db,
+    "waste",
+    id,
+    {
+      action: "edit",
+      baseQtyByItem: new Map([[log.inventoryItemId, baseQty ?? log.baseQty]]),
+      effectiveOn: input.effectiveOn,
+    },
+    confirmation,
+  );
 
   if (log.status === "needs_review") {
     await updateWasteLogFields(db, id, {

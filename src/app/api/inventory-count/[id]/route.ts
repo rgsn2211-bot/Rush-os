@@ -8,6 +8,7 @@ import {
 import {
   reviewCount,
   editCount,
+  reconcileCount,
   voidApprovedCount,
   deleteCountAsOwner,
   COUNT_PREVIEW_STALE,
@@ -31,6 +32,15 @@ export async function PATCH(
   try {
     if (parsed.data.action === "void") {
       await voidApprovedCount(db, id, authUser.id);
+    } else if (parsed.data.action === "rerun") {
+      /*
+       * The same-day question is asked again rather than remembered: it is a
+       * judgement about one delivery, and a re-run is exactly the moment a
+       * stale answer would do damage.
+       */
+      await reconcileCount(db, id, authUser.id, {
+        receivedAfterCount: parsed.data.receivedAfterCount,
+      });
     } else {
       await reviewCount(db, id, parsed.data.action, authUser.id, {
         receivedAfterCount: parsed.data.receivedAfterCount,

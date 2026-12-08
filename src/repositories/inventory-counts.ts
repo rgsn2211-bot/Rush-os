@@ -268,6 +268,60 @@ export async function listCountsWithLinesBetween(
   }));
 }
 
+/**
+ * Approved counts dated on or after `fromInclusive` that have a line for one of
+ * `inventoryItemIds`, with those lines.
+ *
+ * For working out which counts a pending purchase or waste entry was folded
+ * into: only an approved count has booked a variance, and only a count dated on
+ * or after the record's own business date could have counted it.
+ */
+export async function listApprovedCountsTouchingItems(
+  db: SupabaseClient,
+  inventoryItemIds: string[],
+  fromInclusive: string,
+): Promise<{ count: InventoryCount; lines: InventoryCountItem[] }[]> {
+  const itemIds = [...new Set(inventoryItemIds)];
+  if (itemIds.length === 0) return [];
+
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("inventory_counts")
+        .select("*")
+        .eq("status", "approved")
+        .gte("effective_on", fromInclusive),
+    ),
+  );
+  const counts = data.map(toInventoryCount);
+  if (counts.length === 0) return [];
+
+  const lineRows = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("inventory_count_items")
+        .select("*")
+        .in(
+          "count_id",
+          counts.map((c) => c.id),
+        )
+        .in("inventory_item_id", itemIds),
+    ),
+  );
+
+  const byCount = new Map<string, InventoryCountItem[]>();
+  for (const row of lineRows.map(toInventoryCountItem)) {
+    const list = byCount.get(row.countId) ?? [];
+    list.push(row);
+    byCount.set(row.countId, list);
+  }
+
+  // A count with no line for any of these items never measured them.
+  return counts
+    .filter((c) => byCount.has(c.id))
+    .map((count) => ({ count, lines: byCount.get(count.id) ?? [] }));
+}
+
 export async function deleteInventoryCount(
   db: SupabaseClient,
   id: string,

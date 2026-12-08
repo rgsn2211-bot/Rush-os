@@ -12,6 +12,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { firstValidationMessage } from "@/lib/validation-message";
+import {
+  useCountImpactGuard,
+  CountImpactNotice,
+} from "@/features/inventory-count/count-impact-notice";
 
 interface CostEntry {
   purchaseItemId: string;
@@ -48,6 +52,7 @@ export function PurchaseReviewDetail({
   const [loading, setLoading] = useState(false);
   const [decision, setDecision] = useState<"approve" | "reject" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const guard = useCountImpactGuard();
 
   const itemMap = new Map(inventoryItems.map((i) => [i.id, i]));
 
@@ -116,18 +121,43 @@ export function PurchaseReviewDetail({
     setError(null);
     setLoading(true);
 
-    const res = await fetch(`/api/reviews/${purchase.id}`, {
-      method: "DELETE",
-    });
+    /*
+     * The shelf may have been counted with this delivery on it: the goods
+     * arrived, the worker counted them, and an approved count set stock
+     * expecting the receipt to land. Rejecting it then leaves that count's
+     * stock short. The guard shows the owner which counts and offers the
+     * re-run afterwards.
+     */
+    const outcome = await guard.attempt((confirmed) =>
+      fetch(
+        `/api/reviews/${purchase.id}` +
+          (confirmed ? "?confirmCountImpact=true" : ""),
+        { method: "DELETE" },
+      ),
+    );
+    setLoading(false);
 
-    if (!res.ok) {
+    if (outcome === "failed") {
       setError("Failed to reject purchase");
-      setLoading(false);
       return;
     }
+    if (outcome === "done") setDecision("reject");
+  }
 
-    setDecision("reject");
-    setLoading(false);
+  if (guard.phase !== "clear") {
+    return (
+      <div className="mb-5">
+        <CountImpactNotice
+          guard={guard}
+          actionLabel="Reject it"
+          onConfirm={handleReject}
+          onFinished={() => {
+            router.push("/owner/review");
+            router.refresh();
+          }}
+        />
+      </div>
+    );
   }
 
   if (decision) {

@@ -945,6 +945,70 @@ async function applyCountEditAtomically(
 }
 
 /**
+ * Re-run an approved count against the books as they stand NOW, keeping every
+ * counted number exactly as the worker submitted it.
+ *
+ * This is the remedy when something the count's expected position folded in has
+ * since changed — a pending delivery rejected, a pending waste entry re-sized.
+ * The counted quantities are still the physical truth; the position they were
+ * measured against is not. Re-running re-measures them and moves the shelf to
+ * where the count says it should be. See `src/services/count-impact.ts`, which
+ * is what spots that the re-run is needed.
+ *
+ * Deliberately NOT a second reconciliation path: it reverts and re-applies
+ * through the same plan builder, the same applier and the same single
+ * transaction as `editCount`. The one difference is that it restates nothing —
+ * `editCount` speaks in stock units because a human types them, and a machine
+ * re-run has no business pushing a stored base quantity through that
+ * conversion and back.
+ */
+export async function reconcileCount(
+  db: SupabaseClient,
+  id: string,
+  reviewedBy: string,
+  options: CountApprovalOptions = {},
+): Promise<void> {
+  const count = await getInventoryCount(db, id);
+  if (!count) throw new Error("Count not found");
+  if (count.status !== "approved") {
+    throw new Error("Only an approved count can be re-run");
+  }
+
+  const lines = await getInventoryCountItems(db, id);
+  const { plan, guard } = await buildCountPlan(
+    db,
+    count,
+    lines,
+    options,
+    await revertDeltaByItem(db, id),
+  );
+
+  await applyCountEditAtomically(db, {
+    countId: id,
+    reviewedBy,
+    notes: count.notes,
+    effectiveOn: count.effectiveOn,
+    // The same line set, unchanged — ids included, so an exclusion the owner
+    // made stays attached to the line it was made on.
+    lines: lines.map((line) => ({
+      id: line.id,
+      inventory_item_id: line.inventoryItemId,
+      expected_base_qty: line.expectedBaseQty,
+      counted_base_qty: line.countedBaseQty,
+      variance_base_qty: line.varianceBaseQty,
+      excluded_at: line.excludedAt,
+      excluded_by: line.excludedBy,
+      excluded_kept_stock: line.excludedKeptStock,
+    })),
+    plan,
+    guard,
+    expectStatus: "approved",
+    setStatus: "approved",
+    revertFirst: true,
+  });
+}
+
+/**
  * Owner removes a count RECORD while keeping the stock where the count put it.
  * This is for the owner's "use the count to fix stock, then clean up" flow:
  * the count's usage rows are deleted (so variance/loss reports no longer

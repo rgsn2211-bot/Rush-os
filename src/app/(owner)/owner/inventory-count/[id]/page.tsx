@@ -23,11 +23,19 @@ export default async function InventoryCountDetailPage({
   ]);
   if (!count) notFound();
 
-  // What approving would book, computed before the owner decides. Only for a
-  // count that has not been approved yet: once it is approved the figures on
-  // the page are the ones that were actually booked.
+  /*
+   * What approving would book, computed before the owner decides.
+   *
+   * Also computed for an APPROVED count, where it is what RE-RUNNING would
+   * book. The page still shows the stored lines there — those are the figures
+   * that were actually booked — but the re-run needs the same-day deliveries,
+   * whose before-or-after question has to be asked again every time it is
+   * reconciled and is deliberately never stored.
+   */
   const preview =
-    count.status === "needs_review" ? await previewCount(db, id) : null;
+    count.status === "needs_review" || count.status === "approved"
+      ? await previewCount(db, id)
+      : null;
 
   function statusBadge(status: string) {
     switch (status) {

@@ -3,6 +3,10 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import {
+  useCountImpactGuard,
+  CountImpactNotice,
+} from "@/features/inventory-count/count-impact-notice";
 
 interface VoidPurchaseButtonProps {
   purchaseId: string;
@@ -13,23 +17,50 @@ export function VoidPurchaseButton({ purchaseId }: VoidPurchaseButtonProps) {
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /*
+   * A pending delivery can be the one an approved count was measured against,
+   * in which case voiding it leaves that count's stock wrong. The guard shows
+   * the owner which counts, and offers to re-run them afterwards.
+   */
+  const guard = useCountImpactGuard();
 
   async function handleVoid() {
     setLoading(true);
     setError(null);
 
-    const res = await fetch(`/api/purchases/${purchaseId}`, {
-      method: "DELETE",
-    });
+    const outcome = await guard.attempt((confirmed) =>
+      fetch(
+        `/api/purchases/${purchaseId}` +
+          (confirmed ? "?confirmCountImpact=true" : ""),
+        { method: "DELETE" },
+      ),
+    );
+    setLoading(false);
 
-    if (!res.ok) {
+    if (outcome === "failed") {
       setError("Failed to void purchase");
-      setLoading(false);
       return;
     }
+    // "review" keeps the owner here to read the warning; "reconcile" keeps them
+    // here to re-run the counts. Only a clean void leaves the page.
+    if (outcome === "done") {
+      router.push("/owner/purchases");
+      router.refresh();
+    }
+  }
 
-    router.push("/owner/purchases");
-    router.refresh();
+  if (guard.phase !== "clear") {
+    return (
+      <CountImpactNotice
+        guard={guard}
+        actionLabel="Void it"
+        onConfirm={handleVoid}
+        onFinished={() => {
+          router.push("/owner/purchases");
+          router.refresh();
+        }}
+      />
+    );
   }
 
   if (!confirming) {

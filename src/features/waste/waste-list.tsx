@@ -61,6 +61,17 @@ export function WasteList({ logs }: Props) {
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       setError(typeof data.error === "string" ? data.error : "Action failed");
+      /*
+       * Rejecting can leave an approved stock count's quantities wrong, and
+       * the server refuses until the owner has seen which counts. There is
+       * nowhere in a list row to show that, so it sends them to the entry,
+       * where the warning and the re-run live. Nothing was written.
+       */
+      if (res.status === 409 && data?.countImpact) {
+        setError(
+          `${data.error} Open the entry to see which counts and to re-run them.`,
+        );
+      }
     }
 
     setLoadingId(null);

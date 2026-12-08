@@ -79,7 +79,14 @@ export type CountLineActionInput = z.infer<typeof countLineActionSchema>;
 
 /** approve/reject a pending count; void reverses an approved one. */
 export const inventoryCountReviewSchema = z.object({
-  action: z.enum(["approve", "reject", "void"]),
+  /**
+   * `rerun` re-measures an already-approved count against the books as they
+   * stand now, keeping every counted number. It is the remedy when something
+   * the count's expected position folded in has since changed — a pending
+   * delivery rejected, a pending waste entry re-sized. See
+   * `src/services/count-impact.ts`.
+   */
+  action: z.enum(["approve", "reject", "void", "rerun"]),
   receivedAfterCount,
   fingerprint: previewFingerprint,
 });

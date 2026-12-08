@@ -289,7 +289,9 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
     void refreshPreview(next);
   }
 
-  async function handleReview(action: "approve" | "reject" | "void") {
+  async function handleReview(
+    action: "approve" | "reject" | "void" | "rerun",
+  ) {
     setLoading(true);
     setError(null);
 
@@ -319,6 +321,29 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
 
     router.push("/owner/inventory-count");
     router.refresh();
+  }
+
+  /**
+   * Measure this count again against the books as they now stand, keeping
+   * every counted number.
+   *
+   * The remedy for a pending delivery or waste entry the count was measured
+   * against that has since been rejected, re-sized or re-dated. The change
+   * itself offers this at the time; it lives here as well so it is always
+   * reachable — a browser closed half way through must not leave the stock
+   * wrong with nowhere to put it right.
+   */
+  async function handleRerun() {
+    if (
+      !window.confirm(
+        "Measure this count again against the current books? Every counted " +
+          "number stays as the worker submitted it; only the position it is " +
+          "compared against is brought up to date, and stock follows.",
+      )
+    ) {
+      return;
+    }
+    await handleReview("rerun");
   }
 
   async function handleVoid() {
@@ -561,7 +586,7 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
         </p>
       )}
 
-      {isPending && live && live.sameDayReceipts.length > 0 && (
+      {(isPending || isApproved) && live && live.sameDayReceipts.length > 0 && (
         <Card className="border-amber-300 bg-amber-50/60 mb-4 p-5">
           <div className="flex items-start gap-2">
             <AlertTriangle
@@ -581,6 +606,10 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
                 <span className="font-semibold">already on the shelf</span>,
                 which is right if your worker counts at or after closing. Tick
                 any that arrived <em>after</em> the count.
+                {isApproved &&
+                  " These answers apply to a re-run: they are asked again every" +
+                    " time the count is reconciled rather than remembered, so a" +
+                    " stale answer can never be reused."}
               </p>
             </div>
           </div>
@@ -899,7 +928,19 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
             <span className="font-semibold">Void &amp; revert</span> also puts
             the stock back to what it was before the count.
           </p>
-          <div className="mt-3 flex gap-2">
+          <p className="text-ink-3 mt-2 text-sm">
+            <span className="font-semibold">Re-run</span> keeps every counted
+            number and measures it again against the books as they stand now.
+            Use it when a delivery or waste entry this count was measured
+            against has since been rejected, re-sized or re-dated — the counted
+            quantities are still right, the position they were compared against
+            is not.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={handleRerun} disabled={loading}>
+              <RefreshCw size={16} className="mr-1" />
+              Re-run against current books
+            </Button>
             <Button variant="secondary" onClick={handleDelete} disabled={loading}>
               <Trash2 size={16} className="mr-1" />
               Remove record (keep stock)
