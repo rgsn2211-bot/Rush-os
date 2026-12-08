@@ -170,3 +170,229 @@ WITH capped AS (
 SELECT capped.v AS cogs_capped_at_1000, full_read.v AS cogs_full,
        full_read.v - capped.v AS hidden_by_the_cap
 FROM capped, full_read;
+
+-- ============================================================================
+-- Sections 9-16 were added for the final pre-deployment regression check
+-- (2026-12-08). The eight above cover revenue, COGS, expenses, cash,
+-- settlements and the P&L; these cover the rest of the audit's ground, so that
+-- a single run of this file is a complete financial fingerprint and two runs
+-- can simply be diffed.
+--
+-- Every one is read-only and deterministically ordered, because the point is
+-- that `diff before.txt after.txt` is empty. Nothing here calls an application
+-- function: these recompute from the tables so that agreeing with the app is
+-- evidence rather than tautology.
+-- ============================================================================
+
+\echo ''
+\echo '=== 9. Supplier liabilities: what is owed, and what has been paid ==='
+\echo '    An approved purchase that is not paid is a liability. A paid one'
+\echo '    must have exactly one cash movement, or the ledger and the payable'
+\echo '    disagree.'
+SELECT
+  COALESCE(s.name, '(no supplier)')                            AS supplier,
+  count(*) FILTER (WHERE NOT p.is_paid)                        AS unpaid_count,
+  COALESCE(sum(p.total_fils) FILTER (WHERE NOT p.is_paid), 0)  AS owed_fils,
+  count(*) FILTER (WHERE p.is_paid)                            AS paid_count,
+  COALESCE(sum(p.total_fils) FILTER (WHERE p.is_paid), 0)      AS paid_fils
+FROM purchases p
+LEFT JOIN suppliers s ON s.id = p.supplier_id
+WHERE p.status = 'approved'
+GROUP BY 1
+ORDER BY 1;
+
+SELECT
+  count(*)                                              AS paid_purchases,
+  count(*) FILTER (WHERE m.n IS NULL)                   AS paid_with_no_movement,
+  count(*) FILTER (WHERE m.n > 1)                       AS paid_with_many_movements,
+  COALESCE(sum(p.total_fils), 0)                        AS paid_fils,
+  COALESCE(sum(m.amount), 0)                            AS movement_fils
+FROM purchases p
+LEFT JOIN (
+  SELECT source_id, count(*) AS n, sum(amount_fils) AS amount
+    FROM cash_movements WHERE source_type = 'purchase_payment'
+   GROUP BY source_id
+) m ON m.source_id = p.id
+WHERE p.status = 'approved' AND p.is_paid;
+
+\echo ''
+\echo '=== 10. Weighted-average costing: the chain against the live position ==='
+\echo '    inventory_cost_history is a positional chain. Its last row per item'
+\echo '    must equal that item together with the running average, or the'
+\echo '    valuation the reports read is not the one the ledger explains.'
+WITH tip AS (
+  SELECT DISTINCT ON (inventory_item_id)
+         inventory_item_id, qty_after, value_after, avg_after
+    FROM inventory_cost_history
+   ORDER BY inventory_item_id, seq DESC
+)
+SELECT
+  count(*)                                                       AS items_with_history,
+  count(*) FILTER (WHERE t.qty_after   <> i.stock_base_qty)       AS qty_disagrees,
+  count(*) FILTER (WHERE t.value_after <> i.stock_value_fils)     AS value_disagrees,
+  count(*) FILTER (WHERE t.qty_after > 0 AND t.avg_after IS NOT NULL
+                     AND round(t.avg_after, 6)
+                      <> round(t.value_after::numeric / t.qty_after, 6))
+                                                                 AS average_disagrees,
+  count(*) FILTER (WHERE i.stock_base_qty < 0)                    AS items_negative
+FROM tip t JOIN inventory_items i ON i.id = t.inventory_item_id;
+
+\echo '    Total inventory valuation, and the chain''s own sum of deltas.'
+SELECT
+  (SELECT COALESCE(sum(stock_value_fils), 0) FROM inventory_items) AS live_value_fils,
+  (SELECT COALESCE(sum(value_delta), 0) FROM inventory_cost_history)
+                                                                   AS chain_sum_fils,
+  (SELECT COALESCE(sum(stock_value_fils), 0) FROM inventory_items)
+  - (SELECT COALESCE(sum(value_delta), 0) FROM inventory_cost_history)
+                                                                   AS difference_fils;
+
+\echo ''
+\echo '=== 11. Historical fixed-cost restatements ==='
+\echo '    A restatement is a reporting overlay: it writes restated_cogs_fils'
+\echo '    and must never move stock or a cash movement.'
+SELECT status, count(*) AS restatements,
+       COALESCE(sum(new_rate_fils - old_rate_fils), 0) AS rate_delta_fils
+FROM cost_restatements GROUP BY status ORDER BY status;
+
+SELECT
+  count(*)                                                AS usage_rows_restated,
+  COALESCE(sum(cogs_fils), 0)                             AS original_cogs_fils,
+  COALESCE(sum(restated_cogs_fils), 0)                    AS restated_cogs_fils,
+  COALESCE(sum(restated_cogs_fils - cogs_fils), 0)        AS restatement_effect_fils
+FROM inventory_usage WHERE restated_cogs_fils IS NOT NULL;
+
+\echo ''
+\echo '=== 12. Fees by kind, and which reach the P&L ==='
+\echo '    A delivery order_commission is already inside the settlement'
+\echo '    accrual, so counting it here as well is the double-count the'
+\echo '    roadmap names. Everything else reaches the P&L once.'
+SELECT
+  p.channel,
+  COALESCE(p.fee_kind, '(untyped)')          AS fee_kind,
+  count(*)                                   AS entries,
+  sum(p.amount_fils)                         AS amount_fils,
+  CASE WHEN p.fee_kind IS NULL THEN 'no - untyped'
+       WHEN p.channel = 'delivery' AND p.fee_kind = 'order_commission'
+         THEN 'no - already accrued'
+       ELSE 'yes' END                        AS reaches_pl
+FROM settlement_payments p
+WHERE p.kind <> 'payout'
+GROUP BY p.channel, p.fee_kind
+ORDER BY p.channel, 2;
+
+\echo '    The delivery accrual itself, per platform, for comparison.'
+SELECT COALESCE(platform, '(none)') AS platform,
+       count(*) AS days, sum(accrued_fee_fils) AS accrued_fee_fils
+FROM settlements WHERE channel = 'delivery'
+GROUP BY 1 ORDER BY 1;
+
+\echo ''
+\echo '=== 13. Settlement allocations, per channel ==='
+\echo '    allocated must equal retired, every day, every channel. A payout'
+\echo '    allocated twice or a day retired beyond its accrual is the'
+\echo '    duplicate-bank-movement class of error.'
+-- Aggregated separately on purpose: joining settlements to its allocations and
+-- summing both in one pass multiplies retired_fils by the number of allocation
+-- rows on that day, which reads as a mismatch that is not there.
+WITH per_channel AS (
+  SELECT channel, count(*) AS days, sum(retired_fils) AS retired_fils
+    FROM settlements GROUP BY channel
+), alloc AS (
+  SELECT s.channel, sum(a.amount_fils) AS allocated_fils
+    FROM settlement_allocations a
+    JOIN settlements s ON s.id = a.settlement_id
+   GROUP BY s.channel
+)
+SELECT c.channel, c.days,
+       COALESCE(a.allocated_fils, 0)                AS allocated_fils,
+       c.retired_fils,
+       COALESCE(a.allocated_fils, 0) - c.retired_fils AS difference_fils
+  FROM per_channel c LEFT JOIN alloc a ON a.channel = c.channel
+ ORDER BY c.channel;
+
+SELECT
+  count(*) FILTER (WHERE s.retired_fils > s.expected_fils)        AS days_over_retired,
+  count(*) FILTER (WHERE s.status = 'received'
+                     AND s.retired_fils < s.expected_fils)        AS received_but_short,
+  (SELECT count(*) FROM (
+     SELECT settlement_payment_id, settlement_id, count(*) AS n
+       FROM settlement_allocations GROUP BY 1, 2 HAVING count(*) > 1) d)
+                                                                  AS duplicate_allocations
+FROM settlements s;
+
+\echo ''
+\echo '=== 14. Purchase and expense corrections ==='
+\echo '    Every edit is kept. These counts are the audit trail''s size, and'
+\echo '    must not shrink: a correction that erased its own record would show'
+\echo '    up here as a smaller number than before the migration.'
+SELECT kind, count(*) AS edits FROM expense_edits GROUP BY kind ORDER BY kind;
+
+SELECT
+  count(*)                                                   AS approved_purchases,
+  count(*) FILTER (WHERE received_on IS DISTINCT FROM purchased_on)
+                                                             AS received_on_differs,
+  count(*) FILTER (WHERE paid_on IS NOT NULL
+                     AND paid_on < purchased_on)             AS paid_before_received,
+  count(*) FILTER (WHERE is_paid AND paid_method IS NULL)     AS paid_with_no_method
+FROM purchases WHERE status = 'approved';
+
+\echo ''
+\echo '=== 15. Transaction dates and period locking ==='
+SELECT COALESCE(max(locked_through)::text, '(no lock)') AS locked_through,
+       count(*) AS locks FROM period_locks;
+
+\echo '    Rows dated inside a locked period, by table. These are legitimate'
+\echo '    history; the lock stops NEW writes, it does not delete anything.'
+WITH l AS (SELECT max(locked_through) AS d FROM period_locks)
+SELECT 'daily_closings' AS table_name,
+       count(*) FILTER (WHERE report_date <= (SELECT d FROM l)) AS rows_in_locked_period
+  FROM daily_closings
+UNION ALL SELECT 'expenses',
+       count(*) FILTER (WHERE recognised_on <= (SELECT d FROM l)) FROM expenses
+UNION ALL SELECT 'cash_movements',
+       count(*) FILTER (WHERE occurred_on <= (SELECT d FROM l)) FROM cash_movements
+UNION ALL SELECT 'inventory_usage',
+       count(*) FILTER (WHERE occurred_on <= (SELECT d FROM l)) FROM inventory_usage
+ORDER BY 1;
+
+\echo ''
+\echo '=== 16. Duplicate transaction protection ==='
+\echo '    The partial unique indexes are the protection. These counts prove'
+\echo '    no duplicate slipped in before they existed, and that a genuine'
+\echo '    repeat of the same amount on the same day is still allowed.'
+SELECT 'settlement_payments' AS table_name,
+       count(*) AS rows,
+       count(DISTINCT idempotency_key) FILTER (WHERE idempotency_key IS NOT NULL)
+         AS distinct_keys,
+       count(*) FILTER (WHERE idempotency_key IS NOT NULL) AS rows_with_key
+  FROM settlement_payments
+UNION ALL
+SELECT 'expenses', count(*),
+       count(DISTINCT idempotency_key) FILTER (WHERE idempotency_key IS NOT NULL),
+       count(*) FILTER (WHERE idempotency_key IS NOT NULL) FROM expenses
+UNION ALL
+SELECT 'register_cash_outs', count(*),
+       count(DISTINCT idempotency_key) FILTER (WHERE idempotency_key IS NOT NULL),
+       count(*) FILTER (WHERE idempotency_key IS NOT NULL) FROM register_cash_outs
+ORDER BY 1;
+
+\echo ''
+\echo '=== 17. Row counts, every financial table ==='
+\echo '    The crudest check and the most useful: nothing was deleted.'
+SELECT 'cash_movements' AS table_name, count(*) AS rows FROM cash_movements
+UNION ALL SELECT 'daily_closings', count(*) FROM daily_closings
+UNION ALL SELECT 'daily_closing_delivery_lines', count(*) FROM daily_closing_delivery_lines
+UNION ALL SELECT 'expenses', count(*) FROM expenses
+UNION ALL SELECT 'expense_edits', count(*) FROM expense_edits
+UNION ALL SELECT 'expense_lines', count(*) FROM expense_lines
+UNION ALL SELECT 'inventory_cost_history', count(*) FROM inventory_cost_history
+UNION ALL SELECT 'inventory_count_items', count(*) FROM inventory_count_items
+UNION ALL SELECT 'inventory_counts', count(*) FROM inventory_counts
+UNION ALL SELECT 'inventory_usage', count(*) FROM inventory_usage
+UNION ALL SELECT 'purchases', count(*) FROM purchases
+UNION ALL SELECT 'purchase_items', count(*) FROM purchase_items
+UNION ALL SELECT 'settlements', count(*) FROM settlements
+UNION ALL SELECT 'settlement_allocations', count(*) FROM settlement_allocations
+UNION ALL SELECT 'settlement_payments', count(*) FROM settlement_payments
+UNION ALL SELECT 'waste_logs', count(*) FROM waste_logs
+ORDER BY 1;
