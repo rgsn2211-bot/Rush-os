@@ -640,3 +640,161 @@ describe("approval is refused when the preview has gone stale", () => {
     expect(rows[0].cogsFils).toBe(300);
   });
 });
+
+/* ------------------------------------------------------------------ *
+ * 13. Order independence when there IS a real variance.
+ *
+ *     Every case above either starts from an empty shelf or counts the
+ *     books exactly, so `varianceBaseQty === 0` returns early and the
+ *     valuation branch never runs. This case drives it: an opening
+ *     average that DIFFERS from the receipt price, plus a genuine
+ *     shortage, which is the only shape that can tell the two orders
+ *     apart on money.
+ * ------------------------------------------------------------------ */
+
+describe("a real shortage counted while a delivery is still pending", () => {
+  /**
+   * 10 L on the shelf at 0.500 fils/ml (5000 fils). A case of 12 L arrives on
+   * the count day at 0.600 fils/ml (7200 fils). The worker counts 21 L, so one
+   * litre of the 22 L the books expect is genuinely missing.
+   *
+   * QUANTITY is the guarantee and it holds to the millilitre in both orders:
+   * the variance is measured against the position the count's own date held,
+   * which folds the pending delivery in either way.
+   *
+   * VALUE does not, and this test pins by how much. `reconcileCountLine`
+   * prices the missing litre with `fallbackUnitCostFils(item)` — the LIVE
+   * average — deliberately, so a missing litre is valued exactly as a sold
+   * litre would be. But "live" differs by order:
+   *
+   *   purchase first -> 12 200 / 22 000 = 0.554545 fils/ml -> 555 fils
+   *   count first    ->  5 000 / 10 000 = 0.500000 fils/ml -> 500 fils
+   *
+   * so the shortage books 555 fils one way and 500 the other: a 55-fil
+   * spread on a 1000 ml variance. It is bounded by the variance times the
+   * price difference — it scales with the real loss, not with the delivery,
+   * which is what the fixed bug did. Left as it is rather than quietly
+   * changed: pricing a count at a historical average instead of today's
+   * would break the "a missing litre costs what a sold litre costs" rule
+   * that the comment in `reconcileCountLine` sets out, and that is the
+   * owner's call, not a verification-stage edit.
+   */
+  async function setup() {
+    const f = seed([milk({ stock_base_qty: 10_000, stock_value_fils: 5000 })]);
+    // The opening position, laddered as production has it (49 such rows there),
+    // so the ledger can be checked against the shelf at the end.
+    f.tables.inventory_cost_history.push({
+      inventory_item_id: "item-milk",
+      occurred_on: "2026-11-01",
+      source_type: "opening",
+      source_id: null,
+      qty_delta: 10_000,
+      value_delta: 5000,
+      qty_after: 10_000,
+      value_after: 5000,
+      avg_after: 0.5,
+      unit_cost_fils: null,
+      note: null,
+    });
+    const { purchase } = await workerReceives(f, COUNT_DAY, [
+      { inventoryItemId: "item-milk", purchaseQty: 1, unitCostFils: 7200 },
+    ]);
+    const count = await submitCount(
+      db(f),
+      {
+        effectiveOn: COUNT_DAY,
+        items: [{ inventoryItemId: "item-milk", countedStockQty: 21 }],
+      },
+      WORKER,
+    );
+    return { f, purchaseId: purchase.id, countId: count.id };
+  }
+
+  it("lands the same QUANTITY whichever order the owner approves in", async () => {
+    const a = await setup();
+    await reviewCount(db(a.f), a.countId, "approve", OWNER);
+    await ownerApprovesPurchase(a.f, a.purchaseId);
+
+    const b = await setup();
+    await ownerApprovesPurchase(b.f, b.purchaseId);
+    await reviewCount(db(b.f), b.countId, "approve", OWNER);
+
+    // 21 L counted is 21 L on the books, both ways.
+    expect((await onHand(a.f, "item-milk")).stockBaseQty).toBe(21_000);
+    expect((await onHand(b.f, "item-milk")).stockBaseQty).toBe(21_000);
+  });
+
+  it("measures the SAME missing litre in both orders", async () => {
+    const a = await setup();
+    await reviewCount(db(a.f), a.countId, "approve", OWNER);
+    await ownerApprovesPurchase(a.f, a.purchaseId);
+
+    const b = await setup();
+    await ownerApprovesPurchase(b.f, b.purchaseId);
+    await reviewCount(db(b.f), b.countId, "approve", OWNER);
+
+    const qty = async (f: FakeDb, id: string) =>
+      (await listUsageBySource(db(f), "count", id))[0].qtyBase;
+
+    // One litre short, not eleven and not thirteen: the delivery is folded
+    // into the expected position whether or not it has been approved yet.
+    expect(await qty(a.f, a.countId)).toBe(1000);
+    expect(await qty(b.f, b.countId)).toBe(1000);
+  });
+
+  it("prices that litre at the live average, so VALUE depends on the order", async () => {
+    const a = await setup();
+    await reviewCount(db(a.f), a.countId, "approve", OWNER);
+    await ownerApprovesPurchase(a.f, a.purchaseId);
+
+    const b = await setup();
+    await ownerApprovesPurchase(b.f, b.purchaseId);
+    await reviewCount(db(b.f), b.countId, "approve", OWNER);
+
+    const cogs = async (f: FakeDb, id: string) =>
+      (await listUsageBySource(db(f), "count", id))[0].cogsFils;
+
+    // Count first: the delivery has not landed, so the litre costs 0.500.
+    expect(await cogs(a.f, a.countId)).toBe(500);
+    // Purchase first: the blended average is 0.554545, so it costs 555.
+    expect(await cogs(b.f, b.countId)).toBe(555);
+
+    // The spread, pinned so it cannot grow unnoticed: 55 fils on a 1000 ml
+    // shortage, i.e. the variance priced at two different averages.
+    const valueA = (await onHand(a.f, "item-milk")).stockValueFils;
+    const valueB = (await onHand(b.f, "item-milk")).stockValueFils;
+    expect(valueA).toBe(11_700);
+    expect(valueB).toBe(11_645);
+    expect(valueA - valueB).toBe(55);
+  });
+
+  it("keeps the ledger reconciled to the shelf in both orders", async () => {
+    for (const run of [
+      async () => {
+        const a = await setup();
+        await reviewCount(db(a.f), a.countId, "approve", OWNER);
+        await ownerApprovesPurchase(a.f, a.purchaseId);
+        return a.f;
+      },
+      async () => {
+        const b = await setup();
+        await ownerApprovesPurchase(b.f, b.purchaseId);
+        await reviewCount(db(b.f), b.countId, "approve", OWNER);
+        return b.f;
+      },
+    ]) {
+      const f = await run();
+      const item = await onHand(f, "item-milk");
+      const ledger = f.tables.inventory_cost_history.filter(
+        (r) => r.inventory_item_id === "item-milk",
+      );
+      const qty = ledger.reduce((s, r) => s + Number(r.qty_delta), 0);
+      const value = ledger.reduce((s, r) => s + Number(r.value_delta), 0);
+
+      // Whatever the order, the ledger still explains the shelf exactly —
+      // the property the whole valuation rests on.
+      expect(qty).toBe(item.stockBaseQty);
+      expect(value).toBe(item.stockValueFils);
+    }
+  });
+});

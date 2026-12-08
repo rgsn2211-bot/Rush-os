@@ -134,10 +134,16 @@ Supabase + Vercel.
   ledger `occurred_on`, which for older rows is the approval day), and with
   purchases and waste still awaiting approval folded in — the goods are on the
   shelf, or already gone, and were counted that way. **Approval order therefore
-  does not change the books**: receiving stock, counting it, then approving in
-  either order gives the same quantity, value and COGS. A zero-variance line
-  writes nothing at all. See `src/services/count-approval-order.test.ts` and
-  `docs/audit/INVENTORY-COUNT-ACCURACY.md`.
+  does not change the quantity**: receiving stock, counting it, then approving
+  in either order gives the same quantity and measures the same variance. A
+  zero-variance line writes nothing at all, so a count that agrees with the
+  books is identical either way. A variance is priced at the item's *live*
+  average (the chain POS and waste also use), so its **value** does still shift
+  slightly with the order — bounded by the variance times the price difference.
+  The figures and the reasoning for leaving it that way are under "Known
+  residual" in `docs/audit/INVENTORY-COUNT-ACCURACY.md`. See also
+  `src/services/count-approval-order.test.ts` and
+  `supabase/tests/count_reconciliation.sql`.
 - **A delivery dated on the count's own day is ambiguous** — movements carry a
   date, not a time. The default is that the goods were on the shelf when
   counted (right for counting at or after close); the review page lists each

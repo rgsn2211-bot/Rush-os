@@ -1,7 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { makeFakeDb, type FakeDb } from "@/test-stubs/fake-supabase";
-import { submitCount, previewCount, reviewCount } from "./inventory-count";
+import {
+  submitCount,
+  previewCount,
+  reviewCount,
+  COUNT_PREVIEW_STALE,
+} from "./inventory-count";
 import { recordWorkerPurchase } from "./purchases";
 import { listUsageBySource } from "@/repositories/inventory-usage";
 import { getInventoryItem } from "@/repositories/inventory-items";
@@ -384,5 +389,116 @@ describe("a delivery dated on the count's own day", () => {
     // approve the other.
     const asShelved = await previewCount(db(f), countId);
     expect(preview.fingerprint).not.toBe(asShelved.fingerprint);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * A refused approval must leave the books exactly as they were.
+ *
+ * Approving a count is a sequence of writes, not one statement: the shelf,
+ * the cost ledger, the usage ledger, each line's value and finally the
+ * status. There is no transaction around them, so the protection that has to
+ * hold is ORDERING — every read and the staleness check happen first, and the
+ * status flips last. A stale preview must therefore be refused with nothing
+ * written at all, not half-applied.
+ * ------------------------------------------------------------------ */
+
+describe("an approval refused as stale writes nothing", () => {
+  async function setup() {
+    const f = seed([MILK]);
+    const count = await submitCount(
+      db(f),
+      {
+        effectiveOn: COUNT_DAY,
+        items: [{ inventoryItemId: "item-milk", countedStockQty: 4 }],
+      },
+      WORKER,
+    );
+    // The owner opens the page and sees one litre missing, worth 300 fils.
+    const stale = await previewCount(db(f), count.id);
+    expect(stale.lines[0].varianceBaseQty).toBe(-1000);
+    expect(stale.totalValueDeltaFils).toBe(-300);
+
+    // Then a delivery recorded for the count's own day turns up — the shelf
+    // should have held 17 L, so the 4 counted is a far bigger shortage than
+    // the figure on screen.
+    await recordWorkerPurchase(
+      db(f),
+      {
+        purchasedOn: COUNT_DAY,
+        isPaid: false,
+        mode: "supplier_delivery",
+        items: [
+          { inventoryItemId: "item-milk", purchaseQty: 1, unitCostFils: 3600 },
+        ],
+      },
+      WORKER,
+    );
+    return { f, countId: count.id, stale };
+  }
+
+  it("refuses the approval and says to refresh", async () => {
+    const { f, countId, stale } = await setup();
+
+    await expect(
+      reviewCount(db(f), countId, "approve", OWNER, {
+        fingerprint: stale.fingerprint,
+      }),
+    ).rejects.toThrow(COUNT_PREVIEW_STALE);
+  });
+
+  it("leaves the shelf, both ledgers and the status untouched", async () => {
+    const { f, countId, stale } = await setup();
+
+    await expect(
+      reviewCount(db(f), countId, "approve", OWNER, {
+        fingerprint: stale.fingerprint,
+      }),
+    ).rejects.toThrow();
+
+    // The shelf did not move.
+    const item = await getInventoryItem(db(f), "item-milk");
+    expect(item!.stockBaseQty).toBe(5000);
+    expect(item!.stockValueFils).toBe(1500);
+
+    // Neither ledger gained a row, so no COGS and no valuation changed.
+    expect(
+      f.tables.inventory_cost_history.filter((r) => r.source_type === "count"),
+    ).toHaveLength(0);
+    expect(await listUsageBySource(db(f), "count", countId)).toHaveLength(0);
+
+    // The line still carries no value, and the count is still waiting.
+    // (submitCount writes no value_fils at all; the column defaults to 0 in
+    // Postgres, which supabase/tests/count_reconciliation.sql holds. What
+    // matters here is that the refused approval did not write one.)
+    const line = f.tables.inventory_count_items.find(
+      (r) => r.count_id === countId,
+    )!;
+    expect(Number(line.value_fils ?? 0)).toBe(0);
+    expect(
+      f.tables.inventory_counts.find((r) => r.id === countId)!.status,
+    ).toBe("needs_review");
+  });
+
+  it("goes through once the owner refreshes, booking the figure now shown", async () => {
+    const { f, countId } = await setup();
+
+    // Refusing is not a dead end: the refreshed page shows the real shortage.
+    const fresh = await previewCount(db(f), countId);
+    expect(fresh.lines[0].expectedBaseQty).toBe(17_000);
+    expect(fresh.lines[0].varianceBaseQty).toBe(-13_000);
+
+    await reviewCount(db(f), countId, "approve", OWNER, {
+      fingerprint: fresh.fingerprint,
+    });
+
+    // And what the owner saw on the refreshed page is what was booked.
+    const rows = await listUsageBySource(db(f), "count", countId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].qtyBase).toBe(13_000);
+    expect(rows[0].cogsFils).toBe(-fresh.lines[0].valueDeltaFils);
+    expect(
+      f.tables.inventory_counts.find((r) => r.id === countId)!.status,
+    ).toBe("approved");
   });
 });

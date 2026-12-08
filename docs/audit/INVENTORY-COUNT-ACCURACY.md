@@ -125,7 +125,7 @@ Callers that pass no fingerprint (scripts, a historical re-run) are not gated.
 
 | Invariant | Guarded by |
 |---|---|
-| **Approval order does not change the books.** Receive, count, then approve in either order → identical quantity, value and COGS. | `count-approval-order.test.ts` |
+| **Approval order does not change the quantity.** Receive, count, then approve in either order → identical quantity, and an identical variance measured. When the count agrees with the books, identical value and COGS too (nothing is written). | `count-approval-order.test.ts` |
 | A correct count with a delivery landing between count and approval writes **zero** usage rows. | `count-approval-order.test.ts` |
 | A daily closing approved after a count has **no** inventory effect. | `count-approval-order.test.ts` |
 | Waste submitted before a count and approved after it is deducted **once**. | `count-approval-order.test.ts` |
@@ -137,6 +137,48 @@ Callers that pass no fingerprint (scripts, a historical re-run) are not gated.
 | Re-running counts in date order telescopes to a closed form. | `count-chain.test.ts` |
 | `1 pc = 100 pc` cannot be stored. | `unit-config.test.ts` |
 | The count warning never reveals the expected quantity. | `count-sanity.test.ts` |
+| A refused approval writes **nothing** — not the shelf, not either ledger, not the line's value, not the status. | `count-preview.test.ts` |
+| The ledger explains the shelf exactly, in both approval orders. | `count-approval-order.test.ts`, `count_reconciliation.sql` |
+| Fractional base quantities sum exactly; no rounding crumb is left behind. | `count_reconciliation.sql` |
+| Stock may go **negative**, on the shelf and in the ledger. | `count_reconciliation.sql` |
+| A counted `0` stores; a **negative** counted quantity is refused by the database. | `count_reconciliation.sql` |
+| "Remove record" keeps the lines — a hard delete would cascade them away. | `count_reconciliation.sql`, `waste-count-control.test.ts` |
+| A receipt approved late still dates to its arrival, and an orphan row falls back to its ledger date rather than NULL. | `count_reconciliation.sql` |
+| Waste reported in one month for another books to its business date. | `count_reconciliation.sql` |
+| The chained `lag()` recurrence reproduces the closed form on real tables. | `count_reconciliation.sql`, `count-chain.test.ts` |
+| A worker can read **no** cost history and **no** usage ledger, so no position or COGS leaks; their own count stays readable. | `count_reconciliation.sql` |
+
+The TypeScript tests assert what the services **decide**, against a fake
+Supabase that supports no joins. `supabase/tests/count_reconciliation.sql`
+asserts what the database **does** with those decisions: real `numeric` and
+`bigint` arithmetic, the CHECK constraints, the `ON DELETE CASCADE`, the
+receipt-date join, the pending-movement union, the `lag()` recurrence and RLS.
+Run it with `scripts/dev-db.sh test`.
+
+### Known residual — a variance is priced at the live average
+
+`reconcileCountLine` prices a variance with `fallbackUnitCostFils(item)`, the
+item's **live** average, deliberately: a missing litre then costs exactly what
+a sold litre costs, and the stock that stayed on the shelf is never revalued.
+But "live" depends on whether a pending receipt has landed yet, so the *value*
+of a variance — not its quantity — still depends on approval order:
+
+| 10 L at 0.500 on the shelf, a 12 L case in at 0.600, 1 L missing | Variance | Priced at | Booked |
+|---|---:|---:|---:|
+| count approved first | −1000 ml | 0.500000 | 500 fils |
+| purchase approved first | −1000 ml | 0.554545 | 555 fils |
+
+A 55-fil spread on a 1000 ml shortage. It is bounded by the variance times the
+price difference, so it scales with the real loss — not with the delivery,
+which is what BUG 1 did (there the whole delivery quantity was re-booked). The
+three cases in `count-approval-order.test.ts` under *"a real shortage counted
+while a delivery is still pending"* pin it so it cannot grow unnoticed.
+
+Left as it is on purpose. Pricing a count at a historical average instead of
+today's would close the gap but break the "a missing litre costs what a sold
+litre costs" rule this function is built on, and would mean counts valuing
+stock on a different basis from POS and waste. That is a costing-policy
+decision for the owner, not a change to slip into a verification pass.
 
 ---
 
