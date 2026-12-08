@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { requireRoleApi } from "@/lib/auth";
-import { inventoryItemCreateSchema } from "@/lib/validators/inventory";
+import { inventoryItemUpdateSchema } from "@/lib/validators/inventory";
 import { getItem, editItem, removeItem } from "@/services/inventory";
 
 // All handlers return / mutate cost data, so owner + pos_manager only.
@@ -31,7 +31,7 @@ export async function PATCH(
 
   const { id } = await params;
   const body = await request.json();
-  const parsed = inventoryItemCreateSchema.partial().safeParse(body);
+  const parsed = inventoryItemUpdateSchema.safeParse(body);
   if (!parsed.success) {
     return Response.json({ error: parsed.error.flatten() }, { status: 400 });
   }
