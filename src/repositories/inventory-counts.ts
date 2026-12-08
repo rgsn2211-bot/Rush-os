@@ -223,18 +223,6 @@ export async function updateInventoryCountMeta(
   if (error) throw error;
 }
 
-/** Drop every line of a session, so the owner's edit can replace them wholesale. */
-export async function deleteInventoryCountItems(
-  db: SupabaseClient,
-  countId: string,
-): Promise<void> {
-  const { error } = await db
-    .from("inventory_count_items")
-    .delete()
-    .eq("count_id", countId);
-
-  if (error) throw error;
-}
 
 /**
  * Sessions whose business date falls in [fromInclusive, toExclusive), with
@@ -499,6 +487,76 @@ export interface CountPlanLineRow {
  * Cost-history rows stay and the reversal is appended — that ledger is a
  * positional chain (see inventory-cost-history.ts).
  */
+/**
+ * One line of a count's replacement line set, as `apply_count_edit` reads it.
+ *
+ * The id is generated in the service rather than by the database, because the
+ * plan applied in the same transaction addresses the lines by id — they have to
+ * be known before the insert.
+ */
+export interface CountEditLineRow {
+  id: string;
+  inventory_item_id: string;
+  expected_base_qty: number;
+  counted_base_qty: number;
+  variance_base_qty: number;
+  excluded_at: string | null;
+  excluded_by: string | null;
+  excluded_kept_stock: boolean | null;
+}
+
+/**
+ * Correct a count in ONE transaction: revert its stock effect, replace its
+ * header and lines, and re-apply the plan.
+ *
+ * Reverting and re-applying used to be two round trips, which left a window
+ * where a failure between them would strand an approved count with its stock
+ * taken off and its ledger rows gone. All of it now happens inside
+ * `apply_count_edit`, so a failure anywhere leaves the count, its lines and the
+ * shelf exactly as they were.
+ */
+export async function applyCountEdit(
+  db: SupabaseClient,
+  input: {
+    countId: string;
+    reviewedBy: string | null;
+    notes: string | null;
+    effectiveOn: string | null;
+    lines: CountEditLineRow[];
+    plan: CountPlanLineRow[];
+    guard: {
+      maxSeq: number;
+      pendingPurchases: string[];
+      pendingWaste: string[];
+      receiptDates: string[];
+    } | null;
+    expectStatus: string;
+    setStatus: string | null;
+    revertFirst: boolean;
+  },
+): Promise<void> {
+  const { error } = await db.rpc("apply_count_edit", {
+    p_count_id: input.countId,
+    p_reviewed_by: input.reviewedBy,
+    p_notes: input.notes,
+    p_effective_on: input.effectiveOn,
+    p_lines: input.lines,
+    p_plan: input.plan,
+    p_guard: input.guard
+      ? {
+          max_seq: input.guard.maxSeq,
+          pending_purchases: input.guard.pendingPurchases,
+          pending_waste: input.guard.pendingWaste,
+          receipt_dates: input.guard.receiptDates,
+        }
+      : null,
+    p_expect_status: input.expectStatus,
+    p_set_status: input.setStatus,
+    p_revert_first: input.revertFirst,
+  });
+  if (error) throw error;
+}
+
 export async function revertCountStockAtomic(
   db: SupabaseClient,
   countId: string,

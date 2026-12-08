@@ -92,11 +92,35 @@ export interface CountPositions {
   guard: CountGuard;
 }
 
+export interface BuildCountPositionsOptions extends PositionAsAtOptions {
+  /**
+   * Signed adjustments that say where each item's shelf will stand when the
+   * plan is applied, rather than where it stands right now.
+   *
+   * One caller: correcting an already-approved count. The correction reverts
+   * the count's effect and then re-reconciles, and both have to go to the
+   * database as one transaction — so the plan is computed before the revert has
+   * happened, against the position it will leave. The deltas are the count's
+   * own usage rows added back, which is exactly what the revert does, and
+   * `apply_count_edit` re-checks the prediction against the locked row before
+   * writing, so an error here is refused rather than applied.
+   *
+   * It deliberately does NOT move the EXPECTED position, only the live figures
+   * a line is planned from (`itemsById`). The expected position is already
+   * invariant across the revert: `excludeSourceId` unwinds the count's own
+   * ledger rows, and the revert changes live stock by exactly the sum of those
+   * rows, so unwinding them from either side of it lands on the same number.
+   * Adjusting the unwind's starting point too would subtract the count's effect
+   * twice.
+   */
+  liveDeltaByItem?: ReadonlyMap<string, StockState>;
+}
+
 export async function buildCountPositions(
   db: SupabaseClient,
   effectiveOn: string,
   inventoryItemIds: string[],
-  options: PositionAsAtOptions = {},
+  options: BuildCountPositionsOptions = {},
 ): Promise<CountPositions> {
   const itemIds = [...new Set(inventoryItemIds)];
   if (itemIds.length === 0) {
@@ -120,14 +144,32 @@ export async function buildCountPositions(
     listUnappliedWasteLines(db),
     listInventoryItems(db),
   ]);
-  // The position is recovered by unwinding later movements from where each item
-  // stands now, so the live figure is the starting point.
+  /*
+   * The position is recovered by unwinding later movements from where each item
+   * stands NOW — not from where a caller says it is about to stand. See
+   * `liveDeltaByItem`: the count's own rows are unwound either way, so the
+   * expected position does not move when its effect is reverted.
+   */
   const liveByItem = new Map(
     items.map((i) => [
       i.id,
       { baseQty: i.stockBaseQty, valueFils: i.stockValueFils },
     ]),
   );
+
+  /*
+   * The live figures a line is PLANNED from, which do move: a delta is a delta
+   * on a particular position, and the applier checks it against that one.
+   */
+  const planFrom = items.map((i) => {
+    const delta = options.liveDeltaByItem?.get(i.id);
+    if (!delta) return i;
+    return {
+      ...i,
+      stockBaseQty: i.stockBaseQty + delta.baseQty,
+      stockValueFils: i.stockValueFils + delta.valueFils,
+    };
+  });
 
   // Every receipt movement's true date, in one read.
   const purchaseIds = [
@@ -251,7 +293,7 @@ export async function buildCountPositions(
   return {
     byItem,
     sameDayPurchaseIds: [...sameDay],
-    itemsById: new Map(items.map((i) => [i.id, i])),
+    itemsById: new Map(planFrom.map((i) => [i.id, i])),
     guard,
   };
 }

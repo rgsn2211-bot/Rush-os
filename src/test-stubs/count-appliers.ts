@@ -8,14 +8,14 @@ import type { FakeDb } from "./fake-supabase";
  * second copy of logic production never runs. These two are the narrow
  * exception, and the reason is mechanical rather than a change of mind.
  *
- * `editCount` is TWO transactions — revert, then re-apply — and the second
- * plan is computed from the position the first one left. A recorder cannot
- * represent that: the service would compute its re-apply plan from stock the
- * revert had not touched. So the applier has to be reachable while the service
- * runs, not replayed after it returns.
+ * A recorder cannot represent a sequence where one call's figures depend on an
+ * earlier call's effect — `restoreCountLine` after an approval, a second edit
+ * after the first — because the service would read stock no applier had
+ * touched. So the applier has to be reachable while the service runs, not
+ * replayed after it returns.
  *
  * What is emulated here is only the WRITING: the shelf, the ledger row, each
- * line's value, the usage rows, the status. The plan itself — which position
+ * line's value, the usage rows, the line set, the header, the status. The plan itself — which position
  * the count is measured against, the variance, the unit cost, whether a line
  * writes anything at all — is computed in src/services/inventory-count.ts and
  * is what these tests are for.
@@ -52,32 +52,47 @@ interface PlanLine {
   usage: { qty_base: number; cogs_fils: number; usage_class: string } | null;
 }
 
-/** The arguments of the last `apply_count_approval` the service asked for. */
+/**
+ * The plan the service last asked for, from whichever applier carried it.
+ *
+ * Both appliers take the same per-line plan; the approval carries it as
+ * `p_lines`, the editor as `p_plan` (whose `p_lines` is the replacement line
+ * SET, not a plan).
+ */
 export function lastCountPlan(f: FakeDb): {
+  fn: string;
   countId: string;
   lines: PlanLine[];
   guard: Row | null;
   expectStatus: string;
-  setStatus: string;
+  setStatus: string | null;
   reviewedBy: string | null;
 } | null {
   const call = [...f.rpcCalls]
     .reverse()
-    .find((c) => c.fn === "apply_count_approval");
+    .find(
+      (c) => c.fn === "apply_count_approval" || c.fn === "apply_count_edit",
+    );
   if (!call) return null;
   const args = call.args as Row;
+  const plan =
+    call.fn === "apply_count_edit" ? args.p_plan : args.p_lines;
   return {
+    fn: call.fn,
     countId: String(args.p_count_id),
-    lines: (args.p_lines as PlanLine[]) ?? [],
+    lines: (plan as PlanLine[]) ?? [],
     guard: (args.p_guard as Row | null) ?? null,
     expectStatus: String(args.p_expect_status),
-    setStatus: String(args.p_set_status),
+    setStatus:
+      args.p_set_status === null || args.p_set_status === undefined
+        ? null
+        : String(args.p_set_status),
     reviewedBy: args.p_reviewed_by === null ? null : String(args.p_reviewed_by),
   };
 }
 
 /**
- * The two count appliers the fake dispatches, by function name. Anything else
+ * The count appliers the fake dispatches, by function name. Anything else
  * stays a pure recording.
  */
 export const COUNT_APPLIERS: Record<
@@ -85,14 +100,83 @@ export const COUNT_APPLIERS: Record<
   (f: FakeDb, args: Row) => Promise<void>
 > = {
   apply_count_approval: (f, args) => applyPlan(f, args),
+  apply_count_edit: (f, args) => applyEdit(f, args),
   revert_count_stock: (f, args) =>
     applyRevert(f, String(args.p_count_id)),
 };
 
 async function applyPlan(f: FakeDb, args: Row): Promise<void> {
   const countId = String(args.p_count_id);
-  const lines = (args.p_lines as PlanLine[]) ?? [];
+  await applyPlanLines(f, countId, (args.p_lines as PlanLine[]) ?? []);
+  await setCountStatus(f, countId, args);
+}
 
+/**
+ * Correct a count: revert its stock effect, rewrite its header and line set,
+ * re-apply the plan, set the status. Same order as `apply_count_edit`, which
+ * does all of it in one transaction — the atomicity is what the fake cannot
+ * show, and is asserted in supabase/tests/count_approval.sql.
+ */
+async function applyEdit(f: FakeDb, args: Row): Promise<void> {
+  const countId = String(args.p_count_id);
+
+  if (args.p_revert_first === true) {
+    await applyRevert(f, countId);
+  }
+
+  await f
+    .from("inventory_counts")
+    .update({
+      notes: args.p_notes ?? null,
+      effective_on: args.p_effective_on ?? null,
+    })
+    .eq("id", countId);
+
+  await f.from("inventory_count_items").delete().eq("count_id", countId);
+
+  for (const line of (args.p_lines as Row[]) ?? []) {
+    await f.from("inventory_count_items").insert({
+      id: line.id,
+      count_id: countId,
+      inventory_item_id: line.inventory_item_id,
+      expected_base_qty: line.expected_base_qty,
+      counted_base_qty: line.counted_base_qty,
+      variance_base_qty: line.variance_base_qty,
+      value_fils: 0,
+      excluded_at: line.excluded_at ?? null,
+      excluded_by: line.excluded_by ?? null,
+      excluded_kept_stock: line.excluded_kept_stock ?? null,
+    });
+  }
+
+  await applyPlanLines(f, countId, (args.p_plan as PlanLine[]) ?? []);
+
+  // A pending count is only corrected, not reviewed: its status is left alone.
+  if (args.p_set_status !== null && args.p_set_status !== undefined) {
+    await setCountStatus(f, countId, args);
+  }
+}
+
+async function setCountStatus(
+  f: FakeDb,
+  countId: string,
+  args: Row,
+): Promise<void> {
+  await f
+    .from("inventory_counts")
+    .update({
+      status: String(args.p_set_status),
+      reviewed_by: args.p_reviewed_by ?? null,
+      reviewed_at: new Date().toISOString(),
+    })
+    .eq("id", countId);
+}
+
+async function applyPlanLines(
+  f: FakeDb,
+  countId: string,
+  lines: PlanLine[],
+): Promise<void> {
   for (const line of lines) {
     const item = (f.tables.inventory_items ?? []).find(
       (r) => r.id === line.inventory_item_id,
@@ -121,15 +205,6 @@ async function applyPlan(f: FakeDb, args: Row): Promise<void> {
       });
     }
   }
-
-  await f
-    .from("inventory_counts")
-    .update({
-      status: String(args.p_set_status),
-      reviewed_by: args.p_reviewed_by ?? null,
-      reviewed_at: new Date().toISOString(),
-    })
-    .eq("id", countId);
 }
 
 async function applyRevert(f: FakeDb, countId: string): Promise<void> {

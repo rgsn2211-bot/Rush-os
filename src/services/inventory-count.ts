@@ -1,7 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
   InventoryCount,
-  InventoryCountItem,
   InventoryCountSummary,
   InventoryCountWithItems,
   InventoryItem,
@@ -22,10 +21,11 @@ import {
   updateInventoryCountItemExclusion,
   updateInventoryCountMeta,
   deleteInventoryCount,
-  deleteInventoryCountItems,
   enrichInventoryCountItems,
   applyCountApproval,
+  applyCountEdit,
   revertCountStockAtomic,
+  type CountEditLineRow,
   type CountPlanLineRow,
 } from "@/repositories/inventory-counts";
 import {
@@ -39,7 +39,10 @@ import {
   deleteUsageRow,
 } from "@/repositories/inventory-usage";
 import { listInventoryItemsOps } from "@/repositories/worker-inventory";
-import { stockToBaseQty } from "@/lib/calculations/costing";
+import {
+  stockToBaseQty,
+  type StockState,
+} from "@/lib/calculations/costing";
 import {
   applyCountVariance,
   countFingerprint,
@@ -48,9 +51,10 @@ import {
 } from "@/lib/calculations/stock-position";
 import { listPurchaseSummaries } from "@/repositories/purchases";
 import { listSuppliers } from "@/repositories/suppliers";
-import { buildCountPositions } from "./count-position";
+import { buildCountPositions, type CountGuard } from "./count-position";
 import { fallbackUnitCostFils } from "./inventory-costing";
 import { todayInBahrain } from "@/lib/dates";
+import { randomUUID } from "crypto";
 
 /**
  * Worker submits a physical stock count. Each line's quantity arrives in the
@@ -212,29 +216,7 @@ async function applyCountReconciliation(
   options: CountApprovalOptions = {},
 ): Promise<void> {
   const lines = await getInventoryCountItems(db, count.id);
-  // A line the owner excluded from reports stays excluded across edits —
-  // re-running reconciliation must not resurrect it.
-  const active = lines.filter((l) => !l.excludedAt);
-
-  const effectiveOn = count.effectiveOn ?? todayInBahrain();
-  const positions = await buildCountPositions(
-    db,
-    effectiveOn,
-    active.map((l) => l.inventoryItemId),
-    {
-      excludeSourceId: count.id,
-      receivedAfterCount: options.receivedAfterCount,
-    },
-  );
-
-  const plan: CountPlanLineRow[] = [];
-  for (const line of active) {
-    const position = positions.byItem.get(line.inventoryItemId);
-    const item = positions.itemsById.get(line.inventoryItemId);
-    // Item voided/removed since submission: skip its line, keep the rest.
-    if (!position || !item) continue;
-    plan.push(planCountLine(count, line, item, position.expectedBaseQty));
-  }
+  const { plan, guard } = await buildCountPlan(db, count, lines, options);
 
   /*
    * A count with nothing left to apply — every line excluded, or every item
@@ -250,10 +232,92 @@ async function applyCountReconciliation(
     countId: count.id,
     reviewedBy,
     lines: plan,
-    guard: positions.guard,
+    guard,
     expectStatus,
     setStatus: "approved",
   });
+}
+
+/**
+ * Work out, for a line set, what approving it would do: a signed quantity and
+ * value delta per line, plus the guard describing the inputs the figures were
+ * computed from.
+ *
+ * Pure of writes on purpose. The approval path passes the lines already stored;
+ * the editor passes its *replacement* set, which does not exist in the database
+ * yet — that is what lets revert, replace and re-apply be one transaction.
+ *
+ * `liveDeltaByItem` is for the editor: the plan has to be measured against the
+ * shelf the revert will leave, but it has to be computed before the revert
+ * happens. See `revertDeltaByItem`.
+ */
+async function buildCountPlan(
+  db: SupabaseClient,
+  count: InventoryCount,
+  lines: PlannableLine[],
+  options: CountApprovalOptions,
+  liveDeltaByItem?: ReadonlyMap<string, StockState>,
+): Promise<{ plan: CountPlanLineRow[]; guard: CountGuard }> {
+  // A line the owner excluded from reports stays excluded across edits —
+  // re-running reconciliation must not resurrect it.
+  const active = lines.filter((l) => !l.excludedAt);
+
+  const effectiveOn = count.effectiveOn ?? todayInBahrain();
+  const positions = await buildCountPositions(
+    db,
+    effectiveOn,
+    active.map((l) => l.inventoryItemId),
+    {
+      excludeSourceId: count.id,
+      receivedAfterCount: options.receivedAfterCount,
+      liveDeltaByItem,
+    },
+  );
+
+  const plan: CountPlanLineRow[] = [];
+  for (const line of active) {
+    const position = positions.byItem.get(line.inventoryItemId);
+    const item = positions.itemsById.get(line.inventoryItemId);
+    // Item voided/removed since submission: skip its line, keep the rest.
+    if (!position || !item) continue;
+    plan.push(planCountLine(count, line, item, position.expectedBaseQty));
+  }
+
+  return { plan, guard: positions.guard };
+}
+
+/**
+ * How much stock reverting a count would put back, per item.
+ *
+ * Mirrors `revert_count_stock` exactly: that function adds each of the count's
+ * own usage rows back to the shelf, so the sum of `qtyBase` / `cogsFils` per
+ * item IS the position change the revert will make. The raw stored cost is used,
+ * not the restated one, because that is the figure the revert itself reads.
+ *
+ * It is a derivation, not a read of the real post-revert row — so
+ * `apply_count_edit` re-checks every line's `qty_before` / `value_before`
+ * against the locked row once the revert has actually happened. If this
+ * prediction were ever wrong, the edit is refused rather than applied.
+ */
+async function revertDeltaByItem(
+  db: SupabaseClient,
+  countId: string,
+): Promise<Map<string, StockState>> {
+  const rows = await listUsageBySource(db, "count", countId);
+  const byItem = new Map<string, StockState>();
+
+  for (const row of rows) {
+    const current = byItem.get(row.inventoryItemId) ?? {
+      baseQty: 0,
+      valueFils: 0,
+    };
+    byItem.set(row.inventoryItemId, {
+      baseQty: current.baseQty + row.qtyBase,
+      valueFils: current.valueFils + row.cogsFils,
+    });
+  }
+
+  return byItem;
 }
 
 /**
@@ -271,22 +335,43 @@ async function applyCountApprovalAtomically(
   try {
     await applyCountApproval(db, input);
   } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : typeof error === "object" && error !== null && "message" in error
-          ? String((error as { message: unknown }).message)
-          : String(error);
-
-    if (message.includes("COUNT_PREVIEW_STALE")) {
-      throw new Error(COUNT_PREVIEW_STALE);
-    }
-    if (message.includes("COUNT_NOT_PENDING")) {
-      throw new Error(COUNT_ALREADY_REVIEWED);
-    }
-    throw error;
+    throw translateCountApplierError(error);
   }
 }
+
+/**
+ * Turn an applier's refusal into the owner-facing error, or pass anything else
+ * through untouched — a deadlock or a dropped connection must stay what it is.
+ */
+function translateCountApplierError(error: unknown): unknown {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" && error !== null && "message" in error
+        ? String((error as { message: unknown }).message)
+        : String(error);
+
+  if (message.includes("COUNT_PREVIEW_STALE")) {
+    return new Error(COUNT_PREVIEW_STALE);
+  }
+  if (message.includes("COUNT_NOT_PENDING")) {
+    return new Error(COUNT_ALREADY_REVIEWED);
+  }
+  return error;
+}
+
+/**
+ * The part of a count line a plan is computed from.
+ *
+ * Narrow on purpose: the editor plans against lines it has not written yet, so
+ * only what the arithmetic actually reads can be required of them.
+ */
+type PlannableLine = {
+  id: string;
+  inventoryItemId: string;
+  countedBaseQty: number;
+  excludedAt: string | null;
+};
 
 /**
  * Reconcile ONE line against what the books say its shelf held on the count's
@@ -298,7 +383,7 @@ async function applyCountApprovalAtomically(
  */
 function planCountLine(
   count: InventoryCount,
-  line: InventoryCountItem,
+  line: PlannableLine,
   item: InventoryItem,
   expectedBaseQty: number,
   /**
@@ -702,11 +787,11 @@ async function assertPreviewIsCurrent(
  * actually found the shelf showing); an item the owner adds snapshots the live
  * on-hand instead.
  */
-async function replaceCountLines(
+async function buildReplacementLines(
   db: SupabaseClient,
   countId: string,
   input: InventoryCountEditInput,
-): Promise<void> {
+): Promise<{ rows: CountEditLineRow[]; planLines: PlannableLine[] }> {
   const [existing, items] = await Promise.all([
     getInventoryCountItems(db, countId),
     listInventoryItems(db),
@@ -715,7 +800,10 @@ async function replaceCountLines(
   const existingByItem = new Map(existing.map((l) => [l.inventoryItemId, l]));
   const itemMap = new Map(items.map((i) => [i.id, i]));
 
-  const lines = input.items.map((line) => {
+  const rows: CountEditLineRow[] = [];
+  const planLines: PlannableLine[] = [];
+
+  for (const line of input.items) {
     const item = itemMap.get(line.inventoryItemId);
     if (!item) throw new Error("Inventory item not found");
 
@@ -725,23 +813,37 @@ async function replaceCountLines(
     );
     const previous = existingByItem.get(line.inventoryItemId);
     const expectedBaseQty = previous?.expectedBaseQty ?? item.stockBaseQty;
+    /*
+     * The id is minted here, not by the database, because the plan applied in
+     * the same transaction addresses lines by id — a line has to be nameable
+     * before it is inserted. A line that survives the edit keeps the id it
+     * already had, so anything holding a reference to it still resolves.
+     */
+    const id = previous?.id ?? randomUUID();
+    // An exclusion the owner already made survives the edit — otherwise
+    // correcting one line would quietly pull another back into the reports.
+    const excludedAt = previous?.excludedAt ?? null;
 
-    return {
-      countId,
+    rows.push({
+      id,
+      inventory_item_id: line.inventoryItemId,
+      expected_base_qty: expectedBaseQty,
+      counted_base_qty: countedBaseQty,
+      variance_base_qty: countedBaseQty - expectedBaseQty,
+      excluded_at: excludedAt,
+      excluded_by: previous?.excludedBy ?? null,
+      excluded_kept_stock: previous?.excludedKeptStock ?? null,
+    });
+
+    planLines.push({
+      id,
       inventoryItemId: line.inventoryItemId,
-      expectedBaseQty,
       countedBaseQty,
-      varianceBaseQty: countedBaseQty - expectedBaseQty,
-      // An exclusion the owner already made survives the edit — otherwise
-      // correcting one line would quietly pull another back into the reports.
-      excludedAt: previous?.excludedAt ?? null,
-      excludedBy: previous?.excludedBy ?? null,
-      excludedKeptStock: previous?.excludedKeptStock ?? null,
-    };
-  });
+      excludedAt,
+    });
+  }
 
-  await deleteInventoryCountItems(db, countId);
-  await insertInventoryCountItems(db, lines);
+  return { rows, planLines };
 }
 
 /**
@@ -756,6 +858,13 @@ async function replaceCountLines(
  *   `effectiveOn` re-dates the ledger rows AND re-measures against the new
  *   date's position through the same path, so a loss booked to the wrong month
  *   can be moved after the fact and comes out right for that month.
+ *
+ * ALL OF IT IS ONE TRANSACTION. The revert, the header, the line set and the
+ * re-apply go to the database as a single `apply_count_edit` call, so a failure
+ * part-way cannot leave a count marked approved with its stock taken off and
+ * its ledger rows gone. The plan is therefore computed up front, against the
+ * shelf the revert *will* leave rather than the one it currently shows, and the
+ * applier re-checks that prediction under row locks before writing anything.
  *
  * `options.receivedAfterCount` is asked again here rather than remembered from
  * the original approval: the same-day question is a judgement about one
@@ -773,21 +882,65 @@ export async function editCount(
   if (count.status !== "needs_review" && count.status !== "approved") {
     throw new Error("Only pending or approved counts can be edited");
   }
+  const wasApproved = count.status === "approved";
 
-  if (count.status === "approved") {
-    await revertCountStock(db, id);
-  }
+  /*
+   * The header is written in one statement, so the fields the owner did NOT
+   * send are resolved to what the count already holds. Note the difference
+   * between absent and null: omitting `notes` keeps them, sending null clears
+   * them.
+   */
+  const notes = input.notes !== undefined ? input.notes : count.notes;
+  const effectiveOn =
+    input.effectiveOn !== undefined ? input.effectiveOn : count.effectiveOn;
 
-  await updateInventoryCountMeta(db, id, {
-    notes: input.notes,
-    effectiveOn: input.effectiveOn,
+  const { rows, planLines } = await buildReplacementLines(db, id, input);
+
+  /*
+   * An approved count has a stock effect to redo. The plan is measured against
+   * the position the revert will leave — the count's own usage rows added back
+   * — and against the corrected business date, so re-dating a count re-measures
+   * it for the month it moves to.
+   */
+  const { plan, guard } = wasApproved
+    ? await buildCountPlan(
+        db,
+        { ...count, effectiveOn },
+        planLines,
+        options,
+        await revertDeltaByItem(db, id),
+      )
+    : { plan: [], guard: null };
+
+  await applyCountEditAtomically(db, {
+    countId: id,
+    // A pending count is not being reviewed, only corrected: its status and
+    // reviewer are left alone.
+    reviewedBy: wasApproved ? reviewedBy : null,
+    notes: notes ?? null,
+    effectiveOn: effectiveOn ?? null,
+    lines: rows,
+    plan,
+    guard,
+    expectStatus: wasApproved ? "approved" : "needs_review",
+    setStatus: wasApproved ? "approved" : null,
+    revertFirst: wasApproved,
   });
-  await replaceCountLines(db, id, input);
+}
 
-  if (count.status === "approved") {
-    const updated = await getInventoryCount(db, id);
-    if (!updated) throw new Error("Count not found");
-    await applyCountReconciliation(db, updated, "approved", reviewedBy, options);
+/**
+ * Call the edit applier, turning its two refusals into the errors the API layer
+ * already answers — same mapping as the approval path, same reason: both mean
+ * the figures no longer describe the shelf, so reload rather than retry.
+ */
+async function applyCountEditAtomically(
+  db: SupabaseClient,
+  input: Parameters<typeof applyCountEdit>[1],
+): Promise<void> {
+  try {
+    await applyCountEdit(db, input);
+  } catch (error) {
+    throw translateCountApplierError(error);
   }
 }
 

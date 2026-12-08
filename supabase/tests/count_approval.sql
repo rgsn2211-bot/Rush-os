@@ -663,4 +663,265 @@ BEGIN
     'and the ledger explains the shelf again');
 END $t$;
 
+-- ===========================================================================
+-- 8. CORRECTING an approved count is ALSO one transaction (apply_count_edit).
+--
+--    The correction has two halves that must not come apart: take the old
+--    stock effect off, then put the corrected one on. These used to be two
+--    round trips, so a failure between them left a count still marked approved
+--    with its stock reverted and its ledger rows gone — the shelf short by the
+--    whole original variance, and nothing on the count to say so.
+--
+--    The plan is computed in the service BEFORE the revert happens, against
+--    the position the revert will leave. Each line carries that position as
+--    qty_before/value_before, and the applier checks it against the locked row
+--    after reverting — so the prediction is verified, not trusted.
+-- ===========================================================================
+
+-- The line SET a correction replaces the old one with: the owner recounted the
+-- milk at 9.5 L and left the cups alone.
+CREATE OR REPLACE FUNCTION a0_edit_lines() RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_build_array(
+    jsonb_build_object(
+      'id', 'a0400000-0000-4000-8000-000000000001',
+      'inventory_item_id', 'a0100000-0000-4000-8000-000000000001',
+      'expected_base_qty', 10000, 'counted_base_qty', 9500,
+      'variance_base_qty', -500),
+    jsonb_build_object(
+      'id', 'a0400000-0000-4000-8000-000000000002',
+      'inventory_item_id', 'a0100000-0000-4000-8000-000000000002',
+      'expected_base_qty', 100, 'counted_base_qty', 90,
+      'variance_base_qty', -10)
+  );
+$$;
+
+-- The plan for it, measured against the POST-revert shelf (10000/5000 and
+-- 100/2000) — which is where the revert in the same transaction will put it.
+CREATE OR REPLACE FUNCTION a0_edit_plan() RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_build_array(
+    jsonb_build_object(
+      'line_id', 'a0400000-0000-4000-8000-000000000001',
+      'inventory_item_id', 'a0100000-0000-4000-8000-000000000001',
+      'value_fils', -250, 'writes_stock', true,
+      'qty_delta', -500, 'value_delta', -250,
+      'unit_cost_fils', 0.5, 'occurred_on', '2026-12-01',
+      'qty_before', 10000, 'value_before', 5000,
+      'usage', jsonb_build_object(
+        'qty_base', 500, 'cogs_fils', 250, 'usage_class', 'shrinkage')),
+    jsonb_build_object(
+      'line_id', 'a0400000-0000-4000-8000-000000000002',
+      'inventory_item_id', 'a0100000-0000-4000-8000-000000000002',
+      'value_fils', -200, 'writes_stock', true,
+      'qty_delta', -10, 'value_delta', -200,
+      'unit_cost_fils', 20, 'occurred_on', '2026-12-01',
+      'qty_before', 100, 'value_before', 2000,
+      'usage', jsonb_build_object(
+        'qty_base', 10, 'cogs_fils', 200, 'usage_class', 'shrinkage'))
+  );
+$$;
+
+-- An approved count, reconciled, ready to be corrected.
+CREATE OR REPLACE FUNCTION a0_approved() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM a0_reset();
+  PERFORM set_config('request.jwt.claim.sub',
+                     'a0000000-0000-4000-8000-00000000000a', true);
+  PERFORM public.apply_count_approval(
+    'a0300000-0000-4000-8000-000000000001'::uuid,
+    'a0000000-0000-4000-8000-00000000000a'::uuid,
+    a0_plan(), a0_guard(), 'needs_review', 'approved');
+END $$;
+
+-- 8a. The correction lands on the recounted figure, through the revert.
+DO $t$
+DECLARE
+  v_qty numeric; v_val bigint; v_use int; v_hist int; v_notes text;
+BEGIN
+  PERFORM a0_approved();
+
+  -- Where the first approval left it: 9 L of milk, 90 cups.
+  SELECT stock_base_qty INTO v_qty FROM inventory_items
+   WHERE id = 'a0100000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_qty = 9000, 'starting from the approved count (' || v_qty || ')');
+
+  PERFORM public.apply_count_edit(
+    'a0300000-0000-4000-8000-000000000001'::uuid,
+    'a0000000-0000-4000-8000-00000000000a'::uuid,
+    'recounted the milk', '2026-12-01',
+    a0_edit_lines(), a0_edit_plan(), NULL,
+    'approved', 'approved', true);
+
+  SELECT stock_base_qty, stock_value_fils INTO v_qty, v_val
+    FROM inventory_items
+   WHERE id = 'a0100000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_qty = 9500 AND v_val = 4750,
+    'the shelf holds the CORRECTED count, not the first one plus the second ('
+    || v_qty || '/' || v_val || ')');
+
+  SELECT stock_base_qty, stock_value_fils INTO v_qty, v_val
+    FROM inventory_items
+   WHERE id = 'a0100000-0000-4000-8000-000000000002'::uuid;
+  PERFORM ok(v_qty = 90 AND v_val = 1800,
+    'a line the owner did not change comes back to the same place ('
+    || v_qty || '/' || v_val || ')');
+
+  -- One usage row per item: the originals were deleted by the revert and the
+  -- corrected ones written. Two rows, not four.
+  SELECT count(*) INTO v_use FROM inventory_usage
+   WHERE source_type = 'count'
+     AND source_id = 'a0300000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_use = 2,
+    'the loss is reported once, at the corrected size (' || v_use || ' rows)');
+
+  SELECT cogs_fils INTO v_val FROM inventory_usage
+   WHERE source_type = 'count'
+     AND source_id = 'a0300000-0000-4000-8000-000000000001'::uuid
+     AND inventory_item_id = 'a0100000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_val = 250, 'and costed at the corrected value (' || v_val || ')');
+
+  -- Cost history is append-only: original, reversal, corrected. All three stay.
+  SELECT count(*) INTO v_hist FROM inventory_cost_history
+   WHERE source_type = 'count'
+     AND source_id = 'a0300000-0000-4000-8000-000000000001'::uuid
+     AND inventory_item_id = 'a0100000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_hist = 3,
+    'the correction is a trail, not an erasure (' || v_hist || ' rows)');
+
+  SELECT sum(qty_delta) INTO v_qty FROM inventory_cost_history
+   WHERE inventory_item_id = 'a0100000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_qty = 9500, 'and it still explains the shelf (' || v_qty || ')');
+
+  SELECT notes INTO v_notes FROM inventory_counts
+   WHERE id = 'a0300000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_notes = 'recounted the milk', 'the header moved with it');
+END $t$;
+
+-- 8b. A correction that fails part-way leaves EVERYTHING as it was.
+--
+--     This is the case the two-transaction version could not survive. The
+--     second plan line carries an impossible usage_class, so it fails after
+--     the revert has run, after the header and line set have been replaced,
+--     and after the first line has written the shelf. The line set in the call
+--     also drops the cups line, so a partial apply would be visible twice
+--     over: in the shelf and in the count's own lines.
+DO $t$
+DECLARE
+  v_qty numeric; v_val bigint; v_lines int; v_use int; v_counted numeric;
+  v_status review_status; v_notes text; v_err text; v_bad jsonb;
+BEGIN
+  PERFORM a0_approved();
+
+  v_bad := jsonb_set(a0_edit_plan(), '{1,usage,usage_class}',
+                     '"not_a_class"'::jsonb);
+
+  BEGIN
+    PERFORM public.apply_count_edit(
+      'a0300000-0000-4000-8000-000000000001'::uuid,
+      'a0000000-0000-4000-8000-00000000000a'::uuid,
+      'half-applied', '2026-10-01',
+      jsonb_build_array(a0_edit_lines() -> 0), v_bad, NULL,
+      'approved', 'approved', true);
+    v_err := NULL;
+  EXCEPTION WHEN others THEN v_err := SQLERRM;
+  END;
+
+  PERFORM ok(v_err IS NOT NULL, 'the bad plan line failed the correction');
+
+  SELECT stock_base_qty, stock_value_fils INTO v_qty, v_val
+    FROM inventory_items
+   WHERE id = 'a0100000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_qty = 9000 AND v_val = 4500,
+    'the shelf is where the approved count left it — the revert was rolled '
+    || 'back too (' || v_qty || '/' || v_val || ')');
+
+  SELECT count(*) INTO v_use FROM inventory_usage
+   WHERE source_type = 'count'
+     AND source_id = 'a0300000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_use = 2, 'the count still reports its loss (' || v_use || ' rows)');
+
+  SELECT count(*) INTO v_lines FROM inventory_count_items
+   WHERE count_id = 'a0300000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_lines = 2,
+    'the dropped line is still on the count (' || v_lines || ' lines)');
+
+  SELECT counted_base_qty INTO v_counted FROM inventory_count_items
+   WHERE id = 'a0400000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_counted = 9000,
+    'with the number the worker actually submitted (' || v_counted || ')');
+
+  SELECT status, notes, effective_on::text INTO v_status, v_notes, v_err
+    FROM inventory_counts
+   WHERE id = 'a0300000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_status = 'approved' AND v_notes IS NULL
+             AND v_err = '2026-12-01',
+    'and the header never moved, so the owner can simply try again');
+END $t$;
+
+-- 8c. The status gate guards the correction as well as the approval: a count
+--     someone else has already voided is not quietly re-approved.
+DO $t$
+DECLARE v_err text; v_qty numeric;
+BEGIN
+  PERFORM a0_approved();
+
+  BEGIN
+    PERFORM public.apply_count_edit(
+      'a0300000-0000-4000-8000-000000000001'::uuid,
+      'a0000000-0000-4000-8000-00000000000a'::uuid,
+      NULL, '2026-12-01',
+      a0_edit_lines(), a0_edit_plan(), NULL,
+      -- The service sends this for a count it read as still pending.
+      'needs_review', NULL, false);
+    v_err := NULL;
+  EXCEPTION WHEN others THEN v_err := SQLERRM;
+  END;
+
+  PERFORM ok(v_err LIKE 'COUNT_NOT_PENDING%',
+    'correcting a count whose status has moved is refused (' || v_err || ')');
+
+  SELECT stock_base_qty INTO v_qty FROM inventory_items
+   WHERE id = 'a0100000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_qty = 9000, 'and nothing was reverted on the way out');
+END $t$;
+
+-- 8d. The staleness guard runs BEFORE the revert. A correction computed
+--     against a shelf that has since moved must not take the old effect off
+--     and then put a figure on that nobody has seen.
+DO $t$
+DECLARE v_stale jsonb; v_err text; v_qty numeric; v_use int;
+BEGIN
+  PERFORM a0_approved();
+
+  v_stale := a0_guard();
+
+  -- A POS import lands between the owner opening the correction and saving it.
+  PERFORM public.apply_stock_delta(
+    'a0100000-0000-4000-8000-000000000001'::uuid,
+    -200, -100, 'pos_import', NULL, '2026-12-02', 0.5, 'sold', false);
+
+  BEGIN
+    PERFORM public.apply_count_edit(
+      'a0300000-0000-4000-8000-000000000001'::uuid,
+      'a0000000-0000-4000-8000-00000000000a'::uuid,
+      NULL, '2026-12-01',
+      a0_edit_lines(), a0_edit_plan(), v_stale,
+      'approved', 'approved', true);
+    v_err := NULL;
+  EXCEPTION WHEN others THEN v_err := SQLERRM;
+  END;
+
+  PERFORM ok(v_err LIKE 'COUNT_PREVIEW_STALE%',
+    'the correction is refused as stale (' || v_err || ')');
+
+  SELECT stock_base_qty INTO v_qty FROM inventory_items
+   WHERE id = 'a0100000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_qty = 8800,
+    'the sale stands and the count''s effect was NOT taken off (' || v_qty || ')');
+
+  SELECT count(*) INTO v_use FROM inventory_usage
+   WHERE source_type = 'count'
+     AND source_id = 'a0300000-0000-4000-8000-000000000001'::uuid;
+  PERFORM ok(v_use = 2, 'its ledger rows are intact (' || v_use || ' rows)');
+END $t$;
+
 \echo 'count_approval.sql: all cases passed'

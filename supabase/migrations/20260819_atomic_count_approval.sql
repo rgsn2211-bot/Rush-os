@@ -69,15 +69,9 @@ CREATE OR REPLACE FUNCTION public.apply_count_approval(
 LANGUAGE plpgsql
 AS $$
 DECLARE
-  v_status     text;
-  v_item_ids   uuid[];
-  v_line       record;
-  v_qty        numeric;
-  v_value      bigint;
-  v_seq        bigint;
-  v_got        text[];
-  v_want       text[];
-  v_applied    int := 0;
+  v_status   text;
+  v_item_ids uuid[];
+  v_applied  int;
 BEGIN
   IF jsonb_typeof(p_lines) <> 'array' THEN
     RAISE EXCEPTION 'The count plan must be an array';
@@ -112,72 +106,135 @@ BEGIN
   -- 3. The guard. Anything here failing means the plan was computed against a
   --    position that has since moved, so every figure in it is suspect and the
   --    whole transaction is abandoned.
-  IF p_guard IS NOT NULL AND p_guard <> 'null'::jsonb THEN
-    SELECT coalesce(max(seq), 0) INTO v_seq
-      FROM inventory_cost_history WHERE inventory_item_id = ANY(v_item_ids);
-    IF v_seq <> (p_guard->>'max_seq')::bigint THEN
-      RAISE EXCEPTION
-        'COUNT_PREVIEW_STALE: stock moved while this count was being approved '
-        '(ledger at %, expected %)', v_seq, p_guard->>'max_seq';
-    END IF;
+  PERFORM public.check_count_guard(v_item_ids, p_guard);
 
-    -- Receipts still awaiting approval: on the shelf, not in the ledger.
-    SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
-      SELECT DISTINCT p.id::text || ':' || p.purchased_on::text AS x
-        FROM purchase_items pi
-        JOIN purchases p ON p.id = pi.purchase_id
-       WHERE p.status = 'needs_review'
-         AND pi.inventory_item_id = ANY(v_item_ids)
-    ) s;
-    SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
-      FROM jsonb_array_elements_text(
-             coalesce(p_guard->'pending_purchases', '[]'::jsonb)) AS y;
-    IF v_got <> v_want THEN
-      RAISE EXCEPTION
-        'COUNT_PREVIEW_STALE: the receipts awaiting approval changed while this '
-        'count was being approved';
-    END IF;
+  -- 4. Apply the lines.
+  v_applied := public.apply_count_plan_lines(p_count_id, p_lines);
 
-    -- Waste still awaiting approval: off the shelf, not in the ledger.
-    SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
-      SELECT DISTINCT w.id::text || ':' ||
-             coalesce(w.effective_on, w.occurred_at::date)::text AS x
-        FROM waste_logs w
-       WHERE w.status = 'needs_review'
-         AND w.inventory_item_id = ANY(v_item_ids)
-    ) s;
-    SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
-      FROM jsonb_array_elements_text(
-             coalesce(p_guard->'pending_waste', '[]'::jsonb)) AS y;
-    IF v_got <> v_want THEN
-      RAISE EXCEPTION
-        'COUNT_PREVIEW_STALE: the waste awaiting approval changed while this '
-        'count was being approved';
-    END IF;
+  -- 5. The status, last, so a failure anywhere above leaves the count exactly
+  --    as the owner found it.
+  UPDATE inventory_counts
+     SET status      = p_set_status::review_status,
+         reviewed_by = p_reviewed_by,
+         reviewed_at = now(),
+         updated_at  = now()
+   WHERE id = p_count_id;
+END;
+$$;
 
-    -- The dates landed receipts are attributed to. An edit to `purchased_on`
-    -- re-dates a movement, which moves the expected position with the shelf
-    -- untouched — the case that cannot be caught by looking at stock.
-    SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
-      SELECT DISTINCT p.id::text || ':' || p.purchased_on::text AS x
-        FROM inventory_cost_history h
-        JOIN purchases p ON p.id = h.source_id
-       WHERE h.inventory_item_id = ANY(v_item_ids)
-         AND h.source_type IN ('purchase', 'purchase_reverse')
-    ) s;
-    SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
-      FROM jsonb_array_elements_text(
-             coalesce(p_guard->'receipt_dates', '[]'::jsonb)) AS y;
-    IF v_got <> v_want THEN
-      RAISE EXCEPTION
-        'COUNT_PREVIEW_STALE: a receipt was re-dated while this count was being '
-        'approved';
-    END IF;
+COMMENT ON FUNCTION public.apply_count_approval IS
+  'Apply a count reconciliation plan computed in the service, in one '
+  'transaction: the shelf, its cost-history row, each line''s value, the usage '
+  'rows and the status. Locks the count and every item it touches, refuses a '
+  'count that is not in the expected status (so a retry or a concurrent '
+  'approval cannot adjust twice), and refuses the whole plan if the position it '
+  'was computed from has moved. Runs as the caller, so RLS applies.';
+
+GRANT EXECUTE ON FUNCTION public.apply_count_approval(
+  uuid, uuid, jsonb, jsonb, text, text
+) TO authenticated;
+
+-- ----------------------------------------------------------------------------
+-- Internal: the staleness guard
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.check_count_guard(
+  p_item_ids uuid[],
+  p_guard    jsonb
+) RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_seq  bigint;
+  v_got  text[];
+  v_want text[];
+BEGIN
+  IF p_guard IS NULL OR p_guard = 'null'::jsonb THEN
+    RETURN;
   END IF;
 
-  -- 4. Per-line: the position the plan's deltas were computed against. A
-  --    variance that writes the shelf to exactly zero depends on this to the
-  --    fil — the plan carries `-value_before` as its delta.
+  SELECT coalesce(max(seq), 0) INTO v_seq
+    FROM inventory_cost_history WHERE inventory_item_id = ANY(p_item_ids);
+  IF v_seq <> (p_guard->>'max_seq')::bigint THEN
+    RAISE EXCEPTION
+      'COUNT_PREVIEW_STALE: stock moved while this count was being approved '
+      '(ledger at %, expected %)', v_seq, p_guard->>'max_seq';
+  END IF;
+
+  -- Receipts still awaiting approval: on the shelf, not in the ledger.
+  SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
+    SELECT DISTINCT p.id::text || ':' || p.purchased_on::text AS x
+      FROM purchase_items pi
+      JOIN purchases p ON p.id = pi.purchase_id
+     WHERE p.status = 'needs_review'
+       AND pi.inventory_item_id = ANY(p_item_ids)
+  ) s;
+  SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
+    FROM jsonb_array_elements_text(
+           coalesce(p_guard->'pending_purchases', '[]'::jsonb)) AS y;
+  IF v_got <> v_want THEN
+    RAISE EXCEPTION
+      'COUNT_PREVIEW_STALE: the receipts awaiting approval changed while this '
+      'count was being approved';
+  END IF;
+
+  -- Waste still awaiting approval: off the shelf, not in the ledger.
+  SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
+    SELECT DISTINCT w.id::text || ':' ||
+           coalesce(w.effective_on, w.occurred_at::date)::text AS x
+      FROM waste_logs w
+     WHERE w.status = 'needs_review'
+       AND w.inventory_item_id = ANY(p_item_ids)
+  ) s;
+  SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
+    FROM jsonb_array_elements_text(
+           coalesce(p_guard->'pending_waste', '[]'::jsonb)) AS y;
+  IF v_got <> v_want THEN
+    RAISE EXCEPTION
+      'COUNT_PREVIEW_STALE: the waste awaiting approval changed while this '
+      'count was being approved';
+  END IF;
+
+  -- The dates landed receipts are attributed to. An edit to `purchased_on`
+  -- re-dates a movement, which moves the expected position with the shelf
+  -- untouched — the case that cannot be caught by looking at stock.
+  SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
+    SELECT DISTINCT p.id::text || ':' || p.purchased_on::text AS x
+      FROM inventory_cost_history h
+      JOIN purchases p ON p.id = h.source_id
+     WHERE h.inventory_item_id = ANY(p_item_ids)
+       AND h.source_type IN ('purchase', 'purchase_reverse')
+  ) s;
+  SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
+    FROM jsonb_array_elements_text(
+           coalesce(p_guard->'receipt_dates', '[]'::jsonb)) AS y;
+  IF v_got <> v_want THEN
+    RAISE EXCEPTION
+      'COUNT_PREVIEW_STALE: a receipt was re-dated while this count was being '
+      'approved';
+  END IF;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.check_count_guard(uuid[], jsonb) FROM PUBLIC;
+
+-- ----------------------------------------------------------------------------
+-- Internal: apply the plan's lines
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.apply_count_plan_lines(
+  p_count_id uuid,
+  p_lines    jsonb
+) RETURNS int
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_line    record;
+  v_qty     numeric;
+  v_value   bigint;
+  v_applied int := 0;
+BEGIN
+  -- Per-line: the position the plan's deltas were computed against. A variance
+  -- that writes the shelf to exactly zero depends on this to the fil — the
+  -- plan carries `-value_before` as its delta.
   FOR v_line IN
     SELECT (l->>'line_id')::uuid            AS line_id,
            (l->>'inventory_item_id')::uuid  AS item_id,
@@ -245,28 +302,17 @@ BEGIN
     v_applied := v_applied + 1;
   END LOOP;
 
-  -- 5. The status, last, so a failure anywhere above leaves the count exactly
-  --    as the owner found it.
-  UPDATE inventory_counts
-     SET status      = p_set_status::review_status,
-         reviewed_by = p_reviewed_by,
-         reviewed_at = now(),
-         updated_at  = now()
-   WHERE id = p_count_id;
+  RETURN v_applied;
 END;
 $$;
 
-COMMENT ON FUNCTION public.apply_count_approval IS
-  'Apply a count reconciliation plan computed in the service, in one '
-  'transaction: the shelf, its cost-history row, each line''s value, the usage '
-  'rows and the status. Locks the count and every item it touches, refuses a '
-  'count that is not in the expected status (so a retry or a concurrent '
-  'approval cannot adjust twice), and refuses the whole plan if the position it '
-  'was computed from has moved. Runs as the caller, so RLS applies.';
+COMMENT ON FUNCTION public.apply_count_plan_lines IS
+  'Internal: write one count plan''s lines — the shelf, the cost-history row, '
+  'the line value and the usage row — refusing any line whose item no longer '
+  'holds the position the plan was computed against.';
 
-GRANT EXECUTE ON FUNCTION public.apply_count_approval(
-  uuid, uuid, jsonb, jsonb, text, text
-) TO authenticated;
+REVOKE EXECUTE ON FUNCTION public.apply_count_plan_lines(uuid, jsonb)
+  FROM PUBLIC;
 
 -- ----------------------------------------------------------------------------
 -- Take a count's stock effect back out
@@ -320,3 +366,152 @@ COMMENT ON FUNCTION public.revert_count_stock IS
   'appended. Runs as the caller, so RLS applies.';
 
 GRANT EXECUTE ON FUNCTION public.revert_count_stock(uuid) TO authenticated;
+
+-- ----------------------------------------------------------------------------
+-- Edit a count, and rebuild its effects
+-- ----------------------------------------------------------------------------
+-- Correcting an APPROVED count was three steps over three connections: revert
+-- its stock, replace its lines, re-run the reconciliation. A failure after the
+-- first left the count still marked approved with its stock reverted and its
+-- usage rows deleted — the books short by the whole variance it had booked,
+-- and nothing on the page to say so. That is the one window this function
+-- closes; it is also used for a pending edit, where there is no stock effect
+-- but the notes, the business date and the lines should still move together.
+--
+-- The plan is computed in the service BEFORE anything is written, against the
+-- position the revert WILL leave behind — derived there by adding the count's
+-- own usage rows back, which is exactly what the revert does. The per-line
+-- `qty_before` check then confirms that derivation against the real row once
+-- the revert has happened, so a mistake in it cannot be applied.
+--
+-- p_lines is the replacement line set, each element:
+--   { id, inventory_item_id, expected_base_qty, counted_base_qty,
+--     variance_base_qty, excluded_at, excluded_by, excluded_kept_stock }
+--
+-- p_plan is the reconciliation plan, in the shape apply_count_approval takes.
+-- p_set_status NULL leaves the status and reviewer alone (the pending case).
+CREATE OR REPLACE FUNCTION public.apply_count_edit(
+  p_count_id      uuid,
+  p_reviewed_by   uuid,
+  p_notes         text,
+  p_effective_on  date,
+  p_lines         jsonb,
+  p_plan          jsonb,
+  p_guard         jsonb,
+  p_expect_status text,
+  p_set_status    text,
+  p_revert_first  boolean
+) RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_status   text;
+  v_item_ids uuid[];
+  v_expected int;
+  v_inserted int;
+BEGIN
+  IF jsonb_typeof(p_lines) <> 'array' OR jsonb_array_length(p_lines) = 0 THEN
+    RAISE EXCEPTION 'A count must keep at least one line';
+  END IF;
+  IF jsonb_typeof(p_plan) <> 'array' THEN
+    RAISE EXCEPTION 'The count plan must be an array';
+  END IF;
+
+  -- 1. The count, locked, so an edit and an approval cannot interleave.
+  SELECT status INTO v_status
+    FROM inventory_counts WHERE id = p_count_id FOR UPDATE;
+
+  IF v_status IS NULL THEN
+    RAISE EXCEPTION 'Count not found';
+  END IF;
+  IF v_status <> p_expect_status THEN
+    RAISE EXCEPTION
+      'COUNT_NOT_PENDING: this count is %, not % — it may already have been reviewed',
+      v_status, p_expect_status;
+  END IF;
+
+  -- 2. Lock every item either the old lines or the new ones touch, in id
+  --    order. The old lines matter because reverting moves their stock.
+  SELECT array_agg(DISTINCT id) INTO v_item_ids FROM (
+    SELECT (l->>'inventory_item_id')::uuid AS id
+      FROM jsonb_array_elements(p_lines) AS l
+    UNION
+    SELECT inventory_item_id FROM inventory_count_items
+     WHERE count_id = p_count_id
+  ) s;
+
+  PERFORM 1 FROM inventory_items
+   WHERE id = ANY(v_item_ids) ORDER BY id FOR UPDATE;
+
+  -- 3. The guard, before the revert touches anything: the plan was computed
+  --    from the ledger as it stands now.
+  PERFORM public.check_count_guard(v_item_ids, p_guard);
+
+  -- 4. Take the old effect off.
+  IF p_revert_first THEN
+    PERFORM public.revert_count_stock(p_count_id);
+  END IF;
+
+  -- 5. The header.
+  UPDATE inventory_counts
+     SET notes        = p_notes,
+         effective_on = p_effective_on,
+         updated_at   = now()
+   WHERE id = p_count_id;
+
+  -- 6. The lines. Replaced wholesale, ids and all, so the plan computed in the
+  --    service can address them.
+  DELETE FROM inventory_count_items WHERE count_id = p_count_id;
+
+  INSERT INTO inventory_count_items (
+    id, count_id, inventory_item_id, expected_base_qty, counted_base_qty,
+    variance_base_qty, value_fils, excluded_at, excluded_by,
+    excluded_kept_stock
+  )
+  SELECT (l->>'id')::uuid,
+         p_count_id,
+         (l->>'inventory_item_id')::uuid,
+         (l->>'expected_base_qty')::numeric,
+         (l->>'counted_base_qty')::numeric,
+         (l->>'variance_base_qty')::numeric,
+         0,
+         NULLIF(l->>'excluded_at', '')::timestamptz,
+         NULLIF(l->>'excluded_by', '')::uuid,
+         CASE WHEN NULLIF(l->>'excluded_kept_stock', '') IS NULL THEN NULL
+              ELSE (l->>'excluded_kept_stock')::boolean END
+    FROM jsonb_array_elements(p_lines) AS l;
+
+  -- Every line asked for must be there. A policy silently filtering one would
+  -- leave the count describing a shelf it no longer lists.
+  v_expected := jsonb_array_length(p_lines);
+  SELECT count(*) INTO v_inserted
+    FROM inventory_count_items WHERE count_id = p_count_id;
+  IF v_inserted <> v_expected THEN
+    RAISE EXCEPTION 'expected % count lines, found %', v_expected, v_inserted;
+  END IF;
+
+  -- 7. Put the new effect on.
+  PERFORM public.apply_count_plan_lines(p_count_id, p_plan);
+
+  -- 8. The status, last.
+  IF p_set_status IS NOT NULL THEN
+    UPDATE inventory_counts
+       SET status      = p_set_status::review_status,
+           reviewed_by = p_reviewed_by,
+           reviewed_at = now(),
+           updated_at  = now()
+     WHERE id = p_count_id;
+  END IF;
+END;
+$$;
+
+COMMENT ON FUNCTION public.apply_count_edit IS
+  'Correct a count in one transaction: revert its stock effect (for an approved '
+  'count), replace its header and lines, and re-apply a plan computed in the '
+  'service against the position the revert leaves. A failure anywhere leaves '
+  'the count, its lines and the shelf exactly as they were. Runs as the caller, '
+  'so RLS applies.';
+
+GRANT EXECUTE ON FUNCTION public.apply_count_edit(
+  uuid, uuid, text, date, jsonb, jsonb, jsonb, text, text, boolean
+) TO authenticated;
