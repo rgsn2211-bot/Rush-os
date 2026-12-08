@@ -51,3 +51,10 @@ next-env.d.ts
 
 # Production dumps. Never committed: real financial records (CLAUDE.md).
 .backup/
+
+# Claude Code personal overrides (never commit)
+.claude/settings.local.json
+
+# Audit reports holding real financial figures — kept outside the repo
+docs/audit/INVENTORY-AUDIT.md
+docs/audit/HISTORICAL-CORRECTION-PREVIEW.md

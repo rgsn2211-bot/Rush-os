@@ -69,6 +69,11 @@ Supabase + Vercel.
 ## Where things are
 
 - Design reference: `docs/design/` (prototype + screenshots). Match it; don't redesign.
+- Inventory count accuracy — the two bugs, the fix, and the invariants that must
+  keep holding: `docs/audit/INVENTORY-COUNT-ACCURACY.md`. The read-only query that
+  previews correcting historical counts: `docs/audit/historical-correction-preview.sql`.
+  The owner's audit reports carry real financial figures and are deliberately kept
+  OUT of this repo (see `.gitignore`) — ask the owner for them.
 - POS pipeline spec: `docs/pos/file-structure.md`.
 - Architecture decisions: `docs/architecture/decisions/`.
 - Layer guide: `src/README.md`.
@@ -114,11 +119,44 @@ Supabase + Vercel.
 - Owner mobile "More" menu (slide-up sheet for pages not in bottom nav)
 - Inventory Count (worker submits blind count → owner reviews variances on a
   detail page → approve reconciles stock; owner can also "remove record" —
-  delete the count but KEEP its stock adjustment — or "void & revert stock").
+  take the count out of the reports but KEEP its stock adjustment, a SOFT
+  delete that keeps the record and its lines and is refused on anything but an
+  approved count — or "void & revert stock").
   Counts are **editable before AND after approval** (`editCount`): editing an
   approved count reverts its stock from the ledger, replaces the lines, and
   re-runs the reconciliation, so stock follows the corrected numbers. The owner
   can add an item the worker missed (its expected snapshots live on-hand).
+- **A count is measured against the position its own business date held, and
+  applies a DELTA** (`src/lib/calculations/stock-position.ts`,
+  `src/services/count-position.ts`). It does NOT set on-hand to the counted
+  amount. The expected position is rebuilt by unwinding later movements from
+  live stock, with each receipt dated by `purchases.purchased_on` (not its
+  ledger `occurred_on`, which for older rows is the approval day), and with
+  purchases and waste still awaiting approval folded in — the goods are on the
+  shelf, or already gone, and were counted that way. **Approval order therefore
+  does not change the books**: receiving stock, counting it, then approving in
+  either order gives the same quantity, value and COGS. A zero-variance line
+  writes nothing at all. See `src/services/count-approval-order.test.ts` and
+  `docs/audit/INVENTORY-COUNT-ACCURACY.md`.
+- **A delivery dated on the count's own day is ambiguous** — movements carry a
+  date, not a time. The default is that the goods were on the shelf when
+  counted (right for counting at or after close); the review page lists each
+  same-day delivery with an "arrived after the count" toggle. The answer is
+  passed per approval as `receivedAfterCount` and deliberately NOT stored, so a
+  stale answer can never be reused.
+- **The count review page previews the money before approval** (`previewCount`),
+  from the same functions the approval uses: per-line and net value, pending
+  work for that date, same-day deliveries, and items left uncounted shown
+  distinctly from a counted zero. A `fingerprint` over the inputs travels with
+  the approval; if anything moved since the page loaded, the approval is
+  refused with 409 (`COUNT_PREVIEW_STALE`) rather than booking figures the
+  owner never saw.
+- **Partial counts are deliberate and supported.** A blank writes no line and
+  adjusts nothing (a counted `0` does). The worker form always confirms when
+  there are blanks, listing every skipped item, and never blocks. It also warns
+  on a quantity the wrong size without revealing the expected number
+  (`src/lib/calculations/count-sanity.ts` — a rounded ratio cannot be inverted,
+  so counting stays blind).
 - **Per-line control on an approved count** (`excluded_at` on
   `inventory_count_items`): the owner can take ONE line out of the reports while
   leaving every other line's reconciliation intact — either keeping its stock as
