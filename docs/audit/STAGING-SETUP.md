@@ -19,21 +19,43 @@ Run against a local Postgres cluster seeded with production's shape — 159
 closings, 11,772 usage rows, 2,844 POS sales rows, 804 settlements, 187
 settlement payments:
 
-- **All 24 migrations apply** to a database at production's current schema.
-  (24, not 20: the twenty you approved, plus four added since by the review, the
-  rehearsal and the count-atomicity work. None changes a financial figure — see
-  the note at the end of this document.)
+- **All 24 migrations apply** to a database at the seed's baseline — of which
+  **23 are already live in production and only `20260819` is actually pending**.
+  The rehearsal now says which is which, because conflating the two was a real
+  bug: `LAST_APPLIED` sat at `20260726` long after production had reached
+  `20260818`, so the run announced "24 migrations applied" when 23 of them were
+  already there. It passed and proved nothing about the deploy in hand. The
+  script now carries two boundaries — `SEED_BASELINE` (the schema
+  `staging-seed.sql` is written against, deliberately pre-migration so the
+  backfills have realistic data to chew on) and `LAST_APPLIED` (production's
+  real head, read from `supabase_migrations.schema_migrations`, never from
+  memory) — and prints `23 catch-up migrations replayed` then
+  `THE DEPLOY: 1 migrations deployed`.
 - **`20260810`'s allocation backfill replayed 183 receipts with 0 fils
   unplaced.**
-- **36 verification checks pass**, including the four renames, the `fee_kind`
+- **35 verification checks pass**, including the four renames, the `fee_kind`
   mapping against production's real fee labels, "no payout has two bank
   movements", four on the grants behind the security fix below, and three on
-  `20260819`'s count appliers — that all five exist, that the three entry points
-  are callable by a signed-in user, and that the two internal helpers are not
-  (a caller who could reach them would be writing a plan straight past the
-  status gate and the staleness guard).
+  `20260819`'s count appliers: that all five exist, that **all five** are
+  callable by a signed-in user, and that no caller-rights function in the whole
+  schema calls one a session cannot execute.
+
+  That last pair replaced a check that asserted the opposite — that the two
+  internal helpers were *not* callable. That was never true in production and
+  could not be: the appliers are caller-rights rather than `SECURITY DEFINER`,
+  so Postgres checks `EXECUTE` on each nested call against the caller, and a
+  revoke that actually bit would break every count approval. Supabase grants
+  `EXECUTE` on every new `public` function to `anon`, `authenticated` and
+  `service_role` by default privilege, so `REVOKE ... FROM PUBLIC` strips only
+  the implicit grant. What keeps a worker from writing a plan past the status
+  gate is RLS — owner/pos_manager policies with `USING` *and* `WITH CHECK` on
+  `inventory_items`, `inventory_cost_history` and `inventory_usage`, and no
+  worker policy at all. `supabase/dev-shim.sql` now reproduces those default
+  privileges so the disposable cluster stops giving the opposite answer to
+  production, and `supabase/tests/function_privileges.sql` drives a real
+  approval and a real correction as role `authenticated` to prove the path.
 - **Backup restores** with no errors and all 13 tables matching.
-- **214 SQL cases in 19 files, 703 unit tests in 67 files**, typecheck clean,
+- **308 SQL cases in 22 files, 786 unit tests in 75 files**, typecheck clean,
   `next build` 92 pages.
 
 **One security defect found in the rehearsal that you should know about before

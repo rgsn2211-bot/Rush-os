@@ -215,7 +215,20 @@ BEGIN
 END;
 $$;
 
+-- Marks the helper internal, and then grants the one role that genuinely needs
+-- it. The grant is NOT optional: neither apply_count_approval nor
+-- apply_count_edit is SECURITY DEFINER, so Postgres checks EXECUTE on this
+-- nested call against the CALLER, which is `authenticated`. On Supabase the
+-- project's default privileges would supply that grant anyway (see
+-- supabase/dev-shim.sql for the measured ACL); stating it here means the
+-- migration also stands up on a plain Postgres, which is what the disposable
+-- dev cluster and the staging rehearsal run on.
+--
+-- Safe to grant: the function only reads and raises. It writes nothing, and the
+-- rows it reads are RLS-filtered for the caller.
 REVOKE EXECUTE ON FUNCTION public.check_count_guard(uuid[], jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.check_count_guard(uuid[], jsonb)
+  TO authenticated;
 
 -- ----------------------------------------------------------------------------
 -- Internal: apply the plan's lines
@@ -311,8 +324,21 @@ COMMENT ON FUNCTION public.apply_count_plan_lines IS
   'the line value and the usage row — refusing any line whose item no longer '
   'holds the position the plan was computed against.';
 
+-- Same reason as check_count_guard: the entry points are caller-rights, so
+-- `authenticated` needs EXECUTE here or no count can be approved or corrected.
+--
+-- Granting it adds no reach, because RLS decides what actually moves:
+-- `inventory_items`, `inventory_cost_history` and `inventory_usage` each carry
+-- owner/pos_manager policies with USING AND WITH CHECK and no worker policy, so
+-- a worker calling this directly writes nothing — proven in
+-- supabase/tests/function_privileges.sql — while an owner or pos_manager can
+-- already write those tables directly under those same policies. What this
+-- function adds over doing that by hand is the row lock and the position
+-- guard, not permission.
 REVOKE EXECUTE ON FUNCTION public.apply_count_plan_lines(uuid, jsonb)
   FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.apply_count_plan_lines(uuid, jsonb)
+  TO authenticated;
 
 -- ----------------------------------------------------------------------------
 -- Take a count's stock effect back out

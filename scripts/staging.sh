@@ -67,8 +67,30 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# The last migration production has applied. Everything after it is pending.
-LAST_APPLIED="20260726_purchase_unit_cost_precision.sql"
+# Two different boundaries. Keeping them apart is the whole point.
+#
+# SEED_BASELINE is the schema staging-seed.sql is WRITTEN AGAINST. It seeds
+# production's pre-migration shape on purpose — `gross_sales_fils` before
+# 20260815 renamed it, fee labels with no `fee_kind` before 20260809 typed them,
+# settlement receipts with no allocation rows before 20260810 backfilled them —
+# so that replaying those migrations over it exercises their backfills on
+# realistic data. Move this and the seed stops loading at all.
+#
+# LAST_APPLIED is what production has actually applied. Everything after it is
+# the deploy. Read it from the project, never from memory:
+#
+#   SELECT max(version) FROM supabase_migrations.schema_migrations;
+#
+# These were the same value once, and that was a silent bug: LAST_APPLIED sat
+# at 20260726 long after production had reached 20260818, so `rehearse`
+# announced "24 migrations applied" and every one of them but the last was
+# already live. It passed, and proved nothing about the deploy in hand. Keep
+# them separate and the run says plainly which migrations are catch-up and
+# which are the deploy.
+#
+# Verified 2026-12-08 against the hosted project: 20260818.
+SEED_BASELINE="20260726_purchase_unit_cost_precision.sql"
+LAST_APPLIED="20260818_worker_view_grants.sql"
 
 db() {
   if [ -n "$DB_URL" ]; then echo "$DB_URL"
@@ -79,8 +101,37 @@ psql_q() { psql "$(db)" -v ON_ERROR_STOP=1 -q "$@"; }
 
 pending_migrations() {
   # Everything strictly after LAST_APPLIED, in version order. Sorting the
-  # filenames is the same order the Supabase CLI applies them in.
+  # filenames is the same order the Supabase CLI applies them in. This is the
+  # deploy.
   ls "$REPO/supabase/migrations" | sort | awk -v last="$LAST_APPLIED" '$0 > last'
+}
+
+catchup_migrations() {
+  # After the seed's baseline, up to and including production's head: the
+  # migrations production has already run. Replaying them over the seed is how
+  # staging reaches the state the deploy will start from, and it re-exercises
+  # their backfills (20260809's fee typing, 20260810's allocation replay) on
+  # data shaped like the real thing.
+  ls "$REPO/supabase/migrations" | sort \
+    | awk -v first="$SEED_BASELINE" -v last="$LAST_APPLIED" \
+          '$0 > first && $0 <= last'
+}
+
+# Apply a list of migrations read on stdin, printing one line each. Used for
+# both the catch-up and the deploy so a failure reads the same either way.
+apply_list() {
+  local label="$1" n=0 m out note
+  while read -r m; do
+    [ -n "$m" ] || continue
+    out=$(psql "$(db)" -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/migrations/$m" 2>&1) || {
+      echo "FAILED: $m"; echo "$out" | grep -E "ERROR|DETAIL" | head -4; exit 1; }
+    n=$((n+1))
+    # `|| true` is load-bearing: grep exits 1 when a migration prints no
+    # notice, and under `set -e` that would abort the run with no message.
+    note=$(echo "$out" | grep -oE "NOTICE:.*(replayed|backfilled).*" | head -1 | sed 's/NOTICE:  //') || true
+    printf "  ok  %-44s %s\n" "$m" "${note:-}"
+  done
+  echo "  $n $label"
 }
 
 refuse_production() {
@@ -111,12 +162,12 @@ cmd_rehearse() {
   echo "=== Rush OS staging rehearsal ==="
   echo
   if [ -z "$DB_URL" ]; then
-    echo "--- resetting the local cluster to $LAST_APPLIED"
-    # `upto` stops BEFORE the named file, so name the first pending one.
-    "$REPO/scripts/dev-db.sh" upto "$(pending_migrations | head -1)" >/dev/null
+    echo "--- resetting the local cluster to $SEED_BASELINE"
+    # `upto` stops BEFORE the named file, so name the one after the baseline.
+    "$REPO/scripts/dev-db.sh" upto "$(catchup_migrations | head -1)" >/dev/null
     psql "$(db)" -q -c "ALTER DATABASE rushos SET rushos.staging = 'yes';"
   else
-    echo "--- using the database you gave; it must already be at $LAST_APPLIED"
+    echo "--- using the database you gave; it must be at $SEED_BASELINE"
   fi
 
   refuse_production
@@ -127,20 +178,12 @@ cmd_rehearse() {
     | sed 's/^[^N]*NOTICE:  //'
 
   echo
-  echo "--- applying the pending migrations"
-  local n=0
-  while read -r m; do
-    [ -n "$m" ] || continue
-    local out; out=$(psql "$(db)" -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/migrations/$m" 2>&1) || {
-      echo "FAILED: $m"; echo "$out" | grep -E "ERROR|DETAIL" | head -4; exit 1; }
-    n=$((n+1))
-    # `|| true` is load-bearing: grep exits 1 when a migration prints no
-    # notice, and under `set -e` that would abort the run with no message.
-    local note
-    note=$(echo "$out" | grep -oE "NOTICE:.*(replayed|backfilled).*" | head -1 | sed 's/NOTICE:  //') || true
-    printf "  ok  %-44s %s\n" "$m" "${note:-}"
-  done <<< "$(pending_migrations)"
-  echo "  $n migrations applied"
+  echo "--- catching up to production ($LAST_APPLIED), which has these already"
+  catchup_migrations | apply_list "catch-up migrations replayed"
+
+  echo
+  echo "--- THE DEPLOY: the migrations production does not have yet"
+  pending_migrations | apply_list "migrations deployed"
 
   echo
   psql "$(db)" -v ON_ERROR_STOP=1 -f "$REPO/supabase/staging-verify.sql" 2>&1 \

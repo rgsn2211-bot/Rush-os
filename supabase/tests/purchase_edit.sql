@@ -334,10 +334,16 @@ DECLARE
   v_item   uuid;
   v_pur    uuid;
   v_ok     boolean := false;
-  v_ok2    boolean := false;
+  v_qty0   numeric;
+  v_qty1   numeric;
+  v_hist0  int;
+  v_hist1  int;
 BEGIN
   SELECT id INTO v_item FROM inventory_items WHERE name = 'Test Milk';
   SELECT id INTO v_pur FROM purchases WHERE purchased_on = DATE '2026-07-05';
+  SELECT stock_base_qty INTO v_qty0 FROM inventory_items WHERE id = v_item;
+  SELECT count(*) INTO v_hist0 FROM inventory_cost_history
+   WHERE inventory_item_id = v_item;
 
   PERFORM set_config('request.jwt.claim.sub', v_worker::text, true);
   EXECUTE 'set local role authenticated';
@@ -351,21 +357,43 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_ok := true;
   END;
-  -- And the internal helper is not callable at all: EXECUTE was revoked from
-  -- PUBLIC, so a worker cannot move stock and write its history row directly.
+  -- And the internal helper moves nothing for them either. Note what is NOT
+  -- asserted here: that the call is refused. The migration revokes EXECUTE
+  -- from PUBLIC to mark the function internal, but on Supabase that is close
+  -- to symbolic — the project grants EXECUTE on every new function in `public`
+  -- to anon, authenticated and service_role by default privilege, so the
+  -- revoke strips only the implicit grant and a logged-in user can still call
+  -- it. supabase/dev-shim.sql reproduces those grants so this cluster answers
+  -- the way production does.
+  --
+  -- RLS is therefore the control, and it is what gets asserted: with no worker
+  -- policy on inventory_items, apply_stock_delta's locked SELECT returns no
+  -- row, v_qty_before is null, and it returns having written nothing. Whether
+  -- it raises or returns quietly is not the point; that the shelf and the
+  -- ledger are untouched is.
   BEGIN
     PERFORM public.apply_stock_delta(v_item, 1, 1, 'purchase', NULL,
                                      '2026-07-26', NULL, NULL, false);
   EXCEPTION WHEN OTHERS THEN
-    v_ok2 := true;
+    NULL;
   END;
   EXECUTE 'set local role none';
+
+  SELECT stock_base_qty INTO v_qty1 FROM inventory_items WHERE id = v_item;
+  SELECT count(*) INTO v_hist1 FROM inventory_cost_history
+   WHERE inventory_item_id = v_item;
 
   IF NOT v_ok THEN
     RAISE EXCEPTION 'a worker edited a purchase''s payment fields';
   END IF;
-  IF NOT v_ok2 THEN
-    RAISE EXCEPTION 'a worker called apply_stock_delta directly';
+  IF v_qty1 <> v_qty0 THEN
+    RAISE EXCEPTION 'a worker moved stock through apply_stock_delta: % -> %',
+      v_qty0, v_qty1;
+  END IF;
+  IF v_hist1 <> v_hist0 THEN
+    RAISE EXCEPTION
+      'a worker wrote a cost-history row through apply_stock_delta: % -> %',
+      v_hist0, v_hist1;
   END IF;
   RAISE NOTICE 'ok  a worker can neither edit a purchase nor move stock directly';
 END $$;

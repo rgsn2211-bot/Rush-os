@@ -416,32 +416,59 @@ BEGIN
     v_fail := v_fail + 1;
   END IF;
 
-  -- The three entry points are the owner's; the two helpers are internal and
-  -- must not be reachable from a session, or a caller could write a plan
-  -- straight past the status gate and the staleness guard.
+  -- All five must be callable by `authenticated`, helpers included. That reads
+  -- backwards for something named internal, so the reason is worth stating:
+  -- these appliers are deliberately NOT SECURITY DEFINER, so RLS still applies
+  -- to the caller and is the control — and Postgres therefore checks EXECUTE on
+  -- each NESTED call against the caller too. An entry point that can be called
+  -- but whose helper cannot fails at run time with `permission denied for
+  -- function ...` on every single approval. `REVOKE ... FROM PUBLIC` in the
+  -- migration marks the helpers internal and strips the implicit grant; it is
+  -- not the security boundary and must not be mistaken for one.
+  --
+  -- What actually keeps a worker out: inventory_items, inventory_cost_history
+  -- and inventory_usage each carry owner/pos_manager policies with USING AND
+  -- WITH CHECK and no worker policy, so a worker calling a helper directly
+  -- moves nothing. Proven in supabase/tests/function_privileges.sql, which
+  -- also drives a real approval and a real correction as role `authenticated`.
   SELECT count(*) INTO v_n
   FROM pg_proc p
   WHERE p.pronamespace = 'public'::regnamespace
     AND p.proname IN ('apply_count_approval', 'apply_count_edit',
-                      'revert_count_stock')
+                      'revert_count_stock', 'check_count_guard',
+                      'apply_count_plan_lines')
     AND has_function_privilege('authenticated', p.oid, 'EXECUTE');
-  IF v_n = 3 THEN
-    RAISE NOTICE 'PASS  the 3 count entry points are granted to authenticated';
+  IF v_n = 5 THEN
+    RAISE NOTICE 'PASS  all 5 count appliers are callable by authenticated';
   ELSE
-    RAISE NOTICE 'FAIL  % of 3 count entry points are callable', v_n;
+    RAISE NOTICE 'FAIL  only % of 5 count appliers are callable by '
+                 'authenticated — approving a count would fail with '
+                 '"permission denied for function"', v_n;
     v_fail := v_fail + 1;
   END IF;
 
+  -- The general form of the same trap, over the whole schema: any caller-rights
+  -- function a session can call that in turn calls one it cannot.
   SELECT count(*) INTO v_n
-  FROM pg_proc p
-  WHERE p.pronamespace = 'public'::regnamespace
-    AND p.proname IN ('check_count_guard', 'apply_count_plan_lines')
-    AND (has_function_privilege('authenticated', p.oid, 'EXECUTE')
-      OR has_function_privilege('anon', p.oid, 'EXECUTE'));
+  FROM (
+    WITH f AS (
+      SELECT p.oid, p.proname, p.prosrc, p.prosecdef,
+             has_function_privilege('authenticated', p.oid, 'EXECUTE') AS callable
+        FROM pg_proc p
+       WHERE p.pronamespace = 'public'::regnamespace
+         AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
+    )
+    SELECT 1
+      FROM f caller
+      JOIN f callee ON caller.oid <> callee.oid
+                   AND caller.prosrc ~ ('public\.' || callee.proname || '\s*\(')
+     WHERE caller.callable AND NOT caller.prosecdef AND NOT callee.callable
+  ) s;
   IF v_n = 0 THEN
-    RAISE NOTICE 'PASS  the 2 internal count helpers are revoked';
+    RAISE NOTICE 'PASS  no caller-rights function calls one authenticated '
+                 'cannot execute';
   ELSE
-    RAISE NOTICE 'FAIL  % internal count helper(s) are callable from a session', v_n;
+    RAISE NOTICE 'FAIL  % nested call(s) authenticated cannot execute', v_n;
     v_fail := v_fail + 1;
   END IF;
 

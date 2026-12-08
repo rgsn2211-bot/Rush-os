@@ -113,10 +113,27 @@ COMMENT ON FUNCTION public.apply_stock_delta IS
   'the position is read here so two concurrent movements cannot overwrite each '
   'other.';
 
--- Postgres grants EXECUTE to PUBLIC on a new function. Without this revoke any
--- logged-in user could move stock and write its history row directly, skipping
--- every guard the entry points apply — and RLS on inventory_items would not
--- stop a worker, who is allowed to update it on a receive.
+-- Postgres grants EXECUTE to PUBLIC on a new function; this revoke marks
+-- apply_stock_delta internal, so nothing but the entry points above is meant to
+-- reach it.
+--
+-- Two notes for anyone reading this as a security boundary, because the
+-- original comment here overstated it on both counts:
+--
+--   * On Supabase the revoke is close to symbolic. `ALTER DEFAULT PRIVILEGES IN
+--     SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated,
+--     service_role` is set on the project, so this function was handed explicit
+--     grants to those three roles at creation and revoking PUBLIC leaves them.
+--   * RLS, not this line, is what actually stops a worker. `inventory_items`
+--     and `inventory_cost_history` each carry owner/pos_manager policies with
+--     USING AND WITH CHECK and NO worker policy, so called by a worker the
+--     locked SELECT returns no row, `v_qty_before` is null, and the function
+--     returns having changed nothing. Proven in
+--     supabase/tests/function_privileges.sql.
+--
+-- Do not add a GRANT here: this migration is already applied in production, so
+-- an edit to it never runs. The dev cluster gets the same privileges from
+-- supabase/dev-shim.sql instead.
 REVOKE EXECUTE ON FUNCTION public.apply_stock_delta(
   uuid, numeric, bigint, text, uuid, date, numeric, text, boolean
 ) FROM PUBLIC;

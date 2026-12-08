@@ -319,26 +319,83 @@ BEGIN
   RAISE NOTICE 'ok  a worker cannot approve a closing (RLS still applies)';
 END $$;
 
--- ---- 10. the internal poster is not a back door ------------------------------
+-- ---- 10. the internal poster is not a back door for a worker -----------------
 -- post_closing_effects skips both guards its callers apply: the status check and
--- the refusal to rewrite a reconciled day. Postgres grants EXECUTE on a new
--- function to PUBLIC, so the migration revokes it.
+-- the refusal to rewrite a reconciled day. This case used to assert that the
+-- migration's `REVOKE EXECUTE ... FROM PUBLIC` made it uncallable. That was
+-- wrong, and passed only because the dev cluster was a plain Postgres:
+--
+--   * On Supabase the project sets `ALTER DEFAULT PRIVILEGES IN SCHEMA public
+--     GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role`, so
+--     every new function is handed explicit grants at creation and revoking
+--     PUBLIC leaves them standing. In production `authenticated` has always
+--     held EXECUTE on this function. supabase/dev-shim.sql now reproduces that,
+--     so this cluster answers the way production does.
+--   * Worse, the revoke could not have held anyway: approve_daily_closing is
+--     caller-rights, not SECURITY DEFINER, so Postgres checks EXECUTE on the
+--     nested call against the CALLER. A revoke that actually bit would break
+--     every EOD approval. See supabase/tests/function_privileges.sql, which
+--     asserts that invariant over the whole schema.
+--
+-- So what is asserted is the control that really operates: RLS. A worker
+-- calling the poster directly writes nothing, because cash_movements and
+-- settlements are owner-only with USING AND WITH CHECK. An owner calling it
+-- directly would indeed skip the guards — they are trusted and can already
+-- write those tables by hand, so the guards are there to protect them from a
+-- mistake, not from themselves.
 DO $$
 DECLARE
-  v_owner uuid := '22222222-2222-2222-2222-222222222222';
+  v_worker uuid := '11111111-1111-1111-1111-111111111111';
+  v_cash0  int;
+  v_cash1  int;
+  v_sett0  int;
+  v_sett1  int;
 BEGIN
-  IF has_function_privilege('authenticated',
-       'public.post_closing_effects(uuid, date, bigint, jsonb, uuid)',
-       'EXECUTE') THEN
-    RAISE EXCEPTION
-      'post_closing_effects is callable by any logged-in user';
-  END IF;
   IF NOT has_function_privilege('authenticated',
        'public.approve_daily_closing(uuid, bigint, bigint, bigint, jsonb, uuid)',
        'EXECUTE') THEN
     RAISE EXCEPTION 'the owner cannot approve a closing at all';
   END IF;
-  RAISE NOTICE 'ok  only the two guarded entry points are callable';
+  IF NOT has_function_privilege('authenticated',
+       'public.post_closing_effects(uuid, date, bigint, jsonb, uuid)',
+       'EXECUTE') THEN
+    RAISE EXCEPTION
+      'approve_daily_closing calls post_closing_effects as the caller, so a '
+      'session that cannot execute it cannot approve a closing at all';
+  END IF;
+
+  SELECT count(*) INTO v_cash0 FROM cash_movements;
+  SELECT count(*) INTO v_sett0 FROM settlements;
+
+  PERFORM set_config('request.jwt.claim.sub', v_worker::text, true);
+  EXECUTE 'set local role authenticated';
+  BEGIN
+    PERFORM public.post_closing_effects(
+      gen_random_uuid(), DATE '2026-07-05', 50000,
+      jsonb_build_array(jsonb_build_object(
+        'channel', 'card', 'platform', NULL, 'expected_fils', 50000,
+        'accrued_fee_fils', 0, 'sales_date', '2026-07-05',
+        'gross_fils', 50000)),
+      v_worker);
+  EXCEPTION WHEN OTHERS THEN
+    NULL;   -- refused or no-op; either way the assertion below is the point
+  END;
+  EXECUTE 'set local role none';
+
+  SELECT count(*) INTO v_cash1 FROM cash_movements;
+  SELECT count(*) INTO v_sett1 FROM settlements;
+
+  IF v_cash1 <> v_cash0 THEN
+    RAISE EXCEPTION 'a worker posted cash through post_closing_effects: % -> %',
+      v_cash0, v_cash1;
+  END IF;
+  IF v_sett1 <> v_sett0 THEN
+    RAISE EXCEPTION
+      'a worker created settlements through post_closing_effects: % -> %',
+      v_sett0, v_sett1;
+  END IF;
+  RAISE NOTICE 'ok  the entry points are callable and the poster writes '
+               'nothing for a worker';
 END $$;
 
 \echo 'closing_approval.sql: all cases passed'

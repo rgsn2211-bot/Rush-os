@@ -159,6 +159,9 @@ Callers that pass no fingerprint (scripts, a historical re-run) are not gated.
 | Changing a pending purchase or waste entry an approved count folded in is **refused until the owner confirms**, and nothing is written when it is. | `count-impact.test.ts` |
 | Re-running the count afterwards lands back on the counted figure exactly, with the ledger reconciled. | `count-impact.test.ts`, `count_approval.sql` §7 |
 | A change that touched no approved count needs no confirmation: a later date, a delivery entered after the approval, a pending count, an excluded line, a cost-only edit. | `count-impact.test.ts` |
+| An owner can **actually call** the appliers as the role PostgREST uses (`authenticated`, identity from the JWT claim) — a full approval and a full correction, end to end. | `function_privileges.sql` |
+| A worker holding the same `EXECUTE` privilege still **moves no stock and writes no ledger row** through the internal helpers, because RLS and not the grant is the control. | `function_privileges.sql`, `purchase_edit.sql`, `closing_approval.sql` |
+| No caller-rights function a session can call in turn calls one it **cannot** execute — the whole-schema form of a trap that would break every approval at run time. | `function_privileges.sql`, `staging-verify.sql` |
 
 The TypeScript tests assert what the services **decide**, against a fake
 Supabase. `supabase/tests/` asserts what the database **does** with those
@@ -166,8 +169,28 @@ decisions: `count_reconciliation.sql` covers real `numeric` and `bigint`
 arithmetic, the CHECK constraints, the `ON DELETE CASCADE`, the receipt-date
 join, the pending-movement union, the `lag()` recurrence and RLS;
 `count_approval.sql` covers the transaction itself — rollback, retry, the
-status gate, the staleness guard under row locks, and reverting. Run both with
-`scripts/dev-db.sh test`.
+status gate, the staleness guard under row locks, and reverting.
+
+`function_privileges.sql` covers the half both of those still miss. The
+service tests have no engine to refuse anything, and every other file here runs
+as the cluster superuser, which bypasses `EXECUTE` checks and RLS alike — so
+nothing proved that the appliers can be called by the role that actually calls
+them. They are deliberately **not** `SECURITY DEFINER`, which keeps RLS as the
+control but means Postgres checks `EXECUTE` on each nested call against the
+caller: an entry point whose helper the caller cannot execute fails at run time
+with `permission denied for function`, every time, with nothing in the schema
+shape to show it. That file drives a real approval and a real correction as
+role `authenticated`, asserts the whole-schema invariant, and then checks the
+other direction — that a worker with the same privilege still writes nothing.
+
+A note on the `REVOKE EXECUTE ... FROM PUBLIC` lines in the migrations: they
+mark a helper internal, and that is all they do. Supabase grants `EXECUTE` on
+every new `public` function to `anon`, `authenticated` and `service_role` by
+default privilege, so revoking PUBLIC strips only the implicit grant. RLS is
+the boundary. `supabase/dev-shim.sql` reproduces those default privileges so
+the disposable cluster answers the way production does.
+
+Run them all with `scripts/dev-db.sh test`.
 
 ### How an approval is applied
 
