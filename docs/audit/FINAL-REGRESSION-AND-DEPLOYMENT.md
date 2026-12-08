@@ -276,13 +276,23 @@ supabase db dump --db-url "$PROD_DB_URL" -f rush-prod-$(date +%Y%m%d-%H%M).sql
 supabase db dump --db-url "$PROD_DB_URL" --data-only -f rush-prod-data-$(date +%Y%m%d-%H%M).sql
 ```
 
-4. **Prove the backup restores before relying on it.** This is one command and
-   it restores into a throwaway local database, compares every table's row
-   count, applies the pending migration and runs the verification suite:
+4. **Prove the backup restores before relying on it.** One command, and it
+   fails rather than reports: every table in the production manifest must have
+   its own `COPY` block, every table's row count must match production
+   exactly, the dump must carry `pg_dump`'s completion marker, and only then
+   is it restored into a throwaway database and put through the verification
+   suite. A row count that matches is **not** on its own treated as a pass —
+   a dump can hold every row and still be missing two dozen foreign keys (the
+   reason is in the function's own comment), which is why the restored
+   database is then exercised rather than merely counted.
 
 ```bash
 scripts/staging.sh restore-check --dump rush-prod-data-$(date +%Y%m%d-%H%M).sql
 ```
+
+   **On Windows, follow `scripts/deploy/README-windows.md` instead** — steps 2
+   and 3 there are this stage, done with the PostgreSQL 17 client tools and
+   the session pooler, with the same refusal to infer health from row counts.
 
 5. **Take the fresh financial baseline.** Read-only, safe against production:
 

@@ -58,3 +58,14 @@ next-env.d.ts
 # Audit reports holding real financial figures — kept outside the repo
 docs/audit/INVENTORY-AUDIT.md
 docs/audit/HISTORICAL-CORRECTION-PREVIEW.md
+
+# Financial fingerprints and deployment baselines. Same reason: these are
+# snapshots of real revenue, balances and liabilities. The runbook captures
+# them on the deploying machine and diffs before against after; nothing needs
+# a copy in git, and a copy here would outlive its accuracy anyway.
+docs/audit/fingerprints/
+baseline-before.txt
+baseline-after.txt
+verify-prod.txt
+verify-restored.txt
+*.dump
