@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { WasteLogWithDetails } from "@/types/inventory";
 import { formatFils } from "@/lib/calculations/currency";
@@ -12,6 +12,10 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Check, X, Undo2, Pencil } from "lucide-react";
 import { WASTE_REASONS } from "@/lib/validators/waste";
+import {
+  useCountImpactGuard,
+  CountImpactNotice,
+} from "@/features/inventory-count/count-impact-notice";
 
 const REASON_LABELS: Record<string, string> = {
   spoilage: "Spoilage",
@@ -25,6 +29,14 @@ export function WasteDetail({ log }: { log: WasteLogWithDetails }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /*
+   * Both the edit and the rejection can leave an approved stock count measured
+   * against a shelf that never existed. The guard holds the warning; the ref
+   * holds whichever of the two the owner attempted, so "do it anyway" re-sends
+   * that one and not the other.
+   */
+  const guard = useCountImpactGuard();
+  const retry = useRef<() => void>(() => {});
 
   const isPending = log.status === "needs_review";
   const isApproved = log.status === "approved";
@@ -56,29 +68,30 @@ export function WasteDetail({ log }: { log: WasteLogWithDetails }) {
     }
 
     setLoading(true);
-    const res = await fetch(`/api/waste/${log.id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        stockQty: parsedQty,
-        reason,
-        notes: notes.trim() || null,
-        ...(effectiveOn ? { effectiveOn } : {}),
+    retry.current = save;
+    const outcome = await guard.attempt((confirmed) =>
+      fetch(`/api/waste/${log.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          stockQty: parsedQty,
+          reason,
+          notes: notes.trim() || null,
+          ...(effectiveOn ? { effectiveOn } : {}),
+          ...(confirmed ? { confirmCountImpact: true } : {}),
+        }),
       }),
-    });
+    );
+    setLoading(false);
 
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(
-        typeof data.error === "string" ? data.error : "Could not save changes",
-      );
-      setLoading(false);
+    if (outcome === "failed") {
+      setError(guard.error ?? "Could not save changes");
       return;
     }
-
-    setEditing(false);
-    setLoading(false);
-    router.refresh();
+    if (outcome === "done") {
+      setEditing(false);
+      router.refresh();
+    }
   }
 
   async function act(action: "approve" | "reject" | "void") {
@@ -93,21 +106,47 @@ export function WasteDetail({ log }: { log: WasteLogWithDetails }) {
 
     setLoading(true);
     setError(null);
-    const res = await fetch(`/api/waste/${log.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
+    /*
+     * Rejecting can leave an approved count's stock overstated: the loss had
+     * already happened when the shelf was counted, so the count expected the
+     * entry and booked no variance for it.
+     */
+    retry.current = () => void act(action);
+    const outcome = await guard.attempt((confirmed) =>
+      fetch(`/api/waste/${log.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          ...(confirmed ? { confirmCountImpact: true } : {}),
+        }),
+      }),
+    );
+    setLoading(false);
 
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(typeof data.error === "string" ? data.error : "Action failed");
-      setLoading(false);
+    if (outcome === "failed") {
+      setError(guard.error ?? "Action failed");
       return;
     }
+    if (outcome === "done") {
+      router.push("/owner/waste");
+      router.refresh();
+    }
+  }
 
-    router.push("/owner/waste");
-    router.refresh();
+  if (guard.phase !== "clear") {
+    return (
+      <CountImpactNotice
+        guard={guard}
+        actionLabel="Change it"
+        onConfirm={() => retry.current()}
+        onFinished={() => {
+          guard.reset();
+          setEditing(false);
+          router.refresh();
+        }}
+      />
+    );
   }
 
   return (

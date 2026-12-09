@@ -46,6 +46,8 @@ const UNIQUE_NOT_NULL: Record<string, string[]> = {
   register_cash_outs: ["idempotency_key"],
 };
 
+import { COUNT_APPLIERS } from "./count-appliers";
+
 class Builder implements PromiseLike<{ data: any; error: any }> {
   private op: "select" | "insert" | "update" | "delete" = "select";
   private payload: Row[] = [];
@@ -309,6 +311,16 @@ export interface FakeDb {
    * runs — the worst kind of green. So these tests assert what the service
    * DECIDED (which account, what total, which reason), and the SQL tests under
    * `supabase/tests/` assert what the database DID.
+   *
+   * Two exceptions, listed in `COUNT_APPLIERS`: `apply_count_approval` and
+   * `revert_count_stock`. They are still recorded, and additionally their
+   * WRITES are performed, because editing an approved count is two
+   * transactions and the second one's plan is computed from the position the
+   * first left behind — a pure recorder makes the service compute that plan
+   * against stock the revert never touched. Only the writing is emulated; the
+   * transaction, the locks, the staleness guard and the status gate are not,
+   * and are asserted against a real engine in
+   * `supabase/tests/count_approval.sql`. See src/test-stubs/count-appliers.ts.
    */
   rpcCalls: RpcCall[];
   rpc(fn: string, args?: Row): Promise<{ data: unknown; error: unknown }>;
@@ -335,7 +347,7 @@ export function makeFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
   const rpcCalls: RpcCall[] = [];
   const rpcFailures = new Map<string, string>();
   const rpcReturns = new Map<string, unknown>();
-  return {
+  const self: FakeDb = {
     tables,
     rpcCalls,
     from(table: string) {
@@ -348,6 +360,9 @@ export function makeFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
         rpcFailures.delete(fn);
         return { data: null, error: { message: failure } };
       }
+      // The two count appliers also write. Everything else is recorded only.
+      const applier = COUNT_APPLIERS[fn];
+      if (applier) await applier(self, args);
       return { data: rpcReturns.get(fn) ?? null, error: null };
     },
     failRpc(fn: string, message: string) {
@@ -357,4 +372,5 @@ export function makeFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
       rpcReturns.set(fn, data);
     },
   };
+  return self;
 }

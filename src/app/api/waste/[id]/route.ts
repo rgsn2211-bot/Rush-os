@@ -3,6 +3,10 @@ import { createClient } from "@/lib/supabase/server";
 import { requireOwner } from "@/lib/auth";
 import { wasteReviewSchema, wasteEditSchema } from "@/lib/validators/waste";
 import { reviewWaste, editWaste, voidApprovedWaste } from "@/services/waste";
+import {
+  countImpactResponse,
+  readCountImpactConfirmation,
+} from "@/lib/count-impact-response";
 
 export async function PATCH(
   request: NextRequest,
@@ -22,10 +26,20 @@ export async function PATCH(
     if (parsed.data.action === "void") {
       await voidApprovedWaste(db, id, authUser.id);
     } else {
-      await reviewWaste(db, id, parsed.data.action, authUser.id);
+      await reviewWaste(
+        db,
+        id,
+        parsed.data.action,
+        authUser.id,
+        readCountImpactConfirmation(request, body),
+      );
     }
     return Response.json({ success: true });
   } catch (err) {
+    // Rejecting this entry would leave an approved count's stock overstated:
+    // answer with the counts so the owner sees it before confirming.
+    const conflict = countImpactResponse(err);
+    if (conflict) return conflict;
     const message = err instanceof Error ? err.message : "Review failed";
     return Response.json({ error: message }, { status: 400 });
   }
@@ -50,9 +64,17 @@ export async function PUT(
   }
 
   try {
-    await editWaste(db, id, parsed.data, authUser.id);
+    await editWaste(
+      db,
+      id,
+      parsed.data,
+      authUser.id,
+      readCountImpactConfirmation(request, body),
+    );
     return Response.json({ success: true });
   } catch (err) {
+    const conflict = countImpactResponse(err);
+    if (conflict) return conflict;
     const message = err instanceof Error ? err.message : "Edit failed";
     return Response.json({ error: message }, { status: 400 });
   }

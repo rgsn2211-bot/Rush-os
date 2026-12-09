@@ -142,18 +142,62 @@ function seedCount(counted: number): FakeDb {
 }
 
 describe("owner count control", () => {
-  it("remove-record deletes the count and its ledger rows but keeps the stock", async () => {
+  /**
+   * "Remove record" used to hard-delete the count and its lines, and had no
+   * status guard at all — one click on a submission the owner had not yet
+   * looked at destroyed what the worker counted, with nothing left to audit.
+   * It is now a soft delete, and only on a count that actually moved stock.
+   */
+  it("remove-record keeps the record, drops its ledger rows and keeps the stock", async () => {
     const f = seedCount(900); // 100 g shrinkage
     await reviewCount(db(f), "cnt1", "approve", OWNER);
     expect(f.tables.inventory_items[0].stock_base_qty).toBe(900);
     expect(f.tables.inventory_usage).toHaveLength(1);
 
-    await deleteCountAsOwner(db(f), "cnt1");
+    await deleteCountAsOwner(db(f), "cnt1", OWNER);
 
-    expect(f.tables.inventory_counts).toHaveLength(0);
+    // The record and every line the worker counted survive.
+    expect(f.tables.inventory_counts).toHaveLength(1);
+    expect(f.tables.inventory_counts[0].status).toBe("voided");
+    expect(f.tables.inventory_counts[0].reviewed_by).toBe(OWNER);
+    expect(f.tables.inventory_count_items).toHaveLength(1);
+    // And the note says which of the two kinds of void this was, so a kept
+    // stock change is never mistaken for a reverted one.
+    expect(String(f.tables.inventory_counts[0].notes)).toMatch(
+      /stock adjustment was deliberately kept/i,
+    );
+
+    // Reports stop counting it; stock keeps the adjustment the count made.
     expect(f.tables.inventory_usage).toHaveLength(0);
-    // Stock keeps the adjustment the count made.
     expect(f.tables.inventory_items[0].stock_base_qty).toBe(900);
+  });
+
+  it("remove-record refuses a count that has not been approved", async () => {
+    const f = seedCount(900);
+
+    await expect(deleteCountAsOwner(db(f), "cnt1", OWNER)).rejects.toThrow(
+      /Reject it instead/i,
+    );
+
+    // Nothing touched: the submission is still there, still waiting.
+    expect(f.tables.inventory_counts[0].status).toBe("needs_review");
+    expect(f.tables.inventory_count_items).toHaveLength(1);
+  });
+
+  it("remove-record refuses a count that is already voided", async () => {
+    const f = seedCount(900);
+    await reviewCount(db(f), "cnt1", "approve", OWNER);
+    await deleteCountAsOwner(db(f), "cnt1", OWNER);
+
+    await expect(deleteCountAsOwner(db(f), "cnt1", OWNER)).rejects.toThrow(
+      /Only an approved count/i,
+    );
+    // The first removal's note is not stacked a second time.
+    expect(
+      String(f.tables.inventory_counts[0].notes).match(
+        /deliberately kept/g,
+      ),
+    ).toHaveLength(1);
   });
 
   it("void-and-revert restores each item's pre-count stock and value", async () => {

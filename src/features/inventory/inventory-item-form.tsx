@@ -72,6 +72,19 @@ export function InventoryItemForm({
     "weighted_average" | "fixed"
   >(item?.costingMethod ?? "weighted_average");
 
+  /**
+   * Both unit boxes hold the same word, so there is no conversion to make.
+   *
+   * The form used to default the conversion to 1000 and leave the box editable
+   * whatever the units said, which is how two items ended up configured as
+   * "1 pc = 100 pc": the owner meant a box of 100, but every screen then asked
+   * the worker to count in `pc` while reading the number as boxes. The API
+   * refuses it now (see `sameUnitConversionMessage`); here it simply cannot be
+   * typed.
+   */
+  const sameUnit =
+    baseUnit.trim().toLowerCase() === stockUnit.trim().toLowerCase();
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -82,7 +95,7 @@ export function InventoryItemForm({
       category: category.trim() || undefined,
       baseUnit: baseUnit.trim(),
       stockUnit: stockUnit.trim(),
-      basePerStock: Number(basePerStock) || 1,
+      basePerStock: sameUnit ? 1 : Number(basePerStock) || 1,
       purchaseUnit: purchaseUnit.trim() || stockUnit.trim(),
       unitsPerPurchase: Number(unitsPerPurchase) || 1,
       expiry,
@@ -219,21 +232,41 @@ export function InventoryItemForm({
                   </Select>
                 </div>
                 <div className="sm:col-span-2">
-                  <Label htmlFor="basePerStock">
-                    Conversion: 1 {stockUnit} = ? {baseUnit}
-                  </Label>
-                  <Input
-                    id="basePerStock"
-                    type="number"
-                    min="0.001"
-                    step="any"
-                    value={basePerStock}
-                    onChange={(e) => setBasePerStock(e.target.value)}
-                    className="font-mono"
-                  />
-                  <p className="text-ink-3 mt-1 text-xs">
-                    e.g. 1 kg = 1000 g, or 1 btl = 750 ml
-                  </p>
+                  {sameUnit ? (
+                    <>
+                      <Label htmlFor="basePerStock">Conversion</Label>
+                      <div className="text-ink-2 border-line-2 bg-paper-2 rounded-xl border px-3 py-2.5 font-mono text-sm">
+                        1 {stockUnit} = 1 {stockUnit}
+                      </div>
+                      <p className="text-ink-3 mt-1 text-xs">
+                        Both units are {stockUnit}, so there is nothing to
+                        convert. If you store these in boxes or packs, set the
+                        stock unit to <span className="font-semibold">box</span>{" "}
+                        or <span className="font-semibold">bag</span> and put
+                        how many {baseUnit} are in one here — otherwise every
+                        screen asks your worker for {stockUnit} while the number
+                        is read as boxes.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <Label htmlFor="basePerStock">
+                        Conversion: 1 {stockUnit} = ? {baseUnit}
+                      </Label>
+                      <Input
+                        id="basePerStock"
+                        type="number"
+                        min="0.001"
+                        step="any"
+                        value={basePerStock}
+                        onChange={(e) => setBasePerStock(e.target.value)}
+                        className="font-mono"
+                      />
+                      <p className="text-ink-3 mt-1 text-xs">
+                        e.g. 1 kg = 1000 g, or 1 btl = 750 ml
+                      </p>
+                    </>
+                  )}
                 </div>
               </div>
 

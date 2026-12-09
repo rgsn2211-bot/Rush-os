@@ -21,6 +21,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { firstValidationMessage } from "@/lib/validation-message";
+import {
+  useCountImpactGuard,
+  CountImpactNotice,
+} from "@/features/inventory-count/count-impact-notice";
 
 interface EditLine {
   inventoryItemId: string;
@@ -59,6 +63,9 @@ export function PurchaseEditForm({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const guard = useCountImpactGuard((raw) =>
+    firstValidationMessage(raw, "Failed to save changes"),
+  );
 
   const [supplierId, setSupplierId] = useState(purchase.supplierId ?? "");
   const [purchasedOn, setPurchasedOn] = useState(purchase.purchasedOn);
@@ -134,8 +141,10 @@ export function PurchaseEditForm({
     setLines(lines.filter((_, i) => i !== index));
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  // The event is optional so the count-impact panel can re-submit the same
+  // edit once the owner has confirmed it.
+  async function handleSubmit(e?: React.FormEvent) {
+    e?.preventDefault();
     setError(null);
     if (lines.length === 0) {
       setError("A purchase needs at least one item.");
@@ -161,25 +170,48 @@ export function PurchaseEditForm({
       })),
     };
 
-    const res = await fetch(`/api/purchases/${purchase.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    /*
+     * Changing a PENDING delivery's quantities or its arrival date moves the
+     * shelf an approved count was measured against. The guard shows which
+     * counts before the edit goes through, and offers to re-run them after.
+     */
+    const outcome = await guard.attempt((confirmed) =>
+      fetch(`/api/purchases/${purchase.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          confirmed ? { ...body, confirmCountImpact: true } : body,
+        ),
+      }),
+    );
+    setLoading(false);
 
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(firstValidationMessage(data.error, "Failed to save changes"));
-      setLoading(false);
+    if (outcome === "failed") {
+      setError(guard.error ?? "Failed to save changes");
       return;
     }
-
-    router.push(`/owner/purchases/${purchase.id}`);
-    router.refresh();
+    if (outcome === "done") {
+      router.push(`/owner/purchases/${purchase.id}`);
+      router.refresh();
+    }
   }
 
   const usedIds = new Set(lines.map((l) => l.inventoryItemId));
   const availableItems = inventoryItems.filter((i) => !usedIds.has(i.id));
+
+  if (guard.phase !== "clear") {
+    return (
+      <CountImpactNotice
+        guard={guard}
+        actionLabel="Save the change"
+        onConfirm={() => void handleSubmit()}
+        onFinished={() => {
+          router.push(`/owner/purchases/${purchase.id}`);
+          router.refresh();
+        }}
+      />
+    );
+  }
 
   return (
     <form onSubmit={handleSubmit}>

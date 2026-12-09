@@ -40,6 +40,10 @@ import {
 } from "@/lib/calculations/costing";
 import { freeOfChargeMessage } from "@/lib/validators/inventory";
 import { todayInBahrain } from "@/lib/dates";
+import {
+  assertCountImpactConfirmed,
+  type CountImpactConfirmation,
+} from "./count-impact";
 
 /**
  * Bahrain's date, not the server's.
@@ -417,8 +421,19 @@ export async function receivePurchaseByOwner(
     throw new Error("Only an open order can be received");
   }
   const prepaid = existing.purchase.paidOn !== null;
-  // One date for the whole receipt: the stock, its cost-history rows and
-  // `received_on` must agree, or the panel's running average sorts wrongly.
+  /*
+   * One date for the whole receipt: the stock, its cost-history rows and
+   * `received_on` must agree, or the panel's running average sorts wrongly.
+   *
+   * `today()` is right HERE and is deliberately left alone, unlike
+   * `approvePurchase`. This path receives an open ORDER, where `purchased_on`
+   * is the day the order was placed — dating stock to it would push receipts
+   * weeks too early, the same error as BUG 2 in the other direction. The owner
+   * is physically taking the delivery when this runs, so today is the arrival
+   * date. (No purchase has ever used this path: 0 of 103 approved purchases
+   * were ever `ordered`. If an order is one day received days late, the fix is
+   * an "arrived on" field in `purchaseReceiveSchema`, not this date.)
+   */
   const receivedOn = today();
 
   let totalFils = 0;
@@ -545,7 +560,22 @@ export async function approvePurchase(
   }
 
   let totalFils = 0;
-  const approvedOn = today();
+  /*
+   * Stock lands on the day the goods ARRIVED, not the day the owner got round
+   * to approving — BUG 2 in the audit, and the reason inventory counts could
+   * not be measured against a date at all.
+   *
+   * `purchased_on` is what the worker recorded when they put the delivery in,
+   * so it is the receipt date. Using `today()` here stamped 76 of 103 approved
+   * purchases with a date up to 58 days late, which drove items negative and
+   * made the ledger unable to say what a shelf held on any past day.
+   *
+   * This is the same convention `recordPurchase` already uses for an owner's
+   * own purchase (`receivedOn: purchasedOn`, :253 and :275) — approval was the
+   * one path that disagreed with it. Payment dating (`paid_on`) is a separate
+   * fact and is untouched; no historical row is rewritten.
+   */
+  const receivedOn = existing.purchase.purchasedOn;
 
   for (const entry of input.items) {
     const pi = existing.items.find((i) => i.id === entry.purchaseItemId);
@@ -563,12 +593,12 @@ export async function approvePurchase(
 
     await landStock(db, pi.inventoryItemId, pi.baseQty, lineTotalFils, {
       purchaseId,
-      receivedOn: approvedOn,
+      receivedOn,
       unitCostFils: entry.unitCostFils,
     });
   }
 
-  await approvePurchaseRecord(db, purchaseId, totalFils, approvedOn);
+  await approvePurchaseRecord(db, purchaseId, totalFils, receivedOn);
 
   // Worker cash purchase: register cash left the drawer when the worker
   // recorded it. Keep the drawer truthful — repost the payment at the approved
@@ -586,15 +616,32 @@ export async function approvePurchase(
   }
 }
 
+/**
+ * Owner rejects a pending purchase.
+ *
+ * `confirmation` guards one consequence that is not obvious from this page: an
+ * approved count may have been measured against a shelf that included this
+ * delivery, because the goods were there to be counted even though the receipt
+ * was not approved. Rejecting it then leaves that count's stock short by the
+ * delivery. See `assertCountImpactConfirmed`.
+ */
 export async function rejectPurchase(
   db: SupabaseClient,
   purchaseId: string,
+  confirmation: CountImpactConfirmation = {},
 ): Promise<void> {
   const existing = await getPurchase(db, purchaseId);
   if (!existing) throw new Error("Purchase not found");
   if (existing.status !== "needs_review") {
     throw new Error("Purchase is not pending review");
   }
+  await assertCountImpactConfirmed(
+    db,
+    "purchase",
+    purchaseId,
+    { action: "remove" },
+    confirmation,
+  );
   // Reverse any payment already posted (a worker cash purchase deducted the
   // register at submit); voiding keeps the audit record.
   await deleteCashMovementsBySource(db, "purchase_payment", purchaseId);
@@ -604,9 +651,24 @@ export async function rejectPurchase(
 export async function cancelPurchase(
   db: SupabaseClient,
   id: string,
+  confirmation: CountImpactConfirmation = {},
 ): Promise<void> {
   const purchaseData = await getPurchaseWithItems(db, id);
   if (!purchaseData) throw new Error("Purchase not found");
+
+  /*
+   * Same check as rejecting, and for the same reason. It is a no-op for an
+   * approved purchase, whose quantity is in the ledger where a count read it
+   * like any other movement — only a PENDING receipt is folded in as pending
+   * work that a count can be left depending on.
+   */
+  await assertCountImpactConfirmed(
+    db,
+    "purchase",
+    id,
+    { action: "remove" },
+    confirmation,
+  );
 
   // Only an approved purchase actually moved stock; reverse it if so.
   if (purchaseData.purchase.status === "approved") {
@@ -641,6 +703,7 @@ export async function updatePurchase(
   purchaseId: string,
   input: PurchaseCreateInput,
   editedBy: string,
+  confirmation: CountImpactConfirmation = {},
 ): Promise<void> {
   const existing = await getPurchaseWithItems(db, purchaseId);
   if (!existing) throw new Error("Purchase not found");
@@ -680,6 +743,30 @@ export async function updatePurchase(
    * changes today, and backdating would make every daily position since wrong.
    */
   const editedOn = todayInBahrain();
+
+  /*
+   * Changing a PENDING receipt's quantities or its receipt date can leave an
+   * approved count measured against a shelf that never existed — the count
+   * folded this delivery in because the goods were there to be counted. Checked
+   * here, with the rest of what can refuse the edit, so nothing has been
+   * written when it does.
+   */
+  await assertCountImpactConfirmed(
+    db,
+    "purchase",
+    purchaseId,
+    {
+      action: "edit",
+      baseQtyByItem: itemDetails.reduce((map, d) => {
+        // A purchase may list an item twice; the fold is their sum.
+        map.set(d.item.id, (map.get(d.item.id) ?? 0) + d.baseQty);
+        return map;
+      }, new Map<string, number>()),
+      effectiveOn: input.purchasedOn ?? existing.purchase.purchasedOn,
+    },
+    confirmation,
+  );
+
   // Paid means a movement exists, whatever the review status. See assertPayable.
   assertPayable(
     status !== "ordered" && input.isPaid,

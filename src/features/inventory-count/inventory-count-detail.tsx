@@ -4,9 +4,9 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type {
   InventoryCountWithItems,
-  InventoryCountItemWithDetails,
   InventoryItem,
 } from "@/types/inventory";
+import type { CountPreview } from "@/services/inventory-count";
 import { formatFils } from "@/lib/calculations/currency";
 import { stockToBaseQty } from "@/lib/calculations/costing";
 import { Card } from "@/components/ui/card";
@@ -14,12 +14,42 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import { Check, X, Trash2, Undo2, Pencil, EyeOff } from "lucide-react";
+import Link from "next/link";
+import {
+  Check,
+  X,
+  Trash2,
+  Undo2,
+  Pencil,
+  EyeOff,
+  RefreshCw,
+  AlertTriangle,
+} from "lucide-react";
 
 interface Props {
   count: InventoryCountWithItems;
   /** Every live item, so the owner can add one the worker missed. */
   items: InventoryItem[];
+  /**
+   * What approving would book, computed server-side before the owner decides.
+   * Null once the count is approved — then the page shows what WAS booked.
+   */
+  preview: CountPreview | null;
+}
+
+/** One row of the variance table, from either the preview or the booked lines. */
+interface DisplayRow {
+  key: string;
+  inventoryItemId: string;
+  itemName: string;
+  stockUnit: string;
+  basePerStock: number;
+  expectedBaseQty: number;
+  countedBaseQty: number;
+  varianceBaseQty: number;
+  valueFils: number | null;
+  excluded: boolean;
+  excludedKeptStock: boolean;
 }
 
 /** A base-unit quantity shown in stock units (trailing zeros trimmed). */
@@ -42,11 +72,18 @@ interface EditLine {
   countedStockQty: string;
 }
 
-export function InventoryCountDetail({ count, items }: Props) {
+export function InventoryCountDetail({ count, items, preview }: Props) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+
+  // The preview the owner is looking at. It starts as the server's and is
+  // recomputed whenever they change the one input that is a judgement rather
+  // than a fact: which same-day deliveries arrived after the shelf was counted.
+  const [live, setLive] = useState<CountPreview | null>(preview);
+  const [receivedAfter, setReceivedAfter] = useState<string[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
 
   const isPending = count.status === "needs_review";
   const isApproved = count.status === "approved";
@@ -216,25 +253,97 @@ export function InventoryCountDetail({ count, items }: Props) {
     router.refresh();
   }
 
-  async function handleReview(action: "approve" | "reject" | "void") {
+  /**
+   * Recompute the preview with the owner's same-day answers.
+   *
+   * Read-only: the same figures the approval will book, from the same service
+   * function, with nothing written.
+   */
+  async function refreshPreview(ids: string[]) {
+    setRefreshing(true);
+    setError(null);
+
+    const qs = ids.length > 0 ? `?receivedAfterCount=${ids.join(",")}` : "";
+    const res = await fetch(`/api/inventory-count/${count.id}/preview${qs}`);
+
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setError(
+        typeof data.error === "string"
+          ? data.error
+          : "Could not work out the figures",
+      );
+      setRefreshing(false);
+      return;
+    }
+
+    setLive((await res.json()) as CountPreview);
+    setRefreshing(false);
+  }
+
+  function toggleReceivedAfter(purchaseId: string) {
+    const next = receivedAfter.includes(purchaseId)
+      ? receivedAfter.filter((id) => id !== purchaseId)
+      : [...receivedAfter, purchaseId];
+    setReceivedAfter(next);
+    void refreshPreview(next);
+  }
+
+  async function handleReview(
+    action: "approve" | "reject" | "void" | "rerun",
+  ) {
     setLoading(true);
     setError(null);
 
     const res = await fetch(`/api/inventory-count/${count.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({
+        action,
+        // Both only matter for an approval, and the service ignores them
+        // otherwise. The fingerprint is what makes a stale page refuse.
+        ...(receivedAfter.length > 0
+          ? { receivedAfterCount: receivedAfter }
+          : {}),
+        ...(live ? { fingerprint: live.fingerprint } : {}),
+      }),
     });
 
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       setError(typeof data.error === "string" ? data.error : "Action failed");
       setLoading(false);
+      // 409 means the figures moved under the owner. Pull the new ones so the
+      // page shows what approving would book NOW rather than leaving them stuck.
+      if (res.status === 409) void refreshPreview(receivedAfter);
       return;
     }
 
     router.push("/owner/inventory-count");
     router.refresh();
+  }
+
+  /**
+   * Measure this count again against the books as they now stand, keeping
+   * every counted number.
+   *
+   * The remedy for a pending delivery or waste entry the count was measured
+   * against that has since been rejected, re-sized or re-dated. The change
+   * itself offers this at the time; it lives here as well so it is always
+   * reachable — a browser closed half way through must not leave the stock
+   * wrong with nowhere to put it right.
+   */
+  async function handleRerun() {
+    if (
+      !window.confirm(
+        "Measure this count again against the current books? Every counted " +
+          "number stays as the worker submitted it; only the position it is " +
+          "compared against is brought up to date, and stock follows.",
+      )
+    ) {
+      return;
+    }
+    await handleReview("rerun");
   }
 
   async function handleVoid() {
@@ -251,7 +360,7 @@ export function InventoryCountDetail({ count, items }: Props) {
   async function handleDelete() {
     if (
       !window.confirm(
-        "Remove this count record? The stock KEEPS the adjustment the count made — only the record (and its variance in reports) disappears.",
+        "Take this count out of the reports? The stock KEEPS the adjustment the count made, and the record is kept so you can still see what was counted — it just stops counting as a loss or gain.",
       )
     ) {
       return;
@@ -274,29 +383,82 @@ export function InventoryCountDetail({ count, items }: Props) {
     router.refresh();
   }
 
-  function varianceCell(line: InventoryCountItemWithDetails) {
-    const v = toStock(line.varianceBaseQty, line.basePerStock);
+  function varianceCell(row: DisplayRow) {
+    const v = round(toStock(row.varianceBaseQty, row.basePerStock));
     if (v === 0) return <span className="text-ink-3">0</span>;
     const cls = v < 0 ? "text-rush-red" : "text-emerald-600";
     return (
       <span className={`font-semibold ${cls}`}>
         {v > 0 ? "+" : "−"}
-        {Math.abs(v)} {line.stockUnit ?? ""}
+        {Math.abs(v)} {row.stockUnit}
       </span>
     );
   }
 
-  function valueCell(line: InventoryCountItemWithDetails) {
-    if (!isApproved) return <span className="text-ink-3">—</span>;
-    if (line.valueFils === 0) return <span className="text-ink-3">0.000</span>;
-    const cls = line.valueFils < 0 ? "text-rush-red" : "text-emerald-600";
+  function moneyCell(valueFils: number | null) {
+    if (valueFils === null) return <span className="text-ink-3">—</span>;
+    if (valueFils === 0) return <span className="text-ink-3">0.000</span>;
+    const cls = valueFils < 0 ? "text-rush-red" : "text-emerald-600";
     return (
       <span className={`font-semibold ${cls}`}>
-        {line.valueFils > 0 ? "+" : "−"}
-        {formatFils(Math.abs(line.valueFils))}
+        {valueFils > 0 ? "+" : "−"}
+        {formatFils(Math.abs(valueFils))}
       </span>
     );
   }
+
+  /**
+   * The rows to show.
+   *
+   * While a count is pending these come from the PREVIEW, not from the stored
+   * lines: the stored `expected` is the on-hand at the moment the worker typed,
+   * whereas the approval measures the count against the position the books held
+   * on the count's business date. Showing the stored figure would promise one
+   * variance and book another. Once approved, the stored lines ARE what was
+   * booked, so they are what the owner should see.
+   */
+  const rows: DisplayRow[] = useMemo(() => {
+    if (isPending && live) {
+      return live.lines.map((l) => ({
+        key: l.inventoryItemId,
+        inventoryItemId: l.inventoryItemId,
+        itemName: l.itemName,
+        stockUnit: l.stockUnit,
+        basePerStock: l.basePerStock,
+        expectedBaseQty: l.expectedBaseQty,
+        countedBaseQty: l.countedBaseQty,
+        varianceBaseQty: l.varianceBaseQty,
+        valueFils: l.valueDeltaFils,
+        excluded: false,
+        excludedKeptStock: false,
+      }));
+    }
+    return count.items.map((line) => ({
+      key: line.id,
+      inventoryItemId: line.inventoryItemId,
+      itemName: line.itemName ?? "Item",
+      stockUnit: line.stockUnit ?? "",
+      basePerStock: line.basePerStock || 1,
+      expectedBaseQty: line.expectedBaseQty,
+      countedBaseQty: line.countedBaseQty,
+      varianceBaseQty: line.varianceBaseQty,
+      // A pending count with no preview has no honest figure to show.
+      valueFils: isApproved ? line.valueFils : null,
+      excluded: line.excludedAt !== null,
+      excludedKeptStock: line.excludedKeptStock === true,
+    }));
+  }, [isPending, isApproved, live, count.items]);
+
+  /** The net money on the page: what approving would book, or what it booked. */
+  const totalFils = useMemo(
+    () =>
+      rows.reduce(
+        (sum, r) => (r.excluded ? sum : sum + (r.valueFils ?? 0)),
+        0,
+      ),
+    [rows],
+  );
+  const hasMoney = rows.some((r) => !r.excluded && r.valueFils !== null);
 
   if (editing) {
     return (
@@ -424,6 +586,120 @@ export function InventoryCountDetail({ count, items }: Props) {
         </p>
       )}
 
+      {(isPending || isApproved) && live && live.sameDayReceipts.length > 0 && (
+        <Card className="border-amber-300 bg-amber-50/60 mb-4 p-5">
+          <div className="flex items-start gap-2">
+            <AlertTriangle
+              size={16}
+              className="mt-0.5 shrink-0 text-amber-600"
+            />
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold">
+                {live.sameDayReceipts.length === 1
+                  ? "A delivery is dated the same day as this count"
+                  : `${live.sameDayReceipts.length} deliveries are dated the same day as this count`}
+              </h3>
+              <p className="text-ink-2 mt-1 text-sm">
+                Deliveries record a date, not a time, so Rush OS cannot tell
+                whether the van came before or after the shelf was counted. It
+                assumes the goods were{" "}
+                <span className="font-semibold">already on the shelf</span>,
+                which is right if your worker counts at or after closing. Tick
+                any that arrived <em>after</em> the count.
+                {isApproved &&
+                  " These answers apply to a re-run: they are asked again every" +
+                    " time the count is reconciled rather than remembered, so a" +
+                    " stale answer can never be reused."}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-3 space-y-2">
+            {live.sameDayReceipts.map((r) => (
+              <label
+                key={r.purchaseId}
+                className="flex items-center gap-3 rounded-lg bg-white/70 px-3 py-2 text-sm"
+              >
+                <input
+                  type="checkbox"
+                  checked={receivedAfter.includes(r.purchaseId)}
+                  onChange={() => toggleReceivedAfter(r.purchaseId)}
+                  disabled={refreshing || loading}
+                  className="size-4 shrink-0"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="font-semibold">{r.supplierName}</span>
+                  <span className="text-ink-3">
+                    {" "}
+                    · {r.purchasedOn} · {formatFils(r.totalFils)} BHD
+                    {r.status === "needs_review" && " · still in review"}
+                  </span>
+                </span>
+                <Link
+                  href={r.href}
+                  className="text-navy shrink-0 text-xs font-semibold hover:underline"
+                >
+                  View
+                </Link>
+              </label>
+            ))}
+          </div>
+          <p className="text-ink-3 mt-2 text-xs">
+            Arrived after the count &rarr; its goods are left out of the
+            expected quantity, so the count is not charged for stock that was
+            not there yet.
+          </p>
+        </Card>
+      )}
+
+      {isPending && live && live.pending.length > 0 && (
+        <Card className="mb-4 p-5">
+          <h3 className="text-sm font-bold">
+            {live.pending.length === 1
+              ? "1 movement for this date is still waiting for approval"
+              : `${live.pending.length} movements for this date are still waiting for approval`}
+          </h3>
+          <p className="text-ink-2 mt-1 text-sm">
+            These are already included in the expected quantities below, so the
+            figures are right either way — approving this count first will not
+            double-count them. They are listed because they usually explain a
+            difference that otherwise looks unaccountable.
+          </p>
+          <div className="mt-3 space-y-1.5">
+            {live.pending.map((p) => (
+              <div
+                key={`${p.kind}-${p.sourceId}-${p.inventoryItemId}`}
+                className="flex items-center gap-2 text-sm"
+              >
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="font-semibold">{p.itemName}</span>
+                  <span className="text-ink-3">
+                    {" "}
+                    · {p.kind === "purchase" ? "delivery" : "waste"} ·{" "}
+                    {p.effectiveOn}
+                  </span>
+                </span>
+                <span
+                  className={`shrink-0 font-mono text-xs font-semibold ${
+                    p.qtyDelta < 0 ? "text-rush-red" : "text-emerald-600"
+                  }`}
+                >
+                  {p.qtyDelta > 0 ? "+" : "−"}
+                  {Math.abs(round(toStock(p.qtyDelta, p.basePerStock)))}{" "}
+                  {p.stockUnit}
+                </span>
+                <Link
+                  href={p.href}
+                  className="text-navy shrink-0 text-xs font-semibold hover:underline"
+                >
+                  Review
+                </Link>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       <Card className="overflow-hidden p-0">
         <div
           className={`text-ink-3 grid ${gridCols} gap-2 border-b border-line-2 px-5 py-3 text-[11px] font-bold tracking-wider uppercase`}
@@ -435,104 +711,150 @@ export function InventoryCountDetail({ count, items }: Props) {
           <div className="text-right">Value (BHD)</div>
           {isApproved && <div className="text-right">Actions</div>}
         </div>
-        {count.items.map((line, i) => {
-          const excluded = line.excludedAt !== null;
-          return (
-            <div
-              key={line.id}
-              className={`grid ${gridCols} items-center gap-2 px-5 py-3 text-sm ${
-                i > 0 ? "border-line-2 border-t" : ""
-              } ${excluded ? "opacity-55" : ""}`}
-            >
-              <div className="min-w-0 font-semibold">
-                {line.itemName ?? "Item"}
-                {line.stockUnit && (
-                  <span className="text-ink-3 ml-1 text-xs font-normal">
-                    ({line.stockUnit})
-                  </span>
-                )}
-                {excluded && (
-                  <span className="text-ink-3 mt-0.5 block text-[11px] font-normal">
-                    Excluded ·{" "}
-                    {line.excludedKeptStock
-                      ? "stock kept as counted"
-                      : "stock reverted"}
-                  </span>
-                )}
-              </div>
-              <div className="text-ink-2 text-right font-mono">
-                {toStock(line.expectedBaseQty, line.basePerStock)}
-              </div>
-              <div className="text-right font-mono">
-                {toStock(line.countedBaseQty, line.basePerStock)}
-              </div>
-              <div className="text-right font-mono">
-                {excluded ? (
-                  <span className="text-ink-3">—</span>
+        {rows.map((row, i) => (
+          <div
+            key={row.key}
+            className={`grid ${gridCols} items-center gap-2 px-5 py-3 text-sm ${
+              i > 0 ? "border-line-2 border-t" : ""
+            } ${row.excluded ? "opacity-55" : ""}`}
+          >
+            <div className="min-w-0 font-semibold">
+              {row.itemName}
+              {row.stockUnit && (
+                <span className="text-ink-3 ml-1 text-xs font-normal">
+                  ({row.stockUnit})
+                </span>
+              )}
+              {row.excluded && (
+                <span className="text-ink-3 mt-0.5 block text-[11px] font-normal">
+                  Excluded ·{" "}
+                  {row.excludedKeptStock
+                    ? "stock kept as counted"
+                    : "stock reverted"}
+                </span>
+              )}
+            </div>
+            <div className="text-ink-2 text-right font-mono">
+              {round(toStock(row.expectedBaseQty, row.basePerStock))}
+            </div>
+            <div className="text-right font-mono">
+              {round(toStock(row.countedBaseQty, row.basePerStock))}
+            </div>
+            <div className="text-right font-mono">
+              {row.excluded ? (
+                <span className="text-ink-3">—</span>
+              ) : (
+                varianceCell(row)
+              )}
+            </div>
+            <div className="text-right font-mono">
+              {row.excluded ? (
+                <span className="text-ink-3">—</span>
+              ) : (
+                moneyCell(row.valueFils)
+              )}
+            </div>
+            {isApproved && (
+              <div className="flex items-center justify-end gap-1">
+                {row.excluded ? (
+                  <button
+                    type="button"
+                    onClick={() => lineAction(row.inventoryItemId, "restore")}
+                    disabled={loading}
+                    className="text-navy rounded-lg px-2 py-1 text-xs font-semibold hover:underline"
+                  >
+                    Restore
+                  </button>
                 ) : (
-                  varianceCell(line)
-                )}
-              </div>
-              <div className="text-right font-mono">
-                {excluded ? (
-                  <span className="text-ink-3">—</span>
-                ) : (
-                  valueCell(line)
-                )}
-              </div>
-              {isApproved && (
-                <div className="flex items-center justify-end gap-1">
-                  {excluded ? (
+                  <>
                     <button
                       type="button"
                       onClick={() =>
-                        lineAction(line.inventoryItemId, "restore")
+                        lineAction(row.inventoryItemId, "exclude_keep_stock")
                       }
                       disabled={loading}
-                      className="text-navy rounded-lg px-2 py-1 text-xs font-semibold hover:underline"
+                      title="Keep the stock, drop this item from the reports"
+                      aria-label={`Keep stock and drop ${row.itemName} from reports`}
+                      className="text-ink-3 hover:text-navy rounded-lg p-1.5 transition-colors"
                     >
-                      Restore
+                      <EyeOff size={15} />
                     </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          lineAction(
-                            line.inventoryItemId,
-                            "exclude_keep_stock",
-                          )
-                        }
-                        disabled={loading}
-                        title="Keep the stock, drop this item from the reports"
-                        aria-label={`Keep stock and drop ${line.itemName ?? "item"} from reports`}
-                        className="text-ink-3 hover:text-navy rounded-lg p-1.5 transition-colors"
-                      >
-                        <EyeOff size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          lineAction(
-                            line.inventoryItemId,
-                            "exclude_revert_stock",
-                          )
-                        }
-                        disabled={loading}
-                        title="Undo this item — put its stock back too"
-                        aria-label={`Undo ${line.itemName ?? "item"} and revert its stock`}
-                        className="text-ink-3 hover:text-rush-red rounded-lg p-1.5 transition-colors"
-                      >
-                        <Undo2 size={15} />
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        lineAction(row.inventoryItemId, "exclude_revert_stock")
+                      }
+                      disabled={loading}
+                      title="Undo this item — put its stock back too"
+                      aria-label={`Undo ${row.itemName} and revert its stock`}
+                      className="text-ink-3 hover:text-rush-red rounded-lg p-1.5 transition-colors"
+                    >
+                      <Undo2 size={15} />
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+
+        {hasMoney && (
+          <div
+            className={`grid ${gridCols} border-line-2 bg-paper-2 items-center gap-2 border-t-2 px-5 py-3 text-sm`}
+          >
+            <div className="text-ink-2 min-w-0 text-[11px] font-bold tracking-wider uppercase">
+              {isApproved ? "Booked" : "If you approve"}
             </div>
-          );
-        })}
+            <div />
+            <div />
+            <div className="text-ink-3 text-right text-xs">
+              {rows.filter((r) => !r.excluded && r.varianceBaseQty !== 0).length}{" "}
+              of {rows.length} differ
+            </div>
+            <div className="text-right font-mono">{moneyCell(totalFils)}</div>
+            {isApproved && <div />}
+          </div>
+        )}
       </Card>
+
+      {isPending && live && (
+        <p className="text-ink-3 mt-2 text-sm">
+          {totalFils < 0
+            ? `Approving books a net loss of ${formatFils(Math.abs(totalFils))} BHD`
+            : totalFils > 0
+              ? `Approving books a net gain of ${formatFils(totalFils)} BHD`
+              : "Approving books no net loss or gain"}
+          {" · "}
+          {live.countedItems} item{live.countedItems !== 1 ? "s" : ""} counted
+          {live.uncounted.length > 0 &&
+            ` · ${live.uncounted.length} not counted`}
+          {refreshing && " · recalculating…"}
+        </p>
+      )}
+
+      {isPending && live && live.uncounted.length > 0 && (
+        <Card className="mt-4 p-5">
+          <h3 className="text-sm font-bold">
+            {live.uncounted.length} item
+            {live.uncounted.length !== 1 ? "s were" : " was"} not counted
+          </h3>
+          <p className="text-ink-2 mt-1 text-sm">
+            Left blank, not counted as empty. Nothing is adjusted for{" "}
+            {live.uncounted.length !== 1 ? "these" : "this"} — stock and value
+            stay exactly as they are, and no loss or gain is booked. An item
+            counted as <span className="font-mono font-semibold">0</span> would
+            appear in the table above instead.
+          </p>
+          <div className="text-ink-2 mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            {live.uncounted.map((u) => (
+              <span key={u.id}>
+                {u.name}
+                <span className="text-ink-3"> ({u.stockUnit})</span>
+              </span>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {canEdit && (
         <div className="mt-4">
@@ -546,14 +868,21 @@ export function InventoryCountDetail({ count, items }: Props) {
       {isPending && (
         <>
           <p className="text-ink-3 mt-4 text-sm">
-            Approving sets each item&apos;s on-hand to the counted amount and
-            revalues it at its current average cost. Shortages post a loss;
-            overages add value.
+            Each counted item is compared with what the books say was on the
+            shelf on{" "}
+            <span className="text-ink font-semibold">
+              {live?.effectiveOn ?? count.effectiveOn ?? "the count date"}
+            </span>
+            , and only the difference is applied — sales, deliveries and waste
+            recorded since then are kept, so it does not matter whether you
+            approve this before or after them. A shortage posts a loss; a
+            surplus adds value. The difference is priced at each item&apos;s
+            average cost, which this does not change.
           </p>
-          <div className="mt-3 flex gap-2">
+          <div className="mt-3 flex flex-wrap gap-2">
             <Button
               onClick={() => handleReview("approve")}
-              disabled={loading}
+              disabled={loading || refreshing}
             >
               <Check size={16} className="mr-1" />
               Approve &amp; reconcile
@@ -561,12 +890,23 @@ export function InventoryCountDetail({ count, items }: Props) {
             <Button
               variant="secondary"
               onClick={() => handleReview("reject")}
-              disabled={loading}
+              disabled={loading || refreshing}
               className="text-rush-red"
             >
               <X size={16} className="mr-1" />
               Reject
             </Button>
+            {live && (
+              <Button
+                variant="secondary"
+                onClick={() => refreshPreview(receivedAfter)}
+                disabled={loading || refreshing}
+                title="Work the figures out again from the current books"
+              >
+                <RefreshCw size={16} className="mr-1" />
+                {refreshing ? "Refreshing..." : "Refresh figures"}
+              </Button>
+            )}
           </div>
         </>
       )}
@@ -582,12 +922,25 @@ export function InventoryCountDetail({ count, items }: Props) {
           </p>
           <p className="text-ink-3 mt-2 text-sm">
             <span className="font-semibold">Remove record</span> keeps the stock
-            where this count put it and only deletes the record (it stops
-            counting in variance reports).{" "}
+            where this count put it and takes the count out of the variance
+            reports; the record and its lines are kept either way, so nothing
+            you counted is ever lost.{" "}
             <span className="font-semibold">Void &amp; revert</span> also puts
             the stock back to what it was before the count.
           </p>
-          <div className="mt-3 flex gap-2">
+          <p className="text-ink-3 mt-2 text-sm">
+            <span className="font-semibold">Re-run</span> keeps every counted
+            number and measures it again against the books as they stand now.
+            Use it when a delivery or waste entry this count was measured
+            against has since been rejected, re-sized or re-dated — the counted
+            quantities are still right, the position they were compared against
+            is not.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={handleRerun} disabled={loading}>
+              <RefreshCw size={16} className="mr-1" />
+              Re-run against current books
+            </Button>
             <Button variant="secondary" onClick={handleDelete} disabled={loading}>
               <Trash2 size={16} className="mr-1" />
               Remove record (keep stock)
@@ -606,12 +959,14 @@ export function InventoryCountDetail({ count, items }: Props) {
       )}
 
       {!isPending && !isApproved && (
-        <div className="mt-3">
-          <Button variant="secondary" onClick={handleDelete} disabled={loading}>
-            <Trash2 size={16} className="mr-1" />
-            Remove record
-          </Button>
-        </div>
+        <p className="text-ink-3 mt-4 text-sm">
+          This count is no longer in the reports. The record and every line the
+          worker counted are kept on purpose, so what was counted can always be
+          checked.{" "}
+          {count.notes
+            ? "The note above says whether its stock change was kept or put back."
+            : "Whether its stock change was kept or put back depends on how it was closed — a removed record keeps it, a void puts it back."}
+        </p>
       )}
     </div>
   );

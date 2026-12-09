@@ -44,17 +44,34 @@
 #       table's row count against .backup/production-manifest.txt, apply the
 #       pending migrations, and run the verification suite.
 #
-# NEVER point any of this at production. `rehearse` TRUNCATEs business tables
-# and refuses to run unless the database is marked staging; `migrate` changes
-# the schema; `anon-probe` makes write attempts that are supposed to be refused,
-# and insists on the staging marker for that reason. The read-only commands are
-# `verify`, `allocate-preview`, `corrections` and `cap-check`.
+#   scripts/staging.sh figures [--db-url URL] [--from DATE] [--to DATE]
+#       Print the complete financial fingerprint — revenue, COGS, expenses,
+#       cash balances, settlements and allocations, fees by kind, supplier
+#       liabilities, weighted-average costing, restatements, corrections,
+#       period locking, duplicate protection and every financial table's row
+#       count. Read-only. Safe against production, and that is the intended
+#       use after a deployment.
+#
+#   scripts/staging.sh regression [--db-url URL] [--from DATE] [--to DATE]
+#       The pre-deployment regression gate: take the fingerprint, apply the
+#       pending migrations, take it again, and diff. Identical data in, so any
+#       difference is the migration moving a financial figure, which is what
+#       must not happen. Prints the diff and exits non-zero if there is one.
+#
+# NEVER point `rehearse`, `migrate`, `regression` or `anon-probe` at
+# production. `rehearse` TRUNCATEs business tables and refuses to run unless
+# the database is marked staging; `migrate` and `regression` change the schema;
+# `anon-probe` makes write attempts that are supposed to be refused, and
+# insists on the staging marker for that reason. The read-only commands are
+# `verify`, `allocate-preview`, `corrections`, `cap-check` and `figures`.
 # =============================================================================
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CMD="${1:-}"; shift || true
 DB_URL=""; REST_URL=""; ANON_KEY=""; KEEP_DUMP=""; DUMP=""
+# The audited window, the default everywhere a period is needed.
+FROM_DATE="2026-08-01"; TO_DATE="2026-12-03"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -63,12 +80,36 @@ while [ $# -gt 0 ]; do
     --anon-key) ANON_KEY="$2"; shift 2 ;;
     --keep-dump) KEEP_DUMP=yes; shift ;;
     --dump)      DUMP="$2"; shift 2 ;;
+    --from)      FROM_DATE="$2"; shift 2 ;;
+    --to)        TO_DATE="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
-# The last migration production has applied. Everything after it is pending.
-LAST_APPLIED="20260726_purchase_unit_cost_precision.sql"
+# Two different boundaries. Keeping them apart is the whole point.
+#
+# SEED_BASELINE is the schema staging-seed.sql is WRITTEN AGAINST. It seeds
+# production's pre-migration shape on purpose — `gross_sales_fils` before
+# 20260815 renamed it, fee labels with no `fee_kind` before 20260809 typed them,
+# settlement receipts with no allocation rows before 20260810 backfilled them —
+# so that replaying those migrations over it exercises their backfills on
+# realistic data. Move this and the seed stops loading at all.
+#
+# LAST_APPLIED is what production has actually applied. Everything after it is
+# the deploy. Read it from the project, never from memory:
+#
+#   SELECT max(version) FROM supabase_migrations.schema_migrations;
+#
+# These were the same value once, and that was a silent bug: LAST_APPLIED sat
+# at 20260726 long after production had reached 20260818, so `rehearse`
+# announced "24 migrations applied" and every one of them but the last was
+# already live. It passed, and proved nothing about the deploy in hand. Keep
+# them separate and the run says plainly which migrations are catch-up and
+# which are the deploy.
+#
+# Verified 2026-12-08 against the hosted project: 20260818.
+SEED_BASELINE="20260726_purchase_unit_cost_precision.sql"
+LAST_APPLIED="20260818_worker_view_grants.sql"
 
 db() {
   if [ -n "$DB_URL" ]; then echo "$DB_URL"
@@ -79,8 +120,37 @@ psql_q() { psql "$(db)" -v ON_ERROR_STOP=1 -q "$@"; }
 
 pending_migrations() {
   # Everything strictly after LAST_APPLIED, in version order. Sorting the
-  # filenames is the same order the Supabase CLI applies them in.
+  # filenames is the same order the Supabase CLI applies them in. This is the
+  # deploy.
   ls "$REPO/supabase/migrations" | sort | awk -v last="$LAST_APPLIED" '$0 > last'
+}
+
+catchup_migrations() {
+  # After the seed's baseline, up to and including production's head: the
+  # migrations production has already run. Replaying them over the seed is how
+  # staging reaches the state the deploy will start from, and it re-exercises
+  # their backfills (20260809's fee typing, 20260810's allocation replay) on
+  # data shaped like the real thing.
+  ls "$REPO/supabase/migrations" | sort \
+    | awk -v first="$SEED_BASELINE" -v last="$LAST_APPLIED" \
+          '$0 > first && $0 <= last'
+}
+
+# Apply a list of migrations read on stdin, printing one line each. Used for
+# both the catch-up and the deploy so a failure reads the same either way.
+apply_list() {
+  local label="$1" n=0 m out note
+  while read -r m; do
+    [ -n "$m" ] || continue
+    out=$(psql "$(db)" -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/migrations/$m" 2>&1) || {
+      echo "FAILED: $m"; echo "$out" | grep -E "ERROR|DETAIL" | head -4; exit 1; }
+    n=$((n+1))
+    # `|| true` is load-bearing: grep exits 1 when a migration prints no
+    # notice, and under `set -e` that would abort the run with no message.
+    note=$(echo "$out" | grep -oE "NOTICE:.*(replayed|backfilled).*" | head -1 | sed 's/NOTICE:  //') || true
+    printf "  ok  %-44s %s\n" "$m" "${note:-}"
+  done
+  echo "  $n $label"
 }
 
 refuse_production() {
@@ -107,16 +177,18 @@ MSG
   fi
 }
 
-cmd_rehearse() {
-  echo "=== Rush OS staging rehearsal ==="
-  echo
+# Build a production-shaped database standing exactly where production stands:
+# the seed's baseline schema, the seed's data, then the migrations production
+# has already applied. Shared by `rehearse` and `regression` so both start from
+# the same place and neither can drift from the other.
+prepare_at_production_head() {
   if [ -z "$DB_URL" ]; then
-    echo "--- resetting the local cluster to $LAST_APPLIED"
-    # `upto` stops BEFORE the named file, so name the first pending one.
-    "$REPO/scripts/dev-db.sh" upto "$(pending_migrations | head -1)" >/dev/null
+    echo "--- resetting the local cluster to $SEED_BASELINE"
+    # `upto` stops BEFORE the named file, so name the one after the baseline.
+    "$REPO/scripts/dev-db.sh" upto "$(catchup_migrations | head -1)" >/dev/null
     psql "$(db)" -q -c "ALTER DATABASE rushos SET rushos.staging = 'yes';"
   else
-    echo "--- using the database you gave; it must already be at $LAST_APPLIED"
+    echo "--- using the database you gave; it must be at $SEED_BASELINE"
   fi
 
   refuse_production
@@ -127,20 +199,18 @@ cmd_rehearse() {
     | sed 's/^[^N]*NOTICE:  //'
 
   echo
-  echo "--- applying the pending migrations"
-  local n=0
-  while read -r m; do
-    [ -n "$m" ] || continue
-    local out; out=$(psql "$(db)" -v ON_ERROR_STOP=1 -q -f "$REPO/supabase/migrations/$m" 2>&1) || {
-      echo "FAILED: $m"; echo "$out" | grep -E "ERROR|DETAIL" | head -4; exit 1; }
-    n=$((n+1))
-    # `|| true` is load-bearing: grep exits 1 when a migration prints no
-    # notice, and under `set -e` that would abort the run with no message.
-    local note
-    note=$(echo "$out" | grep -oE "NOTICE:.*(replayed|backfilled).*" | head -1 | sed 's/NOTICE:  //') || true
-    printf "  ok  %-44s %s\n" "$m" "${note:-}"
-  done <<< "$(pending_migrations)"
-  echo "  $n migrations applied"
+  echo "--- catching up to production ($LAST_APPLIED), which has these already"
+  catchup_migrations | apply_list "catch-up migrations replayed"
+}
+
+cmd_rehearse() {
+  echo "=== Rush OS staging rehearsal ==="
+  echo
+  prepare_at_production_head
+
+  echo
+  echo "--- THE DEPLOY: the migrations production does not have yet"
+  pending_migrations | apply_list "migrations deployed"
 
   echo
   psql "$(db)" -v ON_ERROR_STOP=1 -f "$REPO/supabase/staging-verify.sql" 2>&1 \
@@ -312,6 +382,62 @@ MSG
 # It never touches production, and never touches the dev database either: the
 # restore goes into a throwaway database of its own. The dump is read, not
 # modified.
+# ---------------------------------------------------------------------------
+# The financial fingerprint, and the before/after gate built on it
+# ---------------------------------------------------------------------------
+# post-migration-figures.sql recomputes every financial figure from the tables
+# rather than through the application, so that agreeing with the app is
+# evidence and not a tautology. Read-only throughout.
+cmd_figures() {
+  psql "$(db)" -v ON_ERROR_STOP=1 \
+    -v from="'$FROM_DATE'" -v to="'$TO_DATE'" \
+    -f "$REPO/supabase/post-migration-figures.sql"
+}
+
+# Identical data in, so the only thing that can move a figure is the migration
+# itself. `diff` is the assertion: an empty diff is the pass.
+cmd_regression() {
+  # Not `local`: the EXIT trap runs after the function's locals are gone, and
+  # under `set -u` referring to one there aborts the shell with "unbound
+  # variable" — after a pass, which reads as a failure.
+  REG_BEFORE=$(mktemp); REG_AFTER=$(mktemp)
+  trap 'rm -f "${REG_BEFORE:-}" "${REG_AFTER:-}"' EXIT
+  local before="$REG_BEFORE" after="$REG_AFTER"
+
+  echo "=== financial regression gate ==="
+  echo "    period $FROM_DATE .. $TO_DATE"
+  echo
+  prepare_at_production_head
+
+  echo
+  echo "--- before: the fingerprint at $LAST_APPLIED"
+  cmd_figures > "$before" 2>&1
+  echo "    $(wc -l < "$before") lines captured"
+
+  echo
+  echo "--- applying the pending migrations"
+  pending_migrations | apply_list "migrations applied"
+
+  echo
+  echo "--- after: the same fingerprint, same data"
+  cmd_figures > "$after" 2>&1
+  echo "    $(wc -l < "$after") lines captured"
+
+  echo
+  if diff -u "$before" "$after" > /dev/null; then
+    echo "PASS  every financial figure is identical before and after"
+    echo "      (revenue, COGS, expenses, P&L, cash, settlements,"
+    echo "       allocations, fees, liabilities, costing, restatements,"
+    echo "       corrections, period locking, duplicate protection, row counts)"
+    return 0
+  fi
+
+  echo "FAIL  a financial figure moved. The migration must not do this."
+  echo
+  diff -u "$before" "$after" | sed 's/^/      /'
+  return 1
+}
+
 cmd_restore_check() {
   [ -n "$DUMP" ] || { echo "restore-check needs --dump FILE" >&2; exit 2; }
   [ -r "$DUMP" ] || { echo "cannot read $DUMP" >&2; exit 2; }
@@ -554,5 +680,7 @@ case "$CMD" in
   cap-check)        cmd_cap_check ;;
   anon-probe)       cmd_anon_probe ;;
   restore-check)    cmd_restore_check ;;
+  figures)          cmd_figures ;;
+  regression)       cmd_regression ;;
   *) sed -n '2,51p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

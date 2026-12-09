@@ -28,7 +28,7 @@ export type SupplierCreateInput = z.infer<typeof supplierCreateSchema>;
 
 export const costingMethodSchema = z.enum(["weighted_average", "fixed"]);
 
-export const inventoryItemCreateSchema = z.object({
+const inventoryItemFields = {
   name: z.string().trim().min(1, "Item name is required"),
   category: z.string().trim().optional(),
   baseUnit: z.string().trim().min(1, "Base unit is required"),
@@ -48,9 +48,58 @@ export const inventoryItemCreateSchema = z.object({
   // unit (ml, g) can cost a fraction of a fil, so fractional values are valid.
   defaultCostFils: z.number().nonnegative().default(0),
   costingMethod: costingMethodSchema.default("weighted_average"),
-});
+};
+
+export const sameUnitConversionMessage =
+  "The storage unit and the recipe unit are both the same word, so one cannot be several of the other. Either set the conversion to 1, or name the storage unit for what you actually count — a box, a pack, a bottle.";
+
+/**
+ * "1 pc = 100 pc" is not a conversion, it is a mislabelled unit.
+ *
+ * Two production items were configured that way: Black Gloves at 1 pc = 100 pc
+ * and Cookies Bag at 1 pc = 1000 pc. The owner meant "1 box of 100" and "1 pack
+ * of 1000", but both unit boxes said `pc`, so every screen told the worker to
+ * count in `pc` while the number was read as boxes. Counting 200 gloves then
+ * recorded 20,000 — exactly the "large unexplained jump" in the audit.
+ *
+ * Unlike the free-of-charge guard there is no confirmation to offer, because
+ * there is no reading under which this is true. It is refused outright, and the
+ * message names the fix.
+ */
+const unitsGuard = (
+  item: { baseUnit?: string; stockUnit?: string; basePerStock?: number },
+  ctx: z.RefinementCtx,
+) => {
+  const { baseUnit, stockUnit, basePerStock } = item;
+  if (baseUnit === undefined || stockUnit === undefined) return;
+  if (basePerStock === undefined || basePerStock === 1) return;
+  if (baseUnit.trim().toLowerCase() !== stockUnit.trim().toLowerCase()) return;
+
+  ctx.addIssue({
+    code: "custom",
+    path: ["basePerStock"],
+    message: sameUnitConversionMessage,
+  });
+};
+
+export const inventoryItemCreateSchema = z
+  .object(inventoryItemFields)
+  .superRefine(unitsGuard);
 export type InventoryItemCreateInput = z.infer<
   typeof inventoryItemCreateSchema
+>;
+
+/**
+ * An owner edit. Every field optional, but the unit guard still applies to
+ * whatever the payload carries — the item form submits all three unit fields
+ * together, so a mislabelled unit cannot be saved from there either.
+ */
+export const inventoryItemUpdateSchema = z
+  .object(inventoryItemFields)
+  .partial()
+  .superRefine(unitsGuard);
+export type InventoryItemUpdateInput = z.infer<
+  typeof inventoryItemUpdateSchema
 >;
 
 export const recipeIngredientSchema = z.object({

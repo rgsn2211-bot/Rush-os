@@ -8,8 +8,11 @@ import {
 import {
   reviewCount,
   editCount,
+  reconcileCount,
   voidApprovedCount,
   deleteCountAsOwner,
+  COUNT_PREVIEW_STALE,
+  COUNT_ALREADY_REVIEWED,
 } from "@/services/inventory-count";
 
 export async function PATCH(
@@ -29,13 +32,33 @@ export async function PATCH(
   try {
     if (parsed.data.action === "void") {
       await voidApprovedCount(db, id, authUser.id);
+    } else if (parsed.data.action === "rerun") {
+      /*
+       * The same-day question is asked again rather than remembered: it is a
+       * judgement about one delivery, and a re-run is exactly the moment a
+       * stale answer would do damage.
+       */
+      await reconcileCount(db, id, authUser.id, {
+        receivedAfterCount: parsed.data.receivedAfterCount,
+      });
     } else {
-      await reviewCount(db, id, parsed.data.action, authUser.id);
+      await reviewCount(db, id, parsed.data.action, authUser.id, {
+        receivedAfterCount: parsed.data.receivedAfterCount,
+        fingerprint: parsed.data.fingerprint,
+      });
     }
     return Response.json({ success: true });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Review failed";
-    return Response.json({ error: message }, { status: 400 });
+    // A stale preview is a conflict, not a bad request: the page's remedy is to
+    // reload the figures, so it needs to tell the two apart. A count someone
+    // else has already reviewed is the same kind of answer — the approval was
+    // refused because the world moved, not because the request was wrong.
+    const status =
+      message === COUNT_PREVIEW_STALE || message === COUNT_ALREADY_REVIEWED
+        ? 409
+        : 400;
+    return Response.json({ error: message }, { status });
   }
 }
 
@@ -76,11 +99,11 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const db = await createClient();
-  await requireOwner(db);
+  const authUser = await requireOwner(db);
 
   const { id } = await params;
   try {
-    await deleteCountAsOwner(db, id);
+    await deleteCountAsOwner(db, id, authUser.id);
     return new Response(null, { status: 204 });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Delete failed";

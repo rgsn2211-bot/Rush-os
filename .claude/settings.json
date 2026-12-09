@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "mcp__Supabase_RUSH_Read_Only__execute_sql",
+      "mcp__Supabase_RUSH_Read_Only__list_tables",
+      "mcp__Supabase_RUSH_Read_Only__list_migrations",
+      "mcp__Supabase_RUSH_Read_Only__list_extensions"
+    ]
+  }
+}

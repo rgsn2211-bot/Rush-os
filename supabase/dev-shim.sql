@@ -52,3 +52,23 @@ alter default privileges in schema public
   grant all on tables to authenticated, anon, service_role;
 alter default privileges in schema public
   grant all on sequences to authenticated, anon, service_role;
+
+-- Functions too, and for the same reason. Verified against the hosted project:
+-- pg_default_acl carries
+--   `postgres=X/postgres, anon=X/postgres, authenticated=X/postgres,
+--    service_role=X/postgres`
+-- for functions in `public`, set by both `postgres` and `supabase_admin`. So on
+-- Supabase every function created in `public` is handed an EXPLICIT grant to
+-- these three roles at creation time, and `REVOKE EXECUTE ... FROM PUBLIC` —
+-- the idiom several migrations use to mark a helper internal — removes only the
+-- implicit PUBLIC grant and leaves those explicit ones standing.
+--
+-- Without this line the dev cluster gives the OPPOSITE answer to production: a
+-- revoked helper ends up callable by nobody but `postgres`, and since the
+-- atomic appliers (apply_count_approval, apply_count_edit,
+-- update_purchase_with_effects, approve_daily_closing, ...) are caller-rights
+-- rather than SECURITY DEFINER, Postgres checks EXECUTE on each nested call
+-- against the CALLER and they fail here with "permission denied for function"
+-- while working in production. That cost real debugging time; do not remove it.
+alter default privileges in schema public
+  grant execute on functions to authenticated, anon, service_role;

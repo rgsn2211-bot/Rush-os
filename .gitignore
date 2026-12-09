@@ -51,3 +51,21 @@ next-env.d.ts
 
 # Production dumps. Never committed: real financial records (CLAUDE.md).
 .backup/
+
+# Claude Code personal overrides (never commit)
+.claude/settings.local.json
+
+# Audit reports holding real financial figures — kept outside the repo
+docs/audit/INVENTORY-AUDIT.md
+docs/audit/HISTORICAL-CORRECTION-PREVIEW.md
+
+# Financial fingerprints and deployment baselines. Same reason: these are
+# snapshots of real revenue, balances and liabilities. The runbook captures
+# them on the deploying machine and diffs before against after; nothing needs
+# a copy in git, and a copy here would outlive its accuracy anyway.
+docs/audit/fingerprints/
+baseline-before.txt
+baseline-after.txt
+verify-prod.txt
+verify-restored.txt
+*.dump

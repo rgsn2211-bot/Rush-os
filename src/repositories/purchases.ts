@@ -379,6 +379,122 @@ export async function updatePurchaseItemCost(
   if (error) throw error;
 }
 
+/**
+ * `purchased_on` per purchase id — the day the goods actually arrived.
+ *
+ * Needed because a stock movement's stored `occurred_on` is not reliably its
+ * business date: approval used to stamp the approval day, and 118 of 156
+ * purchase rows in production carry a date up to 58 days late. Rather than
+ * rewrite that history, the true date is resolved through here at read time.
+ */
+export async function getPurchaseReceiptDates(
+  db: SupabaseClient,
+  purchaseIds: string[],
+): Promise<Map<string, string>> {
+  if (purchaseIds.length === 0) return new Map();
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchases")
+        .select("id, purchased_on")
+        .in("id", purchaseIds),
+    ),
+  );
+  return new Map(
+    data.map((r) => [String(r.id), String(r.purchased_on)]),
+  );
+}
+
+/**
+ * Just enough of several purchases to name them on a screen, in one read.
+ *
+ * The count review page has to show the owner *which* deliveries are the
+ * ambiguous ones — a purchase id tells them nothing, and reading each purchase
+ * separately would be a round trip per delivery.
+ */
+export interface PurchaseSummary {
+  id: string;
+  supplierId: string | null;
+  purchasedOn: string;
+  status: string;
+  totalFils: number;
+}
+
+export async function listPurchaseSummaries(
+  db: SupabaseClient,
+  purchaseIds: string[],
+): Promise<PurchaseSummary[]> {
+  if (purchaseIds.length === 0) return [];
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchases")
+        .select("id, supplier_id, purchased_on, status, total_fils")
+        .in("id", purchaseIds),
+    ),
+  );
+  return data.map((r) => ({
+    id: String(r.id),
+    supplierId: r.supplier_id ? String(r.supplier_id) : null,
+    purchasedOn: String(r.purchased_on),
+    status: String(r.status),
+    totalFils: Number(r.total_fils ?? 0),
+  }));
+}
+
+/**
+ * Receipt lines that are recorded but have not reached stock yet — the goods
+ * are on the shelf while the purchase waits in Owner Review.
+ *
+ * A count taken in that window measures a shelf the ledger does not yet know
+ * about, so these lines have to be part of the expected position or the count
+ * books a phantom gain and the approval then adds the same goods again. That is
+ * the owner's milk case exactly.
+ */
+export interface UnlandedReceiptLine {
+  purchaseId: string;
+  inventoryItemId: string;
+  /** The day the goods arrived. */
+  purchasedOn: string;
+  baseQty: number;
+}
+
+export async function listUnlandedReceiptLines(
+  db: SupabaseClient,
+): Promise<UnlandedReceiptLine[]> {
+  // Only `needs_review` holds stock back. An `ordered` purchase is an
+  // expectation, not a delivery — nothing has arrived, so nothing is on the
+  // shelf to count.
+  const purchases = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchases")
+        .select("id, purchased_on")
+        .eq("status", "needs_review"),
+    ),
+  );
+  if (purchases.length === 0) return [];
+
+  const dates = new Map(
+    purchases.map((p) => [String(p.id), String(p.purchased_on)]),
+  );
+  const lines = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchase_items")
+        .select("purchase_id, inventory_item_id, base_qty")
+        .in("purchase_id", [...dates.keys()]),
+    ),
+  );
+
+  return lines.map((l) => ({
+    purchaseId: String(l.purchase_id),
+    inventoryItemId: String(l.inventory_item_id),
+    purchasedOn: dates.get(String(l.purchase_id)) as string,
+    baseQty: Number(l.base_qty),
+  }));
+}
+
 export async function listPendingPurchases(
   db: SupabaseClient,
 ): Promise<PurchaseWithSubmitter[]> {

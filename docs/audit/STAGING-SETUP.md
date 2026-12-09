@@ -19,17 +19,43 @@ Run against a local Postgres cluster seeded with production's shape — 159
 closings, 11,772 usage rows, 2,844 POS sales rows, 804 settlements, 187
 settlement payments:
 
-- **All 23 migrations apply** to a database at production's current schema.
-  (23, not 20: the twenty you approved, plus three the review and the rehearsal
-  added. None changes a financial figure — see the note at the end of this
-  document.)
+- **All 24 migrations apply** to a database at the seed's baseline — of which
+  **23 are already live in production and only `20260819` is actually pending**.
+  The rehearsal now says which is which, because conflating the two was a real
+  bug: `LAST_APPLIED` sat at `20260726` long after production had reached
+  `20260818`, so the run announced "24 migrations applied" when 23 of them were
+  already there. It passed and proved nothing about the deploy in hand. The
+  script now carries two boundaries — `SEED_BASELINE` (the schema
+  `staging-seed.sql` is written against, deliberately pre-migration so the
+  backfills have realistic data to chew on) and `LAST_APPLIED` (production's
+  real head, read from `supabase_migrations.schema_migrations`, never from
+  memory) — and prints `23 catch-up migrations replayed` then
+  `THE DEPLOY: 1 migrations deployed`.
 - **`20260810`'s allocation backfill replayed 183 receipts with 0 fils
   unplaced.**
-- **33 verification checks pass**, including the four renames, the `fee_kind`
+- **35 verification checks pass**, including the four renames, the `fee_kind`
   mapping against production's real fee labels, "no payout has two bank
-  movements", and four on the grants behind the security fix below.
+  movements", four on the grants behind the security fix below, and three on
+  `20260819`'s count appliers: that all five exist, that **all five** are
+  callable by a signed-in user, and that no caller-rights function in the whole
+  schema calls one a session cannot execute.
+
+  That last pair replaced a check that asserted the opposite — that the two
+  internal helpers were *not* callable. That was never true in production and
+  could not be: the appliers are caller-rights rather than `SECURITY DEFINER`,
+  so Postgres checks `EXECUTE` on each nested call against the caller, and a
+  revoke that actually bit would break every count approval. Supabase grants
+  `EXECUTE` on every new `public` function to `anon`, `authenticated` and
+  `service_role` by default privilege, so `REVOKE ... FROM PUBLIC` strips only
+  the implicit grant. What keeps a worker from writing a plan past the status
+  gate is RLS — owner/pos_manager policies with `USING` *and* `WITH CHECK` on
+  `inventory_items`, `inventory_cost_history` and `inventory_usage`, and no
+  worker policy at all. `supabase/dev-shim.sql` now reproduces those default
+  privileges so the disposable cluster stops giving the opposite answer to
+  production, and `supabase/tests/function_privileges.sql` drives a real
+  approval and a real correction as role `authenticated` to prove the path.
 - **Backup restores** with no errors and all 13 tables matching.
-- **214 SQL cases in 19 files, 703 unit tests in 67 files**, typecheck clean,
+- **308 SQL cases in 22 files, 786 unit tests in 75 files**, typecheck clean,
   `next build` 92 pages.
 
 **One security defect found in the rehearsal that you should know about before
@@ -364,21 +390,30 @@ not a first run:
 
 ---
 
-## About the migration count: 23, not 20
+## About the migration count: 24, not 20
 
-You approved twenty. Three more now sit after them, added by the review and the
-rehearsal, each because something you asked for turned it up. **None changes a
-financial figure.**
+You approved twenty. Four more now sit after them, added by the review, the
+rehearsal and the count-atomicity work, each because something you asked for
+turned it up. **None changes a financial figure.**
 
 | Migration | Why it exists |
 |---|---|
 | `20260816_allocation_backfill` | A previewable, re-runnable allocation pass, with a runtime assertion that the cash ledger does not move. This came straight from your "ensure it does not create duplicate bank movements" — `20260810` already does the allocating, and this is what lets us *see* what it did |
 | `20260817_definer_search_path` | A privilege escalation in the two functions every permission rule in the database is written in terms of. A signed-in worker could have made themselves the owner |
 | `20260818_worker_view_grants` | The one described at the top: four views readable and writable without signing in |
+| `20260819_atomic_count_approval` | Approving, reverting and correcting an inventory count each in ONE transaction. From your "a failed approval must not leave partially adjusted inventory, inconsistent ledgers or duplicate adjustments on retry". It changes how the same arithmetic is *written*, not what it computes |
 
 If you would rather hold the two security fixes back and ship only the twenty,
 say so and I will separate them — but I would advise against it for `20260818`,
 since the current state is a publicly writable stock ledger.
+
+**`20260819` cannot be held back separately.** It is the only one of the four
+the branch's code *requires*: count approval and count correction call its
+functions, so deploying the code without the migration breaks approving a count
+outright. It is purely additive — three granted functions, two internal ones, no
+rename, no backfill, nothing destructive — so applying it ahead of the code is
+harmless; the reverse is not. In practice this changes nothing, because the four
+renames already force code and migrations into the same window.
 
 ## What I will not do without you saying so, in writing, separately
 

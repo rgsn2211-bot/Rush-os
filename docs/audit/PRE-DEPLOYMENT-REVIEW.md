@@ -11,6 +11,97 @@ was deployed. Every figure quoted from production came from a read-only `SELECT`
 
 ## Read this first — three findings that change what you do next
 
+> **Correction, 2026-12-08 — the pending migration count was wrong, and it was
+> wrong in your favour. Production is at `20260818`, not `20260726`. Exactly
+> ONE migration is pending: `20260819_atomic_count_approval`.**
+>
+> I had been reading the pending set from a hard-coded constant in
+> `scripts/staging.sh` (`LAST_APPLIED="20260726_purchase_unit_cost_precision"`)
+> instead of from the database. Production's own
+> `supabase_migrations.schema_migrations` lists every version through
+> `20260818`. Verified read-only, and confirmed by the data rather than the
+> ledger of versions alone:
+>
+> | Claim in this document | What production actually holds |
+> |---|---|
+> | `20260809` pending, so every `fee_kind` is `null` | **0 of 10** commission rows untyped — the backfill has run |
+> | `20260810` pending, so there are no allocations | **551** allocation rows |
+> | 24 migrations pending | **1** — `20260819`; the other 23 are live |
+> | `20260819`'s functions may exist | Absent, as expected: it really is pending |
+>
+> **This retires §1's mandatory-maintenance-window argument.** That argument
+> rested entirely on `20260809`: new code reading a `fee_kind` that the
+> migration had not yet populated would have silently dropped the recorded card
+> and BenefitPay fees out of the P&L and reported a *better* profit than the
+> truth. That hazard is already behind us — the column is populated in
+> production today, and the running deployment is already reading it correctly.
+>
+> What is left is a single **additive, function-only** migration: five
+> `CREATE OR REPLACE FUNCTION` statements and their grants. It adds no table,
+> no column, no constraint, no index, and changes no data — so there is no
+> rename to be caught mid-flight and no figure it can move. The deploy-order
+> risk is now **fail-safe rather than silent**: deploy the code before the
+> migration and a count approval fails outright with "could not find the
+> function", which is loud, harmless and fixed by applying the migration. Apply
+> the migration before deploying and nothing calls the new functions at all.
+>
+> **So: migration first, then deploy, and a maintenance window is no longer
+> mandatory** — only sensible, and a short one. The one thing to avoid is a
+> worker approving a count in the gap between the two, which is a minute or two
+> if you apply the migration immediately before the deploy. Everything else in
+> §7 still stands, and stage 1 (a real Supabase staging project with PostgREST,
+> Auth and Postgres 17.x) is still the outstanding requirement.
+>
+> I am stating this plainly because it cuts against what I told you twice
+> before: I said the window was mandatory, and the reason I gave is no longer
+> true.
+
+> **Correction, 2026-12-08 — and one that cuts the other way: a
+> "permission denied" I reported as a deploy blocker was an artifact of my own
+> test cluster.** While probing `20260819` I hit
+> `ERROR: permission denied for function check_count_guard` on every count
+> approval, traced it to the appliers being caller-rights rather than
+> `SECURITY DEFINER` (Postgres checks `EXECUTE` on a nested call against the
+> CALLER), and found the same shape in four already-live functions. On the
+> evidence in front of me that was a batch that could not ship.
+>
+> It was not. Supabase sets `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT
+> EXECUTE ON FUNCTIONS TO anon, authenticated, service_role` on the project, so
+> every function created in `public` is handed explicit grants at creation and
+> the migrations' `REVOKE EXECUTE ... FROM PUBLIC` strips only the implicit
+> PUBLIC grant. In production `authenticated` has always held `EXECUTE` on all
+> of them — which is why EOD approval and purchase editing have been working
+> for weeks. `scripts/dev-db.sh` runs a plain Postgres with no such default
+> privileges, so a revoked helper ended up callable by nobody and the dev
+> cluster gave the opposite answer to production.
+>
+> Three things came out of it that are worth having:
+>
+> 1. **`supabase/dev-shim.sql` now reproduces those default privileges**, so the
+>    disposable cluster answers the way production does. It already did this for
+>    tables and sequences; functions were the gap.
+> 2. **Two existing SQL tests were asserting something that was never true** —
+>    `closing_approval.sql` ("`post_closing_effects` is callable by any
+>    logged-in user" → raise) and `purchase_edit.sql` ("a worker called
+>    `apply_stock_delta` directly" → raise). Both passed only because of the
+>    missing grants. They now assert the control that actually operates: a
+>    worker calling the helper directly **moves no stock and writes no ledger
+>    row**, because `inventory_items`, `inventory_cost_history` and
+>    `inventory_usage` carry owner/pos_manager policies with `USING` *and*
+>    `WITH CHECK` and no worker policy at all.
+> 3. **`supabase/tests/function_privileges.sql`** (new, 20 assertions) drives a
+>    real approval and a real correction as role `authenticated` with an owner's
+>    JWT claim — the way PostgREST invokes them — which no other test could
+>    reach, since the service tests stub the database and every other SQL test
+>    runs as the cluster superuser. It also asserts the general invariant over
+>    the whole schema: no caller-rights function a session can call in turn
+>    calls one it cannot. That check is in `staging-verify.sql` too.
+>
+> The `REVOKE ... FROM PUBLIC` lines stay — they mark a helper internal — but
+> they are **not** a security boundary on Supabase, and the comments that
+> claimed otherwise have been corrected in `20260805` and `20260819`.
+
+
 > **Added 2026-12-06, after the staging rehearsal: a fourth, and it is the most
 > serious one in this document.** An unauthenticated caller — anyone holding
 > the publishable key, which is in the browser bundle of every deployment by
@@ -26,12 +117,19 @@ was deployed. Every figure quoted from production came from a read-only `SELECT`
 > Security subsection. **This raises the priority of the deployment window: the
 > fix ships with it.**
 >
-> **The pending migration count is now 23, not 20.** The twenty you approved are
-> unchanged. Three were added by the review and the rehearsal, all of them
-> because you asked for something that turned them up: `20260816` (the
-> previewable allocation pass, from "ensure it does not create duplicate bank
-> movements"), `20260817` (the `is_owner()` privilege escalation) and `20260818`
-> (this one). None of them changes a financial figure.
+> **The pending migration count is now 24, not 20.** The twenty you approved are
+> unchanged. Four were added since, all of them because you asked for something
+> that turned them up: `20260816` (the previewable allocation pass, from "ensure
+> it does not create duplicate bank movements"), `20260817` (the `is_owner()`
+> privilege escalation), `20260818` (this one) and `20260819` (approving and
+> correcting an inventory count in one transaction, from "a failed approval must
+> not leave partially adjusted inventory"). None of them changes a financial
+> figure.
+>
+> **`20260819` is required by the code in this branch**, which is the one thing
+> that separates it from the other three: count approval and count correction now
+> call its functions. Deploying the code without it breaks approving a count
+> outright — which only reinforces the one-window rule below.
 
 
 ### 1. Deploying code and applying migrations must happen in one window. Neither order is safe alone.
@@ -59,9 +157,14 @@ report a *better* profit than the truth — **90,871 fils** of it inside the
 audited 1 Aug – 3 Dec window, **167,666 fils** across all time.
 
 **Therefore: a short maintenance window is mandatory.** Put the app in
-maintenance, back up, run all 23 migrations, deploy, verify, reopen. The
+maintenance, back up, run all 24 migrations, deploy, verify, reopen. The
 full procedure is §7. Expect roughly 15 minutes of downtime, chosen outside
 trading hours.
+
+> **Superseded — see the first correction at the top of this document.** 23 of
+> those 24 migrations are already applied in production, `20260809` among them,
+> so the hazard this section is built on has already passed. One additive,
+> function-only migration is pending. A window is prudent, not mandatory.
 
 ### 2. Correction: the historical payouts *are* allocated by `20260810`. I was wrong.
 
@@ -845,26 +948,32 @@ staging rehearsal below exercises it.
 
 ---
 
-## 5. The pending migrations — twenty approved, plus three the review added
+## 5. The pending migrations — twenty approved, plus four added since
 
 **Count confirmed against production, read-only:** 37 applied in production, so
 the twenty you approved are `20260727` through `20260815`, with no gaps and no
 duplicate version numbers.
 
-**Three more now sit after them, and you have not seen them before.** They were
-added by this review and by the staging rehearsal, each because something you
-asked for turned it up. None changes a financial figure; the first is tooling
-for a requirement you set, the other two are security fixes.
+**Four more now sit after them, and you have not seen them before.** They were
+added by this review, by the staging rehearsal, and by the count-atomicity work
+you asked for afterwards — each because something you asked for turned it up.
+None changes a financial figure; the first is tooling for a requirement you set,
+the next two are security fixes, the last is the atomicity you asked for.
 
 | # | Migration | Why it exists | Changes a figure? |
 |---|---|---|---|
 | 21 | `20260816_allocation_backfill` | A previewable, re-runnable allocation pass with a runtime assertion that the cash ledger does not move. From your "ensure it does not create duplicate bank movements" | No — `20260810` has already done the allocating; this can see what it did and finish anything left |
 | 22 | `20260817_definer_search_path` | The `is_owner()` / `is_pos_manager()` privilege escalation | No |
 | 23 | `20260818_worker_view_grants` | Four views readable and writable without signing in | No |
+| 24 | `20260819_atomic_count_approval` | Approving, reverting and correcting an inventory count each in ONE transaction. From "a failed approval must not leave partially adjusted inventory, inconsistent ledgers or duplicate adjustments on retry" | No — it changes how the same arithmetic is written, not what it computes |
 
-So **23 pending**, of which 20 are the approved set unchanged. All 60 replay
-cleanly from an empty cluster (`scripts/dev-db.sh reset`), which is the
-rollback-safety test that matters most: the repo is the schema.
+So **24 written since `20260726`**, of which 20 are the approved set unchanged
+— but only **one of them, `20260819`, is still pending**: production applied
+the other 23 before this review was written, which I had wrong until
+2026-12-08. See the correction at the top. All 61 replay
+cleanly from an empty cluster (`scripts/dev-db.sh reset`: "Replayed 61
+migrations into rushos", 41 tables in `public`), which is the rollback-safety
+test that matters most: the repo is the schema.
 
 | # | Migration | What it does | Rename? | Backfill? | Destructive? |
 |---|---|---|---|---|---|
@@ -979,7 +1088,8 @@ build-time warnings are Google-font fetches, which are warnings and not errors.
 > stage 1 below has been automated and run end to end against a
 > production-shaped database: `scripts/staging.sh`
 > (`rehearse | migrate | verify | allocate-preview | corrections |
-> backup-restore | cap-check | anon-probe`), with 33 verification checks, a
+> backup-restore | cap-check | anon-probe | restore-check`), with 35
+> verification checks, a
 > backup/restore check, a PostgREST row-cap check and an unauthenticated-access
 > probe. The owner-facing steps — what you create,
 > what you hand over and what you click — are in
@@ -1067,17 +1177,43 @@ before the live one.
    protection bypass; the point is that no worker submits during the window).
 2. **Confirm no session is mid-EOD.** A closing approval in flight during a
    rename is the worst case.
-3. **Apply the migrations (23, see the note at the top):**
+3. **Apply the pending migration — just `20260819` (see the correction at the
+   top of this document; the other 23 are already live):**
    ```bash
    supabase db push --db-url "$PROD_DB_URL"
    ```
 4. **Watch for the first failure.** Each migration is transactional, so a failure
    rolls that one back and stops the run. If one fails: stop, do not retry
    blindly, read the error, and decide restore-or-fix with the person on call.
-5. **Confirm 57 applied:**
+5. **Confirm 61 applied:**
    ```bash
    supabase migration list --db-url "$PROD_DB_URL"
    ```
+6. **Confirm `20260819`'s five functions exist**, because the new code calls
+   three of them on every count approval and correction and will fail without
+   them:
+   ```bash
+   psql "$PROD_DB_URL" -c "SELECT proname FROM pg_proc WHERE proname IN
+     ('apply_count_approval','apply_count_edit','revert_count_stock',
+      'check_count_guard','apply_count_plan_lines') ORDER BY proname"
+   ```
+   Expect all five, and expect **all five** to be callable by `authenticated`:
+
+   ```bash
+   psql "$PROD_DB_URL" -c "SELECT proname,
+     has_function_privilege('authenticated', oid, 'EXECUTE') AS callable
+     FROM pg_proc WHERE proname IN
+     ('apply_count_approval','apply_count_edit','revert_count_stock',
+      'check_count_guard','apply_count_plan_lines') ORDER BY proname"
+   ```
+
+   `check_count_guard` and `apply_count_plan_lines` are *internal* by intent
+   and the migration revokes them from `PUBLIC` to say so — but they must still
+   be callable, because the entry points are caller-rights rather than
+   `SECURITY DEFINER` and Postgres checks `EXECUTE` on a nested call against the
+   caller. A `callable` of `f` on any of the five means count approval will fail
+   with "permission denied for function". RLS, not the grant, is what keeps a
+   worker out; see the second correction at the top.
 
 ### Stage 4 — deploy
 
@@ -1102,8 +1238,17 @@ Run these and compare against the figures from stage 2.5:
    them show a `paid_on` different from `recognised_on`.
 6. **Open an inventory item's cost breakdown** and confirm the running average
    reconciles.
-7. **Sign in as a worker** and confirm no financial figure is visible.
-8. **Lift maintenance.**
+7. **Open the most recent approved stock count** and confirm its lines, its
+   values and its total read exactly as they did before the deploy. `20260819`
+   changes how an approval is *written*, not what it computes, so a count that
+   was already booked must not move by a single fil.
+8. **Approve one small stock count end to end** — ideally a one- or two-item
+   count you create for the purpose — and confirm the shelf, the cost history
+   row and the usage row all appear. This is the one new code path that cannot
+   work at all without `20260819`, so it is the check that proves the migration
+   and the deploy are in step.
+9. **Sign in as a worker** and confirm no financial figure is visible.
+10. **Lift maintenance.**
 
 ### Stage 6 — after reopening (no downtime)
 

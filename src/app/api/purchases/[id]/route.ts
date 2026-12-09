@@ -7,6 +7,10 @@ import {
   cancelPurchase,
   updatePurchase,
 } from "@/services/purchases";
+import {
+  countImpactResponse,
+  readCountImpactConfirmation,
+} from "@/lib/count-impact-response";
 
 export async function GET(
   _request: NextRequest,
@@ -38,16 +42,24 @@ export async function PATCH(
   }
 
   try {
-    await updatePurchase(db, id, parsed.data, authUser.id);
+    await updatePurchase(
+      db,
+      id,
+      parsed.data,
+      authUser.id,
+      readCountImpactConfirmation(request, body),
+    );
     return Response.json({ success: true });
   } catch (err) {
+    const conflict = countImpactResponse(err);
+    if (conflict) return conflict;
     const message = err instanceof Error ? err.message : "Failed to update";
     return Response.json({ error: message }, { status: 400 });
   }
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const db = await createClient();
@@ -55,6 +67,13 @@ export async function DELETE(
   if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await params;
-  await cancelPurchase(db, id);
-  return new Response(null, { status: 204 });
+  try {
+    await cancelPurchase(db, id, readCountImpactConfirmation(request));
+    return new Response(null, { status: 204 });
+  } catch (err) {
+    const conflict = countImpactResponse(err);
+    if (conflict) return conflict;
+    const message = err instanceof Error ? err.message : "Cancel failed";
+    return Response.json({ error: message }, { status: 400 });
+  }
 }
