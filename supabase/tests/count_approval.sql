@@ -128,8 +128,14 @@ CREATE OR REPLACE FUNCTION a0_guard() RETURNS jsonb LANGUAGE sql AS $$
        WHERE w.status = 'needs_review' AND w.inventory_item_id IN
          ('a0100000-0000-4000-8000-000000000001'::uuid,
           'a0100000-0000-4000-8000-000000000002'::uuid)), '[]'::jsonb),
+    -- `id:purchased_on:effective_at`, mirroring check_count_guard as replaced
+    -- by 20260820. `-` stands for a time nobody recorded, so that a receipt
+    -- gaining its FIRST time is a change the guard sees.
     'receipt_dates', coalesce((
-      SELECT jsonb_agg(DISTINCT p.id::text || ':' || p.purchased_on::text)
+      SELECT jsonb_agg(DISTINCT p.id::text || ':' || p.purchased_on::text
+             || ':' || coalesce(
+                  (extract(epoch from p.effective_at) * 1000)::bigint::text,
+                  '-'))
         FROM inventory_cost_history h JOIN purchases p ON p.id = h.source_id
        WHERE h.inventory_item_id IN
          ('a0100000-0000-4000-8000-000000000001'::uuid,
@@ -320,7 +326,7 @@ END $t$;
 --    expected position is checked, and each refusal writes nothing.
 -- ===========================================================================
 DO $t$
-DECLARE v_err text; v_qty numeric; v_status review_status;
+DECLARE v_err text; v_qty numeric; v_status review_status; v_guard jsonb;
 BEGIN
   -- 4a. live stock moved between the plan and the write (a POS import landing)
   PERFORM a0_reset();
@@ -406,6 +412,62 @@ BEGIN
   END;
   PERFORM ok(v_err LIKE '%COUNT_PREVIEW_STALE%',
     'a receipt re-dated while the page was open is caught');
+
+  -- 4f. a LANDED receipt re-TIMED (20260820). `effective_at` decides whether a
+  --     delivery dated on the count's own day was on the shelf it measured, so
+  --     editing it unwinds a quantity out of the expected position with every
+  --     stock figure untouched — the same blind spot as a re-dated receipt, and
+  --     caught by the same term now that it carries the time.
+  --
+  --     This is also the first case to put a row in the receipt term at all:
+  --     the fixtures above have no purchase-sourced history, so both sides were
+  --     an empty array and the comparison never actually ran.
+  PERFORM a0_reset();
+  INSERT INTO purchases
+    (id, purchased_on, is_paid, total_fils, status, created_by, effective_at)
+  VALUES ('a0200000-0000-4000-8000-000000000002'::uuid, '2026-12-01', true,
+          7200, 'approved', 'a0000000-0000-4000-8000-00000000000b'::uuid,
+          '2026-12-01T06:00:00Z')
+  ON CONFLICT (id) DO UPDATE
+    SET status = 'approved', effective_at = '2026-12-01T06:00:00Z';
+  -- A landed movement attributed to that purchase, so it joins the receipt term.
+  PERFORM public.apply_stock_delta(
+    'a0100000-0000-4000-8000-000000000001'::uuid,
+    12000, 7200, 'purchase', 'a0200000-0000-4000-8000-000000000002'::uuid,
+    '2026-12-01', 0.6, NULL, false);
+
+  -- The guard is captured with the receipt timed at 06:00 (before the count)...
+  v_guard := a0_guard();
+  -- ...and then the owner corrects it to the evening, after the count.
+  UPDATE purchases SET effective_at = '2026-12-01T19:00:00Z'
+   WHERE id = 'a0200000-0000-4000-8000-000000000002'::uuid;
+
+  BEGIN
+    PERFORM public.apply_count_approval(
+      'a0300000-0000-4000-8000-000000000001'::uuid,
+      'a0000000-0000-4000-8000-00000000000a'::uuid,
+      a0_plan(), v_guard, 'needs_review', 'approved');
+    v_err := NULL;
+  EXCEPTION WHEN others THEN v_err := SQLERRM;
+  END;
+  PERFORM ok(v_err LIKE '%COUNT_PREVIEW_STALE%',
+    'a receipt re-timed while the page was open is caught (' ||
+    coalesce(v_err, 'NO ERROR') || ')');
+
+  -- And the term is genuinely populated, which is what makes the case above
+  -- the guard FIRING rather than two empty arrays agreeing. Asserting the
+  -- shape here rather than driving a second approval keeps this case about the
+  -- receipt term: adding the landed movement moved the shelf by 12,000, so a
+  -- second approval would now be refused by the per-line qty_before guard
+  -- first, and would prove nothing about the time.
+  PERFORM ok(
+    jsonb_array_length(a0_guard()->'receipt_dates') = 1,
+    'the receipt term carries the landed receipt (' ||
+    (a0_guard()->'receipt_dates')::text || ')');
+  PERFORM ok(
+    (a0_guard()->'receipt_dates')::text LIKE
+      '%a0200000-0000-4000-8000-000000000002:2026-12-01:1796151600000%',
+    'spelled id:purchased_on:epoch-millis');
 
   -- 4e. waste awaiting approval appeared
   PERFORM a0_reset();

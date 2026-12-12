@@ -1,19 +1,22 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { StockState } from "@/lib/calculations/costing";
 import {
+  arrivedAfterIds,
   expectedBaseQtyAsAt,
   positionAsAt,
+  resolveSameDayOrder,
   sameDayReceipts,
   type MovementRow,
   type PendingMovement,
   type PositionAsAtOptions,
   type ReceiptDates,
+  type SameDayResolution,
 } from "@/lib/calculations/stock-position";
 import { listCostHistoryForItems } from "@/repositories/inventory-cost-history";
 import { listInventoryItems } from "@/repositories/inventory-items";
 import type { InventoryItem } from "@/types/inventory";
 import {
-  getPurchaseReceiptDates,
+  getPurchaseReceiptTiming,
   listUnlandedReceiptLines,
 } from "@/repositories/purchases";
 import { listUnappliedWasteLines } from "@/repositories/waste";
@@ -79,10 +82,20 @@ export interface CountPositions {
   /**
    * Purchases dated on the count's own day, landed or not.
    *
-   * `occurred_on` is a date, not a timestamp, so whether a delivery was on the
-   * shelf when the shelf was counted cannot be derived — only asked.
+   * A date alone cannot say whether such a delivery was on the shelf that was
+   * counted. Since migration 20260820 two things can: a time recorded on both
+   * sides, or an answer the owner saved. See `sameDayOrder`.
    */
   sameDayPurchaseIds: string[];
+  /**
+   * How each of those was settled, and on what basis.
+   *
+   * The owner sees the basis, because "you told me", "I worked it out from the
+   * recorded times" and "nobody knows, so I assumed" are three different
+   * degrees of confidence and showing them identically would present a guess as
+   * a judgement.
+   */
+  sameDayOrder: SameDayResolution[];
   /**
    * The items, already read here. Planning a line needs the live position and
    * the cost-fallback fields, and reading them again per line would be a second
@@ -114,6 +127,22 @@ export interface BuildCountPositionsOptions extends PositionAsAtOptions {
    * twice.
    */
   liveDeltaByItem?: ReadonlyMap<string, StockState>;
+  /**
+   * The moment the shelves were counted, where it was recorded.
+   *
+   * Null or absent for every count taken before migration 20260820 and for any
+   * entered without a time — in which case the ordering falls through to a
+   * saved decision or to the default, exactly as it did before this existed.
+   */
+  countEffectiveAt?: string | null;
+  /**
+   * Decisions the owner has already saved for this count, by purchase id.
+   *
+   * Read by the caller rather than here, because the preview must not write and
+   * the service that approves must save BEFORE it computes — so who reads and
+   * who writes is a decision that belongs one level up.
+   */
+  savedReceiptOrder?: ReadonlyMap<string, boolean>;
 }
 
 export async function buildCountPositions(
@@ -127,6 +156,7 @@ export async function buildCountPositions(
     return {
       byItem: new Map(),
       sameDayPurchaseIds: [],
+      sameDayOrder: [],
       itemsById: new Map(),
       guard: {
         maxSeq: 0,
@@ -172,7 +202,7 @@ export async function buildCountPositions(
   });
 
   // Every receipt movement's true date, in one read.
-  const purchaseIds = [
+  const landedPurchaseIds = [
     ...new Set(
       history
         .filter(
@@ -184,9 +214,30 @@ export async function buildCountPositions(
         .map((h) => h.sourceId as string),
     ),
   ];
-  const receiptDates: ReceiptDates = await getPurchaseReceiptDates(
-    db,
-    purchaseIds,
+  /*
+   * Pending receipts belong in the timing read too, and this is easy to miss:
+   * they have no ledger row, so they are absent from `history` and their ids
+   * never appear above — yet a delivery awaiting approval is exactly the kind
+   * that is dated on a count's own day, and without its `effective_at` the
+   * ordering would fall back to the default even though the time was recorded.
+   *
+   * Only the dates of LANDED receipts go into the guard, which is why the two
+   * lists stay separate rather than being merged into one.
+   */
+  const purchaseIds = [
+    ...new Set([
+      ...landedPurchaseIds,
+      ...unlanded
+        .filter((l) => wanted.has(l.inventoryItemId))
+        .map((l) => l.purchaseId),
+    ]),
+  ];
+  const timing = await getPurchaseReceiptTiming(db, purchaseIds);
+  const receiptDates: ReceiptDates = new Map(
+    [...timing].map(([id, t]) => [id, t.purchasedOn]),
+  );
+  const receiptTimes = new Map<string, string | null>(
+    [...timing].map(([id, t]) => [id, t.effectiveAt]),
   );
 
   const rowsByItem = new Map<string, MovementRow[]>();
@@ -230,31 +281,84 @@ export async function buildCountPositions(
     });
   }
 
-  const byItem = new Map<string, ItemPosition>();
+  /*
+   * FIRST PASS: which deliveries share the count's date.
+   *
+   * This has to happen before any position is computed, because the answer to
+   * "was this delivery on the shelf?" decides whether its quantity is inside
+   * the expected position or outside it. Computing positions first and
+   * resolving afterwards would mean resolving against figures already built on
+   * an unresolved assumption.
+   */
   const sameDay = new Set<string>();
+  for (const itemId of itemIds) {
+    for (const id of sameDayReceipts(
+      rowsByItem.get(itemId) ?? [],
+      receiptDates,
+      effectiveOn,
+      pendingByItem.get(itemId) ?? [],
+    )) {
+      sameDay.add(id);
+    }
+  }
+  const sameDayPurchaseIds = [...sameDay];
+
+  /*
+   * Settle each one: a decision the owner saved, else the two recorded times,
+   * else the documented default. `options.receivedAfterCount` is the answer
+   * travelling with THIS request — the owner's toggle on the review page —
+   * and it sits above the saved decision so the preview's figures move as they
+   * click, before anything is written.
+   *
+   * Note what is NOT done here: an id absent from `receivedAfterCount` is not
+   * read as "the owner said before". Today's callers pass only the ids they
+   * mean to flag, so treating absence as an answer would invent one. The
+   * service records the full answer explicitly when it saves.
+   */
+  const inFlight = new Set(options.receivedAfterCount ?? []);
+  const resolutions = resolveSameDayOrder(
+    sameDayPurchaseIds,
+    options.countEffectiveAt ?? null,
+    receiptTimes,
+    new Map([
+      ...(options.savedReceiptOrder ?? new Map<string, boolean>()),
+      ...[...inFlight].map((id) => [id, true] as const),
+    ]),
+  );
+
+  /*
+   * The effective unwind list, in the shape `positionAsAt` already takes. The
+   * calculation layer needs no change: it goes on consuming a plain list of
+   * purchase ids, and all the precedence lives in `resolveSameDayOrder`.
+   */
+  const positionOptions = {
+    ...options,
+    receivedAfterCount: arrivedAfterIds(resolutions),
+  };
+
+  // SECOND PASS: the positions, now that the ordering is settled.
+  const byItem = new Map<string, ItemPosition>();
   for (const itemId of itemIds) {
     const rows = rowsByItem.get(itemId) ?? [];
     const pending = pendingByItem.get(itemId) ?? [];
     const live = liveByItem.get(itemId) ?? { baseQty: 0, valueFils: 0 };
-    const landed = positionAsAt(live, rows, receiptDates, effectiveOn, options);
+    const landed = positionAsAt(
+      live,
+      rows,
+      receiptDates,
+      effectiveOn,
+      positionOptions,
+    );
     byItem.set(itemId, {
       landed,
       expectedBaseQty: expectedBaseQtyAsAt(
         landed,
         pending,
         effectiveOn,
-        options,
+        positionOptions,
       ),
       pending: pending.filter((p) => p.effectiveOn <= effectiveOn),
     });
-    for (const id of sameDayReceipts(
-      rows,
-      receiptDates,
-      effectiveOn,
-      pending,
-    )) {
-      sameDay.add(id);
-    }
   }
 
   /*
@@ -281,18 +385,41 @@ export async function buildCountPositions(
           .map((l) => `${l.wasteLogId}:${l.effectiveOn}`),
       ),
     ].sort(),
+    /*
+     * `id:purchased_on:effective_at`, matching `check_count_guard` as replaced
+     * by migration 20260820. The time belongs here for exactly the reason the
+     * date does: editing it re-orders a movement against the count while every
+     * stock figure stays put, so nothing else in the guard can see it. `-`
+     * stands in for a time nobody recorded, so that a receipt gaining its
+     * FIRST time is a change the guard notices rather than one it drops.
+     */
     receiptDates: [
       ...new Set(
-        purchaseIds
+        landedPurchaseIds
           .filter((id) => receiptDates.has(id))
-          .map((id) => `${id}:${receiptDates.get(id)}`),
+          .map((id) => {
+            /*
+             * EPOCH MILLISECONDS, matching `check_count_guard`, and not the
+             * ISO string PostgREST hands us. Postgres renders a timestamptz as
+             * `2026-12-01 19:00:00+00` and PostgREST as
+             * `2026-12-01T19:00:00+00:00`; the two never compare equal, so a
+             * text spelling here would make the guard refuse every approval
+             * with a timed receipt. An integer of milliseconds is the one
+             * spelling both languages produce identically.
+             */
+            const at = receiptTimes.get(id);
+            const ms = at == null ? null : Date.parse(at);
+            const stamp = ms === null || Number.isNaN(ms) ? "-" : String(ms);
+            return `${id}:${receiptDates.get(id)}:${stamp}`;
+          }),
       ),
     ].sort(),
   };
 
   return {
     byItem,
-    sameDayPurchaseIds: [...sameDay],
+    sameDayPurchaseIds,
+    sameDayOrder: resolutions,
     itemsById: new Map(planFrom.map((i) => [i.id, i])),
     guard,
   };

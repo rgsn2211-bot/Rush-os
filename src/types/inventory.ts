@@ -239,6 +239,20 @@ export interface InventoryCount {
    * book its loss to last month. Null only on rows predating the column.
    */
   effectiveOn: string | null;
+  /**
+   * The moment the shelves were actually counted, where somebody recorded it.
+   *
+   * Distinct from all three timestamps beside it: `countedAt` is when the
+   * worker pressed submit, `createdAt` when the row was written, `reviewedAt`
+   * when the owner approved. None of those is when the counting happened, and
+   * a count submitted an hour after the shelves were walked would be ordered
+   * wrongly against a delivery that landed in between.
+   *
+   * Null means nobody recorded it — true for every count predating migration
+   * 20260820 — and is never guessed at. It is used only to order this count
+   * against deliveries dated the same day; the business date is `effectiveOn`.
+   */
+  effectiveAt: string | null;
   status: ReviewStatus;
   createdBy: string | null;
   reviewedBy: string | null;

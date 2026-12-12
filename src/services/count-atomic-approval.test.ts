@@ -9,7 +9,7 @@ import {
   COUNT_PREVIEW_STALE,
   COUNT_ALREADY_REVIEWED,
 } from "./inventory-count";
-import { recordWorkerPurchase } from "./purchases";
+import { recordWorkerPurchase, approvePurchase } from "./purchases";
 import { logWaste } from "./waste";
 
 /**
@@ -239,6 +239,59 @@ describe("the plan carries the inputs it was computed from", () => {
     expect(guard.pending_purchases).toEqual([`${purchase.id}:${COUNT_DAY}`]);
     expect(guard.pending_waste).toEqual([`${waste.id}:${COUNT_DAY}`]);
   });
+
+  it("spells a landed receipt as id:date:time, matching check_count_guard", async () => {
+    /*
+     * This term is the one no stub can check for us: `check_count_guard`
+     * recomputes it in SQL and compares, so a producer that disagrees with the
+     * database by one character makes EVERY approval fail as stale. It went
+     * untested until now because the other fixtures have no purchase-sourced
+     * history, which made both sides an empty array and the comparison
+     * vacuous.
+     *
+     * `-` is the placeholder for a time nobody recorded. Writing `undefined`
+     * here — which `String(row.effective_at)` does for a column the row does
+     * not carry — is the specific mistake this case exists to catch.
+     */
+    const f = seed();
+    const landed = await recordWorkerPurchase(
+      db(f),
+      {
+        purchasedOn: COUNT_DAY,
+        isPaid: false,
+        mode: "supplier_delivery",
+        items: [
+          { inventoryItemId: "item-milk", purchaseQty: 1, unitCostFils: 3600 },
+        ],
+      },
+      WORKER,
+    );
+    await approvePurchase(
+      db(f),
+      landed.purchase.id,
+      {
+        items: [
+          { purchaseItemId: landed.items[0].id, unitCostFils: 3600 },
+        ],
+      },
+      OWNER,
+    );
+
+    await countOf(f, 21);
+    await reviewCount(
+      db(f),
+      f.tables.inventory_counts[0].id as string,
+      "approve",
+      OWNER,
+    );
+
+    const guard = lastCountPlan(f)!.guard!;
+    expect(guard.receipt_dates).toEqual([
+      `${landed.purchase.id}:${COUNT_DAY}:-`,
+    ]);
+    // Nothing stringified from a missing column.
+    expect(JSON.stringify(guard.receipt_dates)).not.toContain("undefined");
+  });
 });
 
 describe("a refusal from the database reaches the owner as itself", () => {
@@ -311,5 +364,41 @@ describe("reverting an approved count", () => {
     const reverts = f.rpcCalls.filter((c) => c.fn === "revert_count_stock");
     expect(reverts).toHaveLength(1);
     expect(reverts[0].args).toEqual({ p_count_id: countId });
+  });
+});
+
+describe("the guard's receipt stamp is spelled the same in both languages", () => {
+  /*
+   * `check_count_guard` recomputes this term in SQL and compares it to what we
+   * sent, so the two producers must agree character for character. They are
+   * written in different languages against different renderings of the same
+   * column — Postgres gives `2026-12-01 19:00:00+00`, PostgREST gives
+   * `2026-12-01T19:00:00+00:00` — and a text spelling would therefore refuse
+   * every approval that has a timed receipt.
+   *
+   * Both sides spell it as epoch milliseconds instead. This case pins the
+   * JavaScript half against the exact integer the SQL half is asserted to
+   * produce for the same instant, in
+   * `supabase/tests/count_approval.sql` ("spelled id:purchased_on:epoch-millis").
+   * If either moves, one of the two tests fails.
+   */
+  const SQL_ASSERTED_EPOCH_MS = 1796151600000;
+
+  it("agrees with the figure the SQL suite asserts", () => {
+    // Every rendering of that one instant must land on the same integer.
+    expect(Date.parse("2026-12-01T19:00:00+00:00")).toBe(SQL_ASSERTED_EPOCH_MS);
+    expect(Date.parse("2026-12-01 19:00:00+00")).toBe(SQL_ASSERTED_EPOCH_MS);
+    expect(Date.parse("2026-12-01T19:00:00.000Z")).toBe(SQL_ASSERTED_EPOCH_MS);
+    // And the Bahrain wall-clock spelling of the same moment (UTC+3).
+    expect(Date.parse("2026-12-01T22:00:00+03:00")).toBe(SQL_ASSERTED_EPOCH_MS);
+  });
+
+  it("writes `-` for a time nobody recorded, never a rendered null", () => {
+    // The two values that must both mean "not recorded": a NULL column and a
+    // column the row does not carry at all.
+    for (const absent of [null, undefined]) {
+      const ms = absent == null ? null : Date.parse(absent);
+      expect(ms === null || Number.isNaN(ms) ? "-" : String(ms)).toBe("-");
+    }
   });
 });

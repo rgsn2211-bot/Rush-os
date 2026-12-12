@@ -49,7 +49,9 @@ const UNIQUE_NOT_NULL: Record<string, string[]> = {
 import { COUNT_APPLIERS } from "./count-appliers";
 
 class Builder implements PromiseLike<{ data: any; error: any }> {
-  private op: "select" | "insert" | "update" | "delete" = "select";
+  private op: "select" | "insert" | "upsert" | "update" | "delete" = "select";
+  /** Columns forming the conflict target of an upsert, from `onConflict`. */
+  private conflictCols: string[] = [];
   private payload: Row[] = [];
   private patch: Row = {};
   private filters: Filter[] = [];
@@ -69,6 +71,23 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
   insert(rows: Row | Row[]) {
     this.op = "insert";
     this.payload = Array.isArray(rows) ? rows : [rows];
+    return this;
+  }
+  /**
+   * Insert, or replace the row already holding the same conflict key.
+   *
+   * Only as much of PostgREST's upsert as this codebase uses: a comma-separated
+   * `onConflict` naming the columns, and whole-row replacement on a hit. With
+   * no `onConflict` it behaves as a plain insert, which is also what PostgREST
+   * does when the table has no other unique constraint to infer.
+   */
+  upsert(rows: Row | Row[], opts?: { onConflict?: string }) {
+    this.op = "upsert";
+    this.payload = Array.isArray(rows) ? rows : [rows];
+    this.conflictCols = (opts?.onConflict ?? "")
+      .split(",")
+      .map((c) => c.trim())
+      .filter((c) => c !== "");
     return this;
   }
   update(patch: Row) {
@@ -187,6 +206,33 @@ class Builder implements PromiseLike<{ data: any; error: any }> {
 
   private exec(): { data: any; error: any } {
     const rows = this.rows();
+    if (this.op === "upsert") {
+      const key = (r: Row) => this.conflictCols.map((c) => r[c]).join("\u0000");
+      const upserted: Row[] = [];
+      for (const p of this.payload) {
+        const at =
+          this.conflictCols.length > 0
+            ? rows.findIndex((r) => key(r) === key(p))
+            : -1;
+        if (at >= 0) {
+          // Replace in place, keeping the row's identity and position so a
+          // second answer overwrites the first rather than adding to it.
+          rows[at] = { ...rows[at], ...p, updated_at: new Date().toISOString() };
+          upserted.push(rows[at]);
+        } else {
+          const fresh: Row = {
+            id: p.id ?? crypto.randomUUID(),
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            ...p,
+          };
+          rows.push(fresh);
+          upserted.push(fresh);
+        }
+      }
+      return { data: this.returning ? upserted : null, error: null };
+    }
+
     if (this.op === "insert") {
       const serial = SERIAL_COLUMNS[this.table];
       // Continues from the highest value present, as a sequence does, so a

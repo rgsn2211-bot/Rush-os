@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { makeFakeDb, type FakeDb } from "@/test-stubs/fake-supabase";
-import { submitCount, reviewCount } from "./inventory-count";
+import { submitCount, reviewCount, reconcileCount } from "./inventory-count";
 import { recordWorkerPurchase, approvePurchase } from "./purchases";
 import { logWaste, reviewWaste } from "./waste";
 import { listUsageBySource } from "@/repositories/inventory-usage";
@@ -428,6 +428,118 @@ describe("a delivery dated on the count's own day", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].usageClass).toBe("overage");
     expect(rows[0].qtyBase).toBe(-12_000);
+  });
+
+  it("remembers that answer, so a re-run carrying none keeps it", async () => {
+    /*
+     * The defect this closes. The answer used to travel with the request and
+     * was thrown away, so every re-run asked again — and the two re-run
+     * buttons disagreed: the count page sent the owner's toggles, the warning
+     * panel sent nothing and silently re-ran under the default. Same count,
+     * two sets of figures, no sign which you were looking at.
+     */
+    const { f, purchaseId, countId } = await setup();
+
+    await reviewCount(db(f), countId, "approve", OWNER, {
+      receivedAfterCount: [purchaseId],
+    });
+    await ownerApprovesPurchase(f, purchaseId);
+
+    const afterApproval = await onHand(f, "item-milk");
+
+    // A re-run with NO same-day answer at all — exactly what the warning
+    // panel's button posts.
+    await reconcileCount(db(f), countId, OWNER);
+
+    const rows = await listUsageBySource(db(f), "count", countId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].usageClass).toBe("overage");
+    expect(rows[0].qtyBase).toBe(-12_000);
+    // And the shelf did not move, because the figures did not change.
+    expect((await onHand(f, "item-milk")).stockBaseQty).toBe(
+      afterApproval.stockBaseQty,
+    );
+  });
+
+  it("gives both re-run paths the same figures", async () => {
+    // One with the answer resent (the count page), one without (the panel).
+    const a = await setup();
+    await reviewCount(db(a.f), a.countId, "approve", OWNER, {
+      receivedAfterCount: [a.purchaseId],
+    });
+    await ownerApprovesPurchase(a.f, a.purchaseId);
+    await reconcileCount(db(a.f), a.countId, OWNER, {
+      receivedAfterCount: [a.purchaseId],
+    });
+
+    const b = await setup();
+    await reviewCount(db(b.f), b.countId, "approve", OWNER, {
+      receivedAfterCount: [b.purchaseId],
+    });
+    await ownerApprovesPurchase(b.f, b.purchaseId);
+    await reconcileCount(db(b.f), b.countId, OWNER);
+
+    const itemA = await onHand(a.f, "item-milk");
+    const itemB = await onHand(b.f, "item-milk");
+    expect(itemB.stockBaseQty).toBe(itemA.stockBaseQty);
+    expect(itemB.stockValueFils).toBe(itemA.stockValueFils);
+
+    const rowsA = await listUsageBySource(db(a.f), "count", a.countId);
+    const rowsB = await listUsageBySource(db(b.f), "count", b.countId);
+    expect(rowsB.map((r) => [r.qtyBase, r.cogsFils, r.usageClass])).toEqual(
+      rowsA.map((r) => [r.qtyBase, r.cogsFils, r.usageClass]),
+    );
+  });
+
+  it("settles it from the recorded times, with nothing asked", async () => {
+    /*
+     * The case that removes the question altogether. Both sides carry a time:
+     * the shelves were counted at 20:30 Bahrain, the van came at 22:00. No
+     * answer is passed and none was ever saved, yet the 12 L is correctly an
+     * overage — the system worked it out.
+     */
+    const f = seed([milk({ stock_base_qty: 5000, stock_value_fils: 1500 })]);
+    const { purchase } = await workerReceives(f, COUNT_DAY, [
+      { inventoryItemId: "item-milk", purchaseQty: 1, unitCostFils: 3600 },
+    ]);
+    f.tables.purchases[0].effective_at = `${COUNT_DAY}T19:00:00.000Z`;
+
+    const count = await submitCount(
+      db(f),
+      {
+        effectiveOn: COUNT_DAY,
+        items: [{ inventoryItemId: "item-milk", countedStockQty: 17 }],
+      },
+      WORKER,
+    );
+    f.tables.inventory_counts[0].effective_at = `${COUNT_DAY}T17:30:00.000Z`;
+
+    await reviewCount(db(f), count.id, "approve", OWNER);
+    await ownerApprovesPurchase(f, purchase.id);
+
+    const rows = await listUsageBySource(db(f), "count", count.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].usageClass).toBe("overage");
+    expect(rows[0].qtyBase).toBe(-12_000);
+  });
+
+  it("leaves a count with no recorded time behaving exactly as before", async () => {
+    /*
+     * The regression guard for five months of history. Neither side has a
+     * time and nothing was ever saved, so the documented default applies and
+     * the booking is identical to what the code produced before any of this
+     * existed: the delivery was on the shelf, the count agreed with the books,
+     * nothing is written.
+     */
+    const { f, purchaseId, countId } = await setup();
+    expect(f.tables.purchases[0].effective_at).toBeUndefined();
+    expect(f.tables.inventory_counts[0].effective_at).toBeUndefined();
+
+    await reviewCount(db(f), countId, "approve", OWNER);
+    await ownerApprovesPurchase(f, purchaseId);
+
+    expect((await onHand(f, "item-milk")).stockBaseQty).toBe(17_000);
+    expect(await listUsageBySource(db(f), "count", countId)).toHaveLength(0);
   });
 });
 

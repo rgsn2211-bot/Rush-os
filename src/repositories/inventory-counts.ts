@@ -440,6 +440,7 @@ function toInventoryCount(row: any): InventoryCount {
     notes: row.notes,
     countedAt: row.counted_at,
     effectiveOn: row.effective_on ?? null,
+    effectiveAt: row.effective_at ?? null,
     status: row.status,
     createdBy: row.created_by,
     reviewedBy: row.reviewed_by,

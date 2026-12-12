@@ -45,11 +45,21 @@ export type InventoryCountEditInput = z.infer<typeof inventoryCountEditSchema>;
 /**
  * Purchases the owner says arrived AFTER the shelf was counted.
  *
- * Only ever meaningful for a delivery dated on the count's own day. Stock
- * movements carry a date, not a time, so whether the van came before or after
- * closing cannot be derived from the data — only asked. Not stored on the
- * count: it is asked again every time a count is reconciled, so a stale answer
- * can never be silently reused.
+ * Only ever meaningful for a delivery dated on the count's own day, where a
+ * date alone cannot settle the order.
+ *
+ * This answer IS now stored, in `count_receipt_order` (migration 20260820).
+ * The earlier design discarded it deliberately, so that a stale answer could
+ * never be silently reused — but the cost of that was asking the owner the
+ * same unanswerable question on every re-run, weeks after the fact, and two
+ * re-run buttons that disagreed because only one of them sent it. Saving it
+ * makes the question asked once.
+ *
+ * The staleness worry is handled where it belongs instead: a judgement about
+ * one fixed pair of events does not rot, and what CAN invalidate it — a change
+ * to the delivery's date or recorded time — raises the count-impact warning
+ * with a re-run offered. A list of ids, so an absence is not an answer; the
+ * review page sends a decision for every delivery it displayed.
  */
 export const receivedAfterCount = z.array(z.string().uuid()).optional();
 

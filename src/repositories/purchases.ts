@@ -406,6 +406,55 @@ export async function getPurchaseReceiptDates(
 }
 
 /**
+ * The business date AND the recorded arrival time of each receipt, in one read.
+ *
+ * Two facts, one round trip, because a count needs both and reading them
+ * separately would be a second chance for them to disagree. `purchasedOn` is
+ * the day the stock lands on — the only thing that decides WHICH day.
+ * `effectiveAt` is the moment the goods arrived where somebody recorded it, and
+ * is null for every row that predates migration 20260820 and for anything
+ * entered without a time. It orders a delivery against a count dated the same
+ * day and does nothing else.
+ */
+export interface PurchaseReceiptTiming {
+  purchasedOn: string;
+  effectiveAt: string | null;
+}
+
+export async function getPurchaseReceiptTiming(
+  db: SupabaseClient,
+  purchaseIds: string[],
+): Promise<Map<string, PurchaseReceiptTiming>> {
+  if (purchaseIds.length === 0) return new Map();
+  const data = await fetchAllPaged<DbRow>(() =>
+    orderedById(
+      db
+        .from("purchases")
+        .select("id, purchased_on, effective_at")
+        .in("id", purchaseIds),
+    ),
+  );
+  return new Map(
+    data.map((r) => [
+      String(r.id),
+      {
+        purchasedOn: String(r.purchased_on),
+        /*
+         * `== null` on purpose, so BOTH null and undefined become null.
+         *
+         * A column absent from the row is as much "no time recorded" as a NULL
+         * in it, and `String(undefined)` would produce the literal text
+         * "undefined" — which reads as truthy, survives into the staleness
+         * guard's `id:date:time` term, and makes every approval fail against a
+         * database that correctly computes `id:date:-`.
+         */
+        effectiveAt: r.effective_at == null ? null : String(r.effective_at),
+      },
+    ]),
+  );
+}
+
+/**
  * Just enough of several purchases to name them on a screen, in one read.
  *
  * The count review page has to show the owner *which* deliveries are the
@@ -418,6 +467,12 @@ export interface PurchaseSummary {
   purchasedOn: string;
   status: string;
   totalFils: number;
+  /**
+   * The moment the goods arrived, where recorded. Null for every row that
+   * predates migration 20260820 and anything entered without a time; the
+   * review page says "time not recorded" rather than inventing one.
+   */
+  effectiveAt: string | null;
 }
 
 export async function listPurchaseSummaries(
@@ -429,7 +484,7 @@ export async function listPurchaseSummaries(
     orderedById(
       db
         .from("purchases")
-        .select("id, supplier_id, purchased_on, status, total_fils")
+        .select("id, supplier_id, purchased_on, status, total_fils, effective_at")
         .in("id", purchaseIds),
     ),
   );
@@ -439,6 +494,8 @@ export async function listPurchaseSummaries(
     purchasedOn: String(r.purchased_on),
     status: String(r.status),
     totalFils: Number(r.total_fils ?? 0),
+    // `== null` catches both a NULL column and a row that does not carry it.
+    effectiveAt: r.effective_at == null ? null : String(r.effective_at),
   }));
 }
 

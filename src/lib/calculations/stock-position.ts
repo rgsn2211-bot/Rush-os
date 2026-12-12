@@ -284,6 +284,18 @@ export interface CountPreviewLine {
 export function countFingerprint(
   effectiveOn: string,
   lines: readonly CountPreviewLine[],
+  /**
+   * How each same-day delivery was ordered against the count.
+   *
+   * Part of the digest because it is part of what the owner was shown, and
+   * because it can change with every stored line untouched: a delivery gains a
+   * recorded time, or a saved answer is revised, and the expected quantities
+   * move while `lines` reads identically. Optional and defaulting to empty, so
+   * a caller with nothing to order — and every count that has no same-day
+   * delivery — produces exactly the digest it produced before this argument
+   * existed.
+   */
+  sameDayOrder: readonly SameDayResolution[] = [],
 ): string {
   const canonical = [...lines]
     .sort((a, b) => a.inventoryItemId.localeCompare(b.inventoryItemId))
@@ -296,7 +308,16 @@ export function countFingerprint(
       ].join(":"),
     )
     .join("|");
-  return `${effectiveOn}#${lines.length}#${hash(`${effectiveOn}|${canonical}`)}`;
+  const order = [...sameDayOrder]
+    .sort((a, b) => a.purchaseId.localeCompare(b.purchaseId))
+    .map((r) => `${r.purchaseId}:${r.arrivedAfter ? 1 : 0}:${r.source}`)
+    .join("|");
+  // `order` is appended rather than interleaved, so an empty one leaves the
+  // hashed string byte-identical to the two-argument form.
+  const suffix = order === "" ? "" : `|${order}`;
+  return `${effectiveOn}#${lines.length}#${hash(
+    `${effectiveOn}|${canonical}${suffix}`,
+  )}`;
 }
 
 /**
@@ -315,8 +336,9 @@ function hash(input: string): string {
  * The movements dated on the count's own day, for the owner to confirm.
  *
  * Fix C lists these on the review page: they are the only ones whose position
- * relative to the count cannot be derived, so they are the only ones worth
- * asking about.
+ * relative to the count cannot be derived FROM DATES ALONE. Since 20260820 a
+ * delivery and a count may each carry a recorded time, in which case
+ * `resolveSameDayOrder` settles it without asking.
  */
 export function sameDayReceipts(
   rows: readonly MovementRow[],
@@ -336,4 +358,97 @@ export function sameDayReceipts(
     if (p.kind === "purchase" && p.effectiveOn === date) ids.add(p.sourceId);
   }
   return [...ids];
+}
+
+/**
+ * Where a same-day delivery's position relative to the count came from.
+ *
+ * Shown to the owner, because "the system worked this out" and "you told it"
+ * and "nobody knows, so it assumed" are three different degrees of confidence
+ * and a review page that presents them identically is lying by omission.
+ */
+export type SameDayOrderSource = "saved" | "derived" | "default";
+
+export interface SameDayResolution {
+  purchaseId: string;
+  /** True: the goods arrived after the shelf was counted, so leave them out. */
+  arrivedAfter: boolean;
+  source: SameDayOrderSource;
+}
+
+/** An instant as milliseconds, or null when it is unparseable or absent. */
+function instant(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * Settle, for each delivery dated on the count's own day, whether it was on the
+ * shelf that was counted.
+ *
+ * Three sources, in strict precedence:
+ *
+ *  1. **A decision the owner saved** for this (count, delivery) pair. It wins
+ *     even against two recorded timestamps: a person who was in the shop beats
+ *     a clock that may have been stamped by the submit button rather than by
+ *     the van. It is also the ONLY thing that can settle a historical record,
+ *     where no time exists and none ever will — the 4 December 2026 count being
+ *     the case that prompted all of this.
+ *
+ *  2. **The two recorded timestamps**, when both exist. Compared as instants,
+ *     not as strings: the same moment written `2026-12-04T20:30:00+03:00` and
+ *     `2026-12-04T17:30:00Z` must tie, and a string compare would not.
+ *
+ *  3. **The documented default** — the goods were on the shelf when counted.
+ *     Right for a shop that counts at or after close, and exactly what this
+ *     system did before timestamps existed. A record with neither a saved
+ *     answer nor both times therefore behaves precisely as it always has, which
+ *     is what makes this change inert on five months of history.
+ *
+ * A tie resolves to "already on the shelf". Equal instants are not evidence the
+ * delivery came later, and the default is the conservative reading.
+ *
+ * Pure: no clock, no I/O. The caller supplies the saved decisions and the times.
+ */
+export function resolveSameDayOrder(
+  sameDayPurchaseIds: readonly string[],
+  countEffectiveAt: string | null,
+  receiptTimes: ReadonlyMap<string, string | null>,
+  savedDecisions: ReadonlyMap<string, boolean>,
+): SameDayResolution[] {
+  const countAt = instant(countEffectiveAt);
+
+  return sameDayPurchaseIds.map((purchaseId) => {
+    const saved = savedDecisions.get(purchaseId);
+    if (saved !== undefined) {
+      return { purchaseId, arrivedAfter: saved, source: "saved" as const };
+    }
+
+    const receiptAt = instant(receiptTimes.get(purchaseId));
+    if (countAt !== null && receiptAt !== null) {
+      return {
+        purchaseId,
+        arrivedAfter: receiptAt > countAt,
+        source: "derived" as const,
+      };
+    }
+
+    return { purchaseId, arrivedAfter: false, source: "default" as const };
+  });
+}
+
+/**
+ * The resolutions that mean "leave these goods out", in the shape
+ * `PositionAsAtOptions.receivedAfterCount` already takes.
+ *
+ * Deliberately a separate step: it lets the resolution — which the owner sees,
+ * with its provenance — stay the single source of truth, while the unwinding
+ * logic in `mustUnwind` and `expectedBaseQtyAsAt` goes on taking a plain list
+ * of ids and needs no change at all.
+ */
+export function arrivedAfterIds(
+  resolutions: readonly SameDayResolution[],
+): string[] {
+  return resolutions.filter((r) => r.arrivedAfter).map((r) => r.purchaseId);
 }

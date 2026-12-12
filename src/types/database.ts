@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 41 tables, 4 views, 3 enums, 38 functions.
+ * 42 tables, 4 views, 3 enums, 44 functions.
  */
 
 export type Json =
@@ -365,6 +365,29 @@ export interface Database {
           created_at?: string;
           applied_at?: string | null;
           reversed_at?: string | null;
+        };
+      };
+      count_receipt_order: {
+        Row: {
+          count_id: string;
+          purchase_id: string;
+          arrived_after: boolean;
+          decided_by: string | null;
+          decided_at: string;
+        };
+        Insert: {
+          count_id: string;
+          purchase_id: string;
+          arrived_after: boolean;
+          decided_by?: string | null;
+          decided_at?: string;
+        };
+        Update: {
+          count_id?: string;
+          purchase_id?: string;
+          arrived_after?: boolean;
+          decided_by?: string | null;
+          decided_at?: string;
         };
       };
       daily_closing_delivery_lines: {
@@ -754,6 +777,7 @@ export interface Database {
           created_at: string;
           updated_at: string;
           effective_on: string | null;
+          effective_at: string | null;
         };
         Insert: {
           id?: string;
@@ -766,6 +790,7 @@ export interface Database {
           created_at?: string;
           updated_at?: string;
           effective_on?: string | null;
+          effective_at?: string | null;
         };
         Update: {
           id?: string;
@@ -778,6 +803,7 @@ export interface Database {
           created_at?: string;
           updated_at?: string;
           effective_on?: string | null;
+          effective_at?: string | null;
         };
       };
       inventory_items: {
@@ -1333,6 +1359,7 @@ export interface Database {
           paid_method: string | null;
           paid_on: string | null;
           received_on: string | null;
+          effective_at: string | null;
         };
         Insert: {
           id?: string;
@@ -1349,6 +1376,7 @@ export interface Database {
           paid_method?: string | null;
           paid_on?: string | null;
           received_on?: string | null;
+          effective_at?: string | null;
         };
         Update: {
           id?: string;
@@ -1365,6 +1393,7 @@ export interface Database {
           paid_method?: string | null;
           paid_on?: string | null;
           received_on?: string | null;
+          effective_at?: string | null;
         };
       };
       recipe_ingredients: {
@@ -1807,8 +1836,23 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_count_id uuid, p_lines jsonb) returns integer */
+      apply_count_plan_lines: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_item_id uuid, p_qty_delta numeric, p_value_delta bigint, p_source_type text, p_source_id uuid, p_occurred_on date, p_unit_cost_fils numeric, p_note text, p_refresh_last_cost boolean) returns void */
+      apply_stock_delta: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_closing_id uuid, p_expected_fils bigint, p_variance_fils bigint, p_cash_in_fils bigint, p_settlements jsonb, p_reviewer uuid) returns uuid */
       approve_daily_closing: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_item_ids uuid[], p_guard jsonb) returns void */
+      check_count_guard: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
@@ -1897,8 +1941,18 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
+      /** (p_closing_id uuid, p_report_date date, p_cash_in_fils bigint, p_settlements jsonb, p_actor uuid) returns void */
+      post_closing_effects: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
       /** (p_platform_id uuid, p_period_from date, p_period_to date, p_note text, p_actor uuid) returns uuid */
       recompute_platform_commission: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_usage_id uuid) returns void */
+      recompute_usage_restatement: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
@@ -1974,6 +2028,11 @@ export interface Database {
       };
       /** (p_purchase_id uuid, p_supplier_id uuid, p_purchased_on date, p_is_paid boolean, p_paid_method text, p_paid_on date, p_due_date date, p_total_fils bigint, p_lines jsonb, p_edited_on date, p_actor uuid) returns uuid */
       update_purchase_with_effects: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_closing_id uuid, p_delivery_lines jsonb) returns void */
+      write_closing_delivery_lines: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

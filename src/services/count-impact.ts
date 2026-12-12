@@ -110,13 +110,17 @@ export interface CountImpactLine {
    */
   correctionValueFils: number;
   /**
-   * The record is dated on the count's OWN business date, where "before or
-   * after the count" cannot be settled from the data.
+   * The record is dated on the count's OWN business date, where the order
+   * cannot be settled from the dates alone.
    *
-   * If the owner answered "arrived after the count" when they approved it, the
-   * count already excluded it and needs nothing. That answer is deliberately
-   * not stored (see `receivedAfterCount`), so this cannot be resolved here —
-   * only flagged.
+   * Since migration 20260820 it usually CAN be settled: from a time recorded
+   * on both sides, or from the answer the owner saved in
+   * `count_receipt_order`. Where one of those exists the count already
+   * accounted for this delivery correctly and the flag is informational. It
+   * stays a flag rather than becoming silence because the remaining case is
+   * real — a historical record with no time and no saved answer, resting on
+   * the documented default — and that is precisely the case where a change to
+   * the record leaves the count's figures wrong with nothing to say so.
    */
   sameDay: boolean;
 }
