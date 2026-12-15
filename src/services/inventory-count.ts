@@ -27,6 +27,7 @@ import {
   revertCountStockAtomic,
   type CountEditLineRow,
   type CountPlanLineRow,
+  type ReceiptOrderRow,
 } from "@/repositories/inventory-counts";
 import {
   getInventoryItem,
@@ -52,8 +53,14 @@ import {
 import { listPurchaseSummaries } from "@/repositories/purchases";
 import { listSuppliers } from "@/repositories/suppliers";
 import { buildCountPositions, type CountGuard } from "./count-position";
+import type {
+  SameDayOrderSource,
+  SameDayResolution,
+} from "@/lib/calculations/stock-position";
+import { savedReceiptOrderFlags } from "@/repositories/count-receipt-order";
 import { fallbackUnitCostFils } from "./inventory-costing";
 import { todayInBahrain } from "@/lib/dates";
+import { assertEffectiveAtMatches } from "@/lib/validators/effective-at";
 import { randomUUID } from "crypto";
 
 /**
@@ -90,9 +97,19 @@ export async function submitCount(
     };
   });
 
+  const effectiveOn = input.effectiveOn ?? todayInBahrain();
+  /*
+   * Re-checked here and not only in the schema: `effectiveOn` is optional on
+   * the way in and falls back to today, so the pair that actually gets stored
+   * is only knowable once that fallback has been applied. A request carrying a
+   * time but no date would otherwise skip the check entirely.
+   */
+  assertEffectiveAtMatches(input.effectiveAt, effectiveOn, "count");
+
   const count = await insertInventoryCount(db, {
     notes: input.notes,
-    effectiveOn: input.effectiveOn ?? todayInBahrain(),
+    effectiveOn,
+    effectiveAt: input.effectiveAt ?? null,
     createdBy,
   });
 
@@ -174,17 +191,51 @@ export interface CountApprovalOptions {
   /**
    * Purchases the owner says arrived AFTER the shelf was counted.
    *
-   * Only ever relevant for a delivery dated on the count's own day.
-   * `occurred_on` is a date, not a timestamp, so this cannot be derived from the
-   * data — only asked. The default (not listed = already on the shelf) is right
-   * for a shop that counts at or after close.
+   * Only ever relevant for a delivery dated on the count's own day, where a
+   * date alone cannot settle the order. Two things can settle it without
+   * asking: a time recorded on both sides, or an answer the owner saved
+   * earlier — see `resolveSameDayOrder`. This field is the answer travelling
+   * with THIS request, which outranks both, so the preview's figures move as
+   * the owner clicks.
+   *
+   * It is a list of the ids the owner is flagging, so an id's ABSENCE is not
+   * an answer: it falls through to the saved decision, then the times, then
+   * the default. `saveSameDayAnswer` is what records a full answer, including
+   * the deliveries left alone.
    */
   receivedAfterCount?: readonly string[];
+  /**
+   * Record this request's `receivedAfterCount` against the count, so the owner
+   * is never asked again and both re-run paths agree.
+   *
+   * Set by the approve and re-run paths; deliberately NOT set by `previewCount`,
+   * which must stay free of writes — looking at a review page is not answering
+   * its question.
+   */
+  saveSameDayAnswer?: boolean;
+  /** Who is answering, for the audit trail on a saved decision. */
+  answeredBy?: string;
   /**
    * The digest of the preview the owner actually looked at. When given, the
    * figures are recomputed and the approval is refused if anything moved.
    */
   fingerprint?: string;
+  /**
+   * Deliveries whose SAVED answer the owner is withdrawing, so the recorded
+   * times decide instead.
+   *
+   * A saved answer outranks the times by design — it is what the owner decided
+   * about two specific events — which is right until a real arrival time
+   * exists for that delivery, at which point the judgement it replaced is no
+   * longer the best evidence there is. This is the way back out.
+   *
+   * It is applied in BOTH directions at once: the plan is built as though the
+   * answer were already gone, so the figures follow the times, and the same
+   * transaction deletes the row. Computing the plan with the old answer and
+   * deleting afterwards would book one thing and then make a later re-run book
+   * another.
+   */
+  forgetSavedOrderFor?: readonly string[];
 }
 
 /**
@@ -216,18 +267,23 @@ async function applyCountReconciliation(
   options: CountApprovalOptions = {},
 ): Promise<void> {
   const lines = await getInventoryCountItems(db, count.id);
-  const { plan, guard } = await buildCountPlan(db, count, lines, options);
+  const { plan, guard, sameDayOrder } = await buildCountPlan(
+    db,
+    count,
+    lines,
+    options,
+  );
 
   /*
+   * One call, whatever the plan holds.
+   *
    * A count with nothing left to apply — every line excluded, or every item
-   * since removed — still has to change status, and the function returns early
-   * on an empty plan rather than guess.
+   * since removed — still has to change status and still has to record the
+   * ordering answers it was approved under. `apply_count_approval` handles an
+   * empty plan itself, which also puts the empty case through the same status
+   * gate as every other: approving it twice is now refused, where the old
+   * early return quietly re-approved.
    */
-  if (plan.length === 0) {
-    await updateInventoryCountStatus(db, count.id, "approved", reviewedBy);
-    return;
-  }
-
   await applyCountApprovalAtomically(db, {
     countId: count.id,
     reviewedBy,
@@ -235,7 +291,90 @@ async function applyCountReconciliation(
     guard,
     expectStatus,
     setStatus: "approved",
+    receiptOrder: receiptOrderRows(sameDayOrder, options),
   });
+}
+
+/**
+ * The owner's same-day answers, in the shape the appliers store, so they are
+ * asked once and both re-run paths agree.
+ *
+ * These travel INTO the applier rather than being written after it returns.
+ * Two statements meant two transactions: the stock adjustment could commit and
+ * the answers then fail, leaving an approved count whose figures depend on an
+ * answer that exists nowhere — and the next re-run would quietly fall back to
+ * the derived or default ordering and book figures the owner never approved.
+ *
+ * Only what the owner ACTUALLY answered is saved. The review page sends the
+ * effective answer for every same-day delivery it displayed — including the
+ * ones it showed as already-on-the-shelf and the owner left alone, because
+ * having looked at the panel and approved is itself an answer. Where the
+ * request carried no answer at all (`receivedAfterCount` absent, which is every
+ * path that never showed the panel) nothing is written, and the ordering goes
+ * on being derived from the timestamps or falling to the default.
+ *
+ * That distinction is the point: a derived answer must stay derived, or
+ * correcting a recorded time later would be silently outranked by a decision
+ * the owner never made.
+ */
+function receiptOrderRows(
+  sameDayOrder: readonly SameDayResolution[],
+  options: CountApprovalOptions,
+): ReceiptOrderRow[] {
+  if (!options.saveSameDayAnswer) return [];
+
+  const forgotten = new Set(options.forgetSavedOrderFor ?? []);
+  const answering = options.receivedAfterCount !== undefined;
+  // Nothing to say: no answer travelling with the request and nothing being
+  // withdrawn. Writing here would invent an answer the owner never gave.
+  if (!answering && forgotten.size === 0) return [];
+
+  const answered = new Set(options.receivedAfterCount);
+  const rows: ReceiptOrderRow[] = [];
+  for (const r of sameDayOrder) {
+    if (forgotten.has(r.purchaseId)) {
+      /*
+       * `null` forgets the pair. Not `false`: "I no longer claim to know" and
+       * "it arrived before the count" are different statements, and recording
+       * the second when the owner said the first would replace one judgement
+       * with another they never made.
+       */
+      rows.push({ purchase_id: r.purchaseId, arrived_after: null });
+    } else if (answering) {
+      rows.push({
+        purchase_id: r.purchaseId,
+        arrived_after: answered.has(r.purchaseId),
+      });
+    }
+  }
+  /*
+   * A withdrawal for a delivery that is no longer dated on this count's day
+   * has no entry in `sameDayOrder` to hang off — the ordering question stopped
+   * existing when the date moved. The row is still there and still claims an
+   * answer, so it is cleared too rather than left to confuse the next reader.
+   */
+  for (const id of forgotten) {
+    if (!sameDayOrder.some((r) => r.purchaseId === id)) {
+      rows.push({ purchase_id: id, arrived_after: null });
+    }
+  }
+  return rows;
+}
+
+/**
+ * The saved answers, minus the ones being withdrawn.
+ *
+ * Kept as its own function so the plan and the write cannot disagree about
+ * which answers are in force: both read from `forgetSavedOrderFor`.
+ */
+function withoutForgotten(
+  saved: ReadonlyMap<string, boolean>,
+  forget: readonly string[] | undefined,
+): ReadonlyMap<string, boolean> {
+  if (!forget || forget.length === 0) return saved;
+  const out = new Map(saved);
+  for (const id of forget) out.delete(id);
+  return out;
 }
 
 /**
@@ -251,13 +390,44 @@ async function applyCountReconciliation(
  * shelf the revert will leave, but it has to be computed before the revert
  * happens. See `revertDeltaByItem`.
  */
+/**
+ * The position options every count path shares.
+ *
+ * All three callers need the same four things, and the one that is easy to
+ * forget is `savedReceiptOrder`: omit it and a count silently reverts to
+ * asking the owner a question they have already answered, which is the whole
+ * defect this phase exists to remove. Keeping it in one place means a new
+ * caller cannot get it wrong by omission.
+ */
+async function countPositionOptions(
+  db: SupabaseClient,
+  count: InventoryCount,
+  options: CountApprovalOptions,
+  liveDeltaByItem?: ReadonlyMap<string, StockState>,
+) {
+  return {
+    excludeSourceId: count.id,
+    receivedAfterCount: options.receivedAfterCount,
+    countEffectiveAt: count.effectiveAt,
+    savedReceiptOrder: withoutForgotten(
+      await savedReceiptOrderFlags(db, count.id),
+      options.forgetSavedOrderFor,
+    ),
+    liveDeltaByItem,
+  };
+}
+
 async function buildCountPlan(
   db: SupabaseClient,
   count: InventoryCount,
   lines: PlannableLine[],
   options: CountApprovalOptions,
   liveDeltaByItem?: ReadonlyMap<string, StockState>,
-): Promise<{ plan: CountPlanLineRow[]; guard: CountGuard }> {
+): Promise<{
+  plan: CountPlanLineRow[];
+  guard: CountGuard;
+  sameDayOrder: SameDayResolution[];
+}> {
   // A line the owner excluded from reports stays excluded across edits —
   // re-running reconciliation must not resurrect it.
   const active = lines.filter((l) => !l.excludedAt);
@@ -267,11 +437,7 @@ async function buildCountPlan(
     db,
     effectiveOn,
     active.map((l) => l.inventoryItemId),
-    {
-      excludeSourceId: count.id,
-      receivedAfterCount: options.receivedAfterCount,
-      liveDeltaByItem,
-    },
+    await countPositionOptions(db, count, options, liveDeltaByItem),
   );
 
   const plan: CountPlanLineRow[] = [];
@@ -283,7 +449,11 @@ async function buildCountPlan(
     plan.push(planCountLine(count, line, item, position.expectedBaseQty));
   }
 
-  return { plan, guard: positions.guard };
+  return {
+    plan,
+    guard: positions.guard,
+    sameDayOrder: positions.sameDayOrder,
+  };
 }
 
 /**
@@ -579,6 +749,20 @@ export interface SameDayReceiptView {
   status: string;
   totalFils: number;
   href: string;
+  /** The moment it arrived, where recorded. Null means nobody wrote it down. */
+  effectiveAt: string | null;
+  /** Whether the figures above leave its goods out of the counted shelf. */
+  arrivedAfter: boolean;
+  /**
+   * Where that came from: `saved` (the owner answered before), `derived` (both
+   * times were recorded and compared), `default` (nobody knows, so the
+   * documented assumption applies).
+   *
+   * On the page because the three are different degrees of confidence, and
+   * showing an assumption as though it were a judgement is how the owner ended
+   * up being asked to remember a delivery time weeks after the fact.
+   */
+  orderSource: SameDayOrderSource;
 }
 
 export async function previewCount(
@@ -599,10 +783,7 @@ export async function previewCount(
     db,
     effectiveOn,
     lines.map((l) => l.inventoryItemId),
-    {
-      excludeSourceId: count.id,
-      receivedAfterCount: options.receivedAfterCount,
-    },
+    await countPositionOptions(db, count, options),
   );
 
   const previewLines: CountPreviewLine[] = [];
@@ -668,7 +849,11 @@ export async function previewCount(
       listSuppliers(db),
     ]);
     const supplierNames = new Map(suppliers.map((s) => [s.id, s.name]));
+    const resolved = new Map(
+      positions.sameDayOrder.map((r) => [r.purchaseId, r]),
+    );
     for (const s of summaries) {
+      const r = resolved.get(s.id);
       sameDayReceipts.push({
         purchaseId: s.id,
         supplierName:
@@ -677,6 +862,9 @@ export async function previewCount(
         status: s.status,
         totalFils: s.totalFils,
         href: `/owner/purchases/${s.id}`,
+        effectiveAt: s.effectiveAt,
+        arrivedAfter: r?.arrivedAfter ?? false,
+        orderSource: r?.source ?? "default",
       });
     }
     sameDayReceipts.sort((a, b) =>
@@ -698,7 +886,17 @@ export async function previewCount(
       .map((i) => ({ id: i.id, name: i.name, stockUnit: i.stockUnit })),
     pending,
     sameDayReceipts,
-    fingerprint: countFingerprint(effectiveOn, previewLines),
+    /*
+     * The ordering is part of what the owner is looking at, so it belongs in
+     * the digest: a delivery re-timed, or a saved answer changed, moves the
+     * expected quantities without moving a single stored line. Without it here
+     * the page could approve figures that have since changed underneath it.
+     */
+    fingerprint: countFingerprint(
+      effectiveOn,
+      previewLines,
+      positions.sameDayOrder,
+    ),
   };
 }
 
@@ -739,7 +937,13 @@ export async function reviewCount(
    * if they moved. That is the one that holds under concurrency.
    */
   await assertPreviewIsCurrent(db, id, options);
-  await applyCountReconciliation(db, count, "needs_review", reviewedBy, options);
+  await applyCountReconciliation(db, count, "needs_review", reviewedBy, {
+    ...options,
+    // Approving IS answering the same-day question, so the answer is kept and
+    // the owner is not asked it again on a later re-run.
+    saveSameDayAnswer: true,
+    answeredBy: reviewedBy,
+  });
 }
 
 /**
@@ -894,6 +1098,17 @@ export async function editCount(
   const effectiveOn =
     input.effectiveOn !== undefined ? input.effectiveOn : count.effectiveOn;
 
+  /*
+   * The pair as it will be stored: an edit that changes only the date must
+   * still agree with a time recorded earlier, and one that changes only the
+   * time must still agree with the stored date.
+   */
+  assertEffectiveAtMatches(
+    input.effectiveAt !== undefined ? input.effectiveAt : count.effectiveAt,
+    effectiveOn,
+    "count",
+  );
+
   const { rows, planLines } = await buildReplacementLines(db, id, input);
 
   /*
@@ -902,7 +1117,7 @@ export async function editCount(
    * — and against the corrected business date, so re-dating a count re-measures
    * it for the month it moves to.
    */
-  const { plan, guard } = wasApproved
+  const { plan, guard, sameDayOrder } = wasApproved
     ? await buildCountPlan(
         db,
         { ...count, effectiveOn },
@@ -910,7 +1125,7 @@ export async function editCount(
         options,
         await revertDeltaByItem(db, id),
       )
-    : { plan: [], guard: null };
+    : { plan: [], guard: null, sameDayOrder: [] };
 
   await applyCountEditAtomically(db, {
     countId: id,
@@ -925,6 +1140,15 @@ export async function editCount(
     expectStatus: wasApproved ? "approved" : "needs_review",
     setStatus: wasApproved ? "approved" : null,
     revertFirst: wasApproved,
+    /*
+     * `undefined` means the edit said nothing about the time, and a count
+     * recorded before this field existed must keep its honest "never recorded"
+     * rather than silently acquiring the moment someone corrected a note. An
+     * explicit `null` is the owner erasing a time they know to be wrong.
+     */
+    setEffectiveAt: input.effectiveAt !== undefined,
+    effectiveAt: input.effectiveAt ?? null,
+    receiptOrder: receiptOrderRows(sameDayOrder, options),
   });
 }
 
@@ -975,7 +1199,7 @@ export async function reconcileCount(
   }
 
   const lines = await getInventoryCountItems(db, id);
-  const { plan, guard } = await buildCountPlan(
+  const { plan, guard, sameDayOrder } = await buildCountPlan(
     db,
     count,
     lines,
@@ -1005,6 +1229,26 @@ export async function reconcileCount(
     expectStatus: "approved",
     setStatus: "approved",
     revertFirst: true,
+    // A re-run restates no number the owner entered, and the moment the
+    // shelves were counted is one of those.
+    setEffectiveAt: false,
+    effectiveAt: null,
+    /*
+     * The answer this re-run used, stored with the figures it produced, for
+     * the same reason the approval does it.
+     *
+     * This is also what makes the two re-run entry points agree. The warning
+     * panel's button sends no same-day answer at all, and used to therefore
+     * silently re-run under the default while the count page's button honoured
+     * the owner's toggles — the same count, two sets of figures. Now the answer
+     * lives in the database, so a request that carries none reads back the one
+     * already saved instead of falling to the default.
+     */
+    receiptOrder: receiptOrderRows(sameDayOrder, {
+      ...options,
+      saveSameDayAnswer: true,
+      answeredBy: reviewedBy,
+    }),
   });
 }
 
@@ -1188,10 +1432,7 @@ export async function restoreCountLine(
     db,
     effectiveOn,
     [inventoryItemId],
-    {
-      excludeSourceId: count.id,
-      receivedAfterCount: options.receivedAfterCount,
-    },
+    await countPositionOptions(db, count, options),
   );
   const position = positions.byItem.get(inventoryItemId);
   if (!position) throw new Error("That item no longer exists");
@@ -1210,5 +1451,12 @@ export async function restoreCountLine(
     // way; the lock and the guard still apply.
     expectStatus: "approved",
     setStatus: "approved",
+    /*
+     * Empty, and deliberately so: putting an excluded line back is not an
+     * answer about when a delivery arrived. An empty array is a no-op in
+     * `save_count_receipt_order`, never a clear, so answers the owner gave at
+     * approval survive a line being restored.
+     */
+    receiptOrder: [],
   });
 }

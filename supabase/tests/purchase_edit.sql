@@ -83,7 +83,7 @@ BEGIN
     jsonb_build_array(jsonb_build_object(
       'inventory_item_id', v_item, 'purchase_qty', 3, 'base_qty', 36000,
       'unit_cost_fils', 600, 'line_total_fils', 1800, 'expiry_date', NULL)),
-    '2026-07-20', v_owner);
+    '2026-07-20', v_owner, false, NULL);
 
   SELECT stock_base_qty, stock_value_fils, last_unit_cost_fils
     INTO v_qty, v_value, v_last FROM inventory_items WHERE id = v_item;
@@ -153,7 +153,7 @@ BEGIN
     jsonb_build_array(jsonb_build_object(
       'inventory_item_id', v_item, 'purchase_qty', 3, 'base_qty', 36000,
       'unit_cost_fils', 720, 'line_total_fils', 2160, 'expiry_date', NULL)),
-    '2026-07-21', v_owner);
+    '2026-07-21', v_owner, false, NULL);
 
   SELECT stock_base_qty, stock_value_fils INTO v_qty, v_value
     FROM inventory_items WHERE id = v_item;
@@ -169,7 +169,7 @@ BEGIN
     jsonb_build_array(jsonb_build_object(
       'inventory_item_id', v_item, 'purchase_qty', 3, 'base_qty', 36000,
       'unit_cost_fils', 720, 'line_total_fils', 2160, 'expiry_date', NULL)),
-    '2026-07-22', v_owner);
+    '2026-07-22', v_owner, false, NULL);
 
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'purchase_payment' AND source_id = v_pur;
@@ -199,7 +199,7 @@ BEGIN
     jsonb_build_array(jsonb_build_object(
       'inventory_item_id', v_item, 'purchase_qty', 2, 'base_qty', 24000,
       'unit_cost_fils', 500, 'line_total_fils', 1000, 'expiry_date', NULL)),
-    '2026-11-09', v_owner);
+    '2026-11-09', v_owner, false, NULL);
 
   SELECT count(*) INTO v_n FROM cash_movements
    WHERE source_type = 'purchase_payment' AND source_id = v_item2
@@ -244,7 +244,7 @@ BEGIN
         'inventory_item_id', '00000000-0000-0000-0000-000000000009',
         'purchase_qty', 1, 'base_qty', 1, 'unit_cost_fils', 1,
         'line_total_fils', 999, 'expiry_date', NULL)),
-      '2026-07-23', v_owner);
+      '2026-07-23', v_owner, false, NULL);
   EXCEPTION WHEN OTHERS THEN
     v_ok := true;
   END;
@@ -283,7 +283,7 @@ BEGIN
       jsonb_build_array(jsonb_build_object(
         'inventory_item_id', v_item, 'purchase_qty', 1, 'base_qty', 1,
         'unit_cost_fils', 1, 'line_total_fils', 1, 'expiry_date', NULL)),
-      '2026-11-10', v_owner);
+      '2026-11-10', v_owner, false, NULL);
   EXCEPTION WHEN OTHERS THEN
     v_ok := true;
   END;
@@ -297,7 +297,7 @@ BEGIN
   BEGIN
     PERFORM public.update_purchase_with_effects(
       v_pur, NULL, '2026-07-05', false, NULL, NULL, NULL, 0,
-      '[]'::jsonb, '2026-07-24', v_owner);
+      '[]'::jsonb, '2026-07-24', v_owner, false, NULL);
   EXCEPTION WHEN OTHERS THEN
     v_ok := true;
   END;
@@ -314,7 +314,7 @@ BEGIN
       jsonb_build_array(jsonb_build_object(
         'inventory_item_id', v_item, 'purchase_qty', 3, 'base_qty', 36000,
         'unit_cost_fils', 720, 'line_total_fils', 2160, 'expiry_date', NULL)),
-      '2026-07-25', v_owner);
+      '2026-07-25', v_owner, false, NULL);
   EXCEPTION WHEN OTHERS THEN
     v_ok := true;
   END;
@@ -353,7 +353,7 @@ BEGIN
       jsonb_build_array(jsonb_build_object(
         'inventory_item_id', v_item, 'purchase_qty', 3, 'base_qty', 36000,
         'unit_cost_fils', 720, 'line_total_fils', 9999, 'expiry_date', NULL)),
-      '2026-07-26', v_worker);
+      '2026-07-26', v_worker, false, NULL);
   EXCEPTION WHEN OTHERS THEN
     v_ok := true;
   END;

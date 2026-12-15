@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { effectiveAt, refineEffectiveAt } from "./effective-at";
 
 /**
  * The business date a count's shrinkage is reported on. Independent of when
@@ -20,11 +21,19 @@ const countLine = z.object({
  * service converts it to base units and snapshots the expected on-hand before
  * storing. Items the worker did not count are simply omitted from the array.
  */
-export const inventoryCountCreateSchema = z.object({
-  notes: z.string().trim().optional(),
-  effectiveOn: effectiveOn.optional(),
-  items: z.array(countLine).min(1, "Count at least one item"),
-});
+export const inventoryCountCreateSchema = z
+  .object({
+    notes: z.string().trim().optional(),
+    effectiveOn: effectiveOn.optional(),
+    /**
+     * When the shelves were actually counted. The worker form prefills the
+     * current Bahrain time and lets it be changed; a submission that omits it
+     * records no moment at all rather than a convenient one.
+     */
+    effectiveAt: effectiveAt.optional(),
+    items: z.array(countLine).min(1, "Count at least one item"),
+  })
+  .superRefine(refineEffectiveAt("effectiveOn", "count"));
 export type InventoryCountCreateInput = z.infer<
   typeof inventoryCountCreateSchema
 >;
@@ -35,21 +44,39 @@ export type InventoryCountCreateInput = z.infer<
  * quantity, drop a line, or add an item the worker missed. Editing an approved
  * count re-runs the reconciliation, so stock follows the corrected numbers.
  */
-export const inventoryCountEditSchema = z.object({
-  notes: z.string().trim().nullable().optional(),
-  effectiveOn: effectiveOn.optional(),
-  items: z.array(countLine).min(1, "A count needs at least one item"),
-});
+export const inventoryCountEditSchema = z
+  .object({
+    notes: z.string().trim().nullable().optional(),
+    effectiveOn: effectiveOn.optional(),
+    /**
+     * Absent leaves a recorded moment — or a historical unknown — exactly as it
+     * is. An explicit `null` erases a time the owner knows to be wrong, which
+     * is a different intention and has to be expressible.
+     */
+    effectiveAt: effectiveAt.nullable().optional(),
+    items: z.array(countLine).min(1, "A count needs at least one item"),
+  })
+  .superRefine(refineEffectiveAt("effectiveOn", "count"));
 export type InventoryCountEditInput = z.infer<typeof inventoryCountEditSchema>;
 
 /**
  * Purchases the owner says arrived AFTER the shelf was counted.
  *
- * Only ever meaningful for a delivery dated on the count's own day. Stock
- * movements carry a date, not a time, so whether the van came before or after
- * closing cannot be derived from the data — only asked. Not stored on the
- * count: it is asked again every time a count is reconciled, so a stale answer
- * can never be silently reused.
+ * Only ever meaningful for a delivery dated on the count's own day, where a
+ * date alone cannot settle the order.
+ *
+ * This answer IS now stored, in `count_receipt_order` (migration 20260820).
+ * The earlier design discarded it deliberately, so that a stale answer could
+ * never be silently reused — but the cost of that was asking the owner the
+ * same unanswerable question on every re-run, weeks after the fact, and two
+ * re-run buttons that disagreed because only one of them sent it. Saving it
+ * makes the question asked once.
+ *
+ * The staleness worry is handled where it belongs instead: a judgement about
+ * one fixed pair of events does not rot, and what CAN invalidate it — a change
+ * to the delivery's date or recorded time — raises the count-impact warning
+ * with a re-run offered. A list of ids, so an absence is not an answer; the
+ * review page sends a decision for every delivery it displayed.
  */
 export const receivedAfterCount = z.array(z.string().uuid()).optional();
 
@@ -88,5 +115,15 @@ export const inventoryCountReviewSchema = z.object({
    */
   action: z.enum(["approve", "reject", "void", "rerun"]),
   receivedAfterCount,
+  /**
+   * Deliveries whose SAVED ordering answer the owner is withdrawing, so the
+   * recorded times decide instead.
+   *
+   * The way back out of a judgement a fact has overtaken: the answer was saved
+   * because nothing could settle the order at the time, and it outranks the
+   * timestamps on purpose. Once a real arrival time exists, keeping it would
+   * hold the count to the older evidence.
+   */
+  forgetSavedOrderFor: z.array(z.string().uuid()).optional(),
   fingerprint: previewFingerprint,
 });

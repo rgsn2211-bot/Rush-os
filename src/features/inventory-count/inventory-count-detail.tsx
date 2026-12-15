@@ -8,6 +8,7 @@ import type {
 } from "@/types/inventory";
 import type { CountPreview } from "@/services/inventory-count";
 import { formatFils } from "@/lib/calculations/currency";
+import { bahrainInstant, bahrainTimeOf } from "@/lib/dates";
 import { stockToBaseQty } from "@/lib/calculations/costing";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -61,6 +62,19 @@ function round(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
 
+/**
+ * How each same-day ordering answer was arrived at, in the owner's words.
+ *
+ * The three are different degrees of confidence, and showing an assumption as
+ * though it were a judgement is how the owner ended up being asked to remember
+ * a delivery time weeks after the fact.
+ */
+const ORDER_SOURCE_LABEL: Record<string, string> = {
+  saved: "Saved by you",
+  derived: "Worked out from the recorded times",
+  default: "Assumed on the shelf — no times recorded",
+};
+
 /** One row of the edit form. Quantities are entered in the item's stock unit. */
 interface EditLine {
   inventoryItemId: string;
@@ -82,7 +96,31 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
   // recomputed whenever they change the one input that is a judgement rather
   // than a fact: which same-day deliveries arrived after the shelf was counted.
   const [live, setLive] = useState<CountPreview | null>(preview);
-  const [receivedAfter, setReceivedAfter] = useState<string[]>([]);
+  /*
+   * Which same-day deliveries are currently treated as having arrived AFTER
+   * the shelf was counted.
+   *
+   * Seeded from the server's resolution rather than from an empty list: by the
+   * time this page loads the order may already be settled by a saved answer or
+   * by times recorded on both sides, and a box showing "on the shelf" while
+   * the figures beside it say otherwise is worse than no box at all.
+   */
+  const [receivedAfter, setReceivedAfter] = useState<string[]>(() =>
+    (preview?.sameDayReceipts ?? [])
+      .filter((r) => r.arrivedAfter)
+      .map((r) => r.purchaseId),
+  );
+  /*
+   * Whether the owner has actually touched the panel.
+   *
+   * Only then does the answer travel with the approval and get saved. Leaving
+   * the panel alone must not record a judgement: an order DERIVED from
+   * recorded times has to stay derived, or correcting one of those times later
+   * would be silently outranked by a decision nobody made.
+   */
+  const [answeredOrder, setAnsweredOrder] = useState(false);
+  /** Saved answers the owner is withdrawing, so the recorded times decide. */
+  const [forgetOrder, setForgetOrder] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
   const isPending = count.status === "needs_review";
@@ -101,6 +139,19 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
 
   const [lines, setLines] = useState<EditLine[]>([]);
   const [effectiveOn, setEffectiveOn] = useState(count.effectiveOn ?? "");
+  /*
+   * When the shelf was actually counted, as `HH:MM`, or blank for a count
+   * whose moment was never recorded.
+   *
+   * Deliberately NOT prefilled with the current time, unlike the worker's
+   * form: this box is opened weeks later to fix something else, and a helpful
+   * default would turn "nobody wrote the time down" into "counted at 14:06 on
+   * the day I edited it" — exactly the fabrication this whole change exists to
+   * avoid.
+   */
+  const [countedAtTime, setCountedAtTime] = useState(
+    bahrainTimeOf(count.effectiveAt),
+  );
   const [addItemId, setAddItemId] = useState("");
 
   function startEditing() {
@@ -120,6 +171,7 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
       }),
     );
     setEffectiveOn(count.effectiveOn ?? "");
+    setCountedAtTime(bahrainTimeOf(count.effectiveAt));
     setError(null);
     setEditing(true);
   }
@@ -190,6 +242,26 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
       body: JSON.stringify({
         items: payloadItems,
         ...(effectiveOn ? { effectiveOn } : {}),
+        /*
+         * Three distinct intentions, and the API reads all three:
+         *   a time typed  -> record it;
+         *   box cleared on a count that HAD one -> erase it (null);
+         *   box blank on one that never had one -> say nothing, so correcting
+         *     a quantity leaves the unknown moment unknown.
+         */
+        ...(countedAtTime && (effectiveOn || count.effectiveOn)
+          ? {
+              effectiveAt: bahrainInstant(
+                // Blanking the date while leaving a time typed must not be
+                // read as clearing the time: the count keeps the date it has,
+                // so the moment is still built against that day.
+                effectiveOn || count.effectiveOn!,
+                countedAtTime,
+              ),
+            }
+          : count.effectiveAt
+            ? { effectiveAt: null }
+            : {}),
       }),
     });
 
@@ -259,11 +331,24 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
    * Read-only: the same figures the approval will book, from the same service
    * function, with nothing written.
    */
-  async function refreshPreview(ids: string[]) {
+  async function refreshPreview(
+    ids: string[],
+    answered = answeredOrder,
+    forget: string[] = forgetOrder,
+  ) {
     setRefreshing(true);
     setError(null);
 
-    const qs = ids.length > 0 ? `?receivedAfterCount=${ids.join(",")}` : "";
+    /*
+     * An empty `receivedAfterCount` is sent as an empty parameter rather than
+     * omitted: "I say none of them arrived after" and "I am not answering" are
+     * different inputs, and omitting it would make unticking the last box fall
+     * back to the saved answer the owner just contradicted.
+     */
+    const params = new URLSearchParams();
+    if (answered) params.set("receivedAfterCount", ids.join(","));
+    if (forget.length > 0) params.set("forgetSavedOrderFor", forget.join(","));
+    const qs = params.size > 0 ? `?${params}` : "";
     const res = await fetch(`/api/inventory-count/${count.id}/preview${qs}`);
 
     if (!res.ok) {
@@ -286,7 +371,29 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
       ? receivedAfter.filter((id) => id !== purchaseId)
       : [...receivedAfter, purchaseId];
     setReceivedAfter(next);
-    void refreshPreview(next);
+    setAnsweredOrder(true);
+    void refreshPreview(next, true);
+  }
+
+  /**
+   * Withdraw a saved answer so the recorded times decide instead.
+   *
+   * A saved answer outranks the times on purpose — it is what the owner
+   * decided about two specific events — which is right until a real arrival
+   * time exists, at which point the judgement it replaced is no longer the
+   * best evidence there is. The preview is recomputed as though the answer
+   * were already gone, so the figures shown are the ones that will be booked.
+   */
+  function toggleForget(purchaseId: string) {
+    const next = forgetOrder.includes(purchaseId)
+      ? forgetOrder.filter((id) => id !== purchaseId)
+      : [...forgetOrder, purchaseId];
+    setForgetOrder(next);
+    // A withdrawn answer that is still being asserted by this page's own
+    // checkbox would be written straight back. Drop it from the answer too.
+    const stillAnswered = receivedAfter.filter((id) => !next.includes(id));
+    setReceivedAfter(stillAnswered);
+    void refreshPreview(stillAnswered, answeredOrder, next);
   }
 
   async function handleReview(
@@ -302,8 +409,9 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
         action,
         // Both only matter for an approval, and the service ignores them
         // otherwise. The fingerprint is what makes a stale page refuse.
-        ...(receivedAfter.length > 0
-          ? { receivedAfterCount: receivedAfter }
+        ...(answeredOrder ? { receivedAfterCount: receivedAfter } : {}),
+        ...(forgetOrder.length > 0
+          ? { forgetSavedOrderFor: forgetOrder }
           : {}),
         ...(live ? { fingerprint: live.fingerprint } : {}),
       }),
@@ -470,18 +578,37 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
         )}
 
         <Card className="mb-4 p-5">
-          <Label htmlFor="effectiveOn">Apply losses to</Label>
-          <Input
-            id="effectiveOn"
-            type="date"
-            value={effectiveOn}
-            onChange={(e) => setEffectiveOn(e.target.value)}
-            className="max-w-[200px] font-mono"
-          />
+          <div className="flex flex-wrap items-start gap-4">
+            <div>
+              <Label htmlFor="effectiveOn">Apply losses to</Label>
+              <Input
+                id="effectiveOn"
+                type="date"
+                value={effectiveOn}
+                onChange={(e) => setEffectiveOn(e.target.value)}
+                className="max-w-[200px] font-mono"
+              />
+            </div>
+            <div>
+              <Label htmlFor="countedAtTime">Counted at</Label>
+              <Input
+                id="countedAtTime"
+                type="time"
+                value={countedAtTime}
+                onChange={(e) => setCountedAtTime(e.target.value)}
+                className="max-w-[140px] font-mono"
+              />
+            </div>
+          </div>
           <p className="text-ink-3 mt-2 text-xs">
             The month this count&apos;s shrinkage is reported in. Stock updates
             now regardless — set this to a past date when you are counting for a
             month that has already closed.
+          </p>
+          <p className="text-ink-3 mt-1 text-xs">
+            {count.effectiveAt
+              ? "The time decides which of that day's deliveries were already on the shelf. Clear it to record that the time is not known."
+              : "The time was never recorded for this count. Fill it in only if you know it — leaving it blank keeps the deliveries question open rather than answering it from a guess."}
           </p>
         </Card>
 
@@ -587,7 +714,7 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
       )}
 
       {(isPending || isApproved) && live && live.sameDayReceipts.length > 0 && (
-        <Card className="border-amber-300 bg-amber-50/60 mb-4 p-5">
+        <Card className="mb-4 border-amber-300 bg-amber-50/60 p-5">
           <div className="flex items-start gap-2">
             <AlertTriangle
               size={16}
@@ -600,49 +727,96 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
                   : `${live.sameDayReceipts.length} deliveries are dated the same day as this count`}
               </h3>
               <p className="text-ink-2 mt-1 text-sm">
-                Deliveries record a date, not a time, so Rush OS cannot tell
-                whether the van came before or after the shelf was counted. It
-                assumes the goods were{" "}
-                <span className="font-semibold">already on the shelf</span>,
-                which is right if your worker counts at or after closing. Tick
-                any that arrived <em>after</em> the count.
-                {isApproved &&
-                  " These answers apply to a re-run: they are asked again every" +
-                    " time the count is reconciled rather than remembered, so a" +
-                    " stale answer can never be reused."}
+                {count.effectiveAt ? (
+                  <>
+                    This count was taken at{" "}
+                    <span className="font-semibold">
+                      {bahrainTimeOf(count.effectiveAt)}
+                    </span>
+                    . Where a delivery&apos;s own arrival time was recorded, the
+                    order below is worked out from the two times and you are not
+                    asked. Where it was not, Rush OS assumes the goods were{" "}
+                    <span className="font-semibold">already on the shelf</span>{" "}
+                    — right if the shelf is counted at or after closing — and
+                    you can say otherwise.
+                  </>
+                ) : (
+                  <>
+                    No time was recorded for this count, so the order cannot be
+                    worked out from the clock. Rush OS assumes the goods were{" "}
+                    <span className="font-semibold">already on the shelf</span>,
+                    which is right if your worker counts at or after closing.
+                    Tick any that arrived <em>after</em> the count.
+                  </>
+                )}
+              </p>
+              <p className="text-ink-2 mt-1 text-sm">
+                Your answer is <span className="font-semibold">saved</span>{" "}
+                against this count, so you are asked once and a re-run from
+                anywhere books the same figures.
               </p>
             </div>
           </div>
 
           <div className="mt-3 space-y-2">
-            {live.sameDayReceipts.map((r) => (
-              <label
-                key={r.purchaseId}
-                className="flex items-center gap-3 rounded-lg bg-white/70 px-3 py-2 text-sm"
-              >
-                <input
-                  type="checkbox"
-                  checked={receivedAfter.includes(r.purchaseId)}
-                  onChange={() => toggleReceivedAfter(r.purchaseId)}
-                  disabled={refreshing || loading}
-                  className="size-4 shrink-0"
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="font-semibold">{r.supplierName}</span>
-                  <span className="text-ink-3">
-                    {" "}
-                    · {r.purchasedOn} · {formatFils(r.totalFils)} BHD
-                    {r.status === "needs_review" && " · still in review"}
-                  </span>
-                </span>
-                <Link
-                  href={r.href}
-                  className="text-navy shrink-0 text-xs font-semibold hover:underline"
+            {live.sameDayReceipts.map((r) => {
+              const forgotten = forgetOrder.includes(r.purchaseId);
+              return (
+                <div
+                  key={r.purchaseId}
+                  className="rounded-lg bg-white/70 px-3 py-2 text-sm"
                 >
-                  View
-                </Link>
-              </label>
-            ))}
+                  <label className="flex items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={receivedAfter.includes(r.purchaseId)}
+                      onChange={() => toggleReceivedAfter(r.purchaseId)}
+                      disabled={refreshing || loading}
+                      className="size-4 shrink-0"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="font-semibold">{r.supplierName}</span>
+                      <span className="text-ink-3">
+                        {" "}
+                        · {r.purchasedOn} ·{" "}
+                        {r.effectiveAt ? (
+                          <span className="font-mono">
+                            {bahrainTimeOf(r.effectiveAt)}
+                          </span>
+                        ) : (
+                          "time not recorded"
+                        )}{" "}
+                        · {formatFils(r.totalFils)} BHD
+                        {r.status === "needs_review" && " · still in review"}
+                      </span>
+                    </span>
+                    <Link
+                      href={r.href}
+                      className="text-navy shrink-0 text-xs font-semibold hover:underline"
+                    >
+                      View
+                    </Link>
+                  </label>
+                  <div className="text-ink-3 mt-1 flex flex-wrap items-center gap-2 pl-7 text-xs">
+                    <span>
+                      {forgotten
+                        ? "Saved answer will be cleared — the recorded times decide"
+                        : ORDER_SOURCE_LABEL[r.orderSource]}
+                    </span>
+                    {r.orderSource === "saved" && (
+                      <button
+                        type="button"
+                        onClick={() => toggleForget(r.purchaseId)}
+                        disabled={refreshing || loading}
+                        className="text-navy font-semibold hover:underline disabled:opacity-50"
+                      >
+                        {forgotten ? "Keep it" : "Clear saved answer"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
           <p className="text-ink-3 mt-2 text-xs">
             Arrived after the count &rarr; its goods are left out of the

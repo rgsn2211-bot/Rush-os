@@ -14,7 +14,7 @@ import {
   bhdRateToFils,
 } from "@/lib/calculations/currency";
 import { purchaseToBaseQty } from "@/lib/calculations/costing";
-import { todayInBahrain } from "@/lib/dates";
+import { bahrainInstant, bahrainTimeOf, todayInBahrain } from "@/lib/dates";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -69,6 +69,16 @@ export function PurchaseEditForm({
 
   const [supplierId, setSupplierId] = useState(purchase.supplierId ?? "");
   const [purchasedOn, setPurchasedOn] = useState(purchase.purchasedOn);
+  /*
+   * The recorded arrival time, shown as it is stored and NOT prefilled with
+   * now. A delivery from before this field existed has no moment, and an edit
+   * form that helpfully filled one in would turn "nobody recorded this" into a
+   * fabricated fact the first time its price was corrected. Blank stays blank
+   * until the owner types a time they actually know.
+   */
+  const [arrivedAtTime, setArrivedAtTime] = useState(
+    bahrainTimeOf(purchase.effectiveAt),
+  );
   const [isPaid, setIsPaid] = useState(purchase.isPaid);
   const [paidMethod, setPaidMethod] = useState<"cash" | "bank">(
     purchase.paidMethod ?? "cash",
@@ -155,6 +165,25 @@ export function PurchaseEditForm({
     const body = {
       supplierId: supplierId || undefined,
       purchasedOn: purchasedOn || undefined,
+      /*
+       * Three distinct intentions, and the API reads all three:
+       *   a time typed  -> record it;
+       *   box cleared on a delivery that HAD one -> erase it (null);
+       *   box blank on one that never had one -> say nothing (undefined), so
+       *     an unrelated correction leaves the unknown moment unknown.
+       */
+      ...(arrivedAtTime && (purchasedOn || purchase.purchasedOn)
+        ? {
+            effectiveAt: bahrainInstant(
+              // As above: an emptied date field leaves the stored date in
+              // place, so the time is built against that rather than erased.
+              purchasedOn || purchase.purchasedOn,
+              arrivedAtTime,
+            ),
+          }
+        : purchase.effectiveAt
+          ? { effectiveAt: null }
+          : {}),
       isPaid: canPay ? isPaid : false,
       paidMethod: canPay && isPaid ? paidMethod : undefined,
       paidOn: canPay && isPaid && paidOn ? paidOn : undefined,
@@ -246,6 +275,20 @@ export function PurchaseEditForm({
                     value={purchasedOn}
                     onChange={(e) => setPurchasedOn(e.target.value)}
                   />
+                </div>
+                <div>
+                  <Label htmlFor="arrivedAtTime">Arrived at</Label>
+                  <Input
+                    id="arrivedAtTime"
+                    type="time"
+                    value={arrivedAtTime}
+                    onChange={(e) => setArrivedAtTime(e.target.value)}
+                  />
+                  <p className="text-ink-3 mt-1 text-xs">
+                    {purchase.effectiveAt
+                      ? "Clear this to record that the time is not known."
+                      : "Time not recorded. Fill it in only if you know it."}
+                  </p>
                 </div>
               </div>
 

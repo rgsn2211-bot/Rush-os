@@ -11,7 +11,10 @@ import { previewCount } from "@/services/inventory-count";
  * count's own day was already on the shelf when it was counted — so the figures
  * have to be recomputable without approving anything. Read-only.
  *
- * `receivedAfterCount` is a comma-separated list of purchase ids.
+ * `receivedAfterCount` and `forgetSavedOrderFor` are comma-separated lists of
+ * purchase ids. Both are read-only here: `previewCount` never sets
+ * `saveSameDayAnswer`, so looking at the figures a withdrawal would produce
+ * does not withdraw anything.
  */
 export async function GET(
   request: NextRequest,
@@ -21,16 +24,32 @@ export async function GET(
   await requireOwner(db);
 
   const { id } = await params;
-  const raw = request.nextUrl.searchParams.get("receivedAfterCount");
-  const receivedAfterCount = raw
-    ? raw
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : undefined;
+
+  /*
+   * An absent parameter and an empty one mean different things, so the test is
+   * on null rather than on falsiness. Absent is "the owner has not answered",
+   * which falls through to a saved answer, then the recorded times, then the
+   * documented default; empty is "the owner says none of them arrived after",
+   * which must not be read as silence or unticking the last box would snap
+   * back to the answer it just contradicted.
+   */
+  const ids = (raw: string | null): string[] | undefined =>
+    raw === null
+      ? undefined
+      : raw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+  const sp = request.nextUrl.searchParams;
+  const receivedAfterCount = ids(sp.get("receivedAfterCount"));
+  const forgetSavedOrderFor = ids(sp.get("forgetSavedOrderFor"));
 
   try {
-    const preview = await previewCount(db, id, { receivedAfterCount });
+    const preview = await previewCount(db, id, {
+      receivedAfterCount,
+      forgetSavedOrderFor,
+    });
     return Response.json(preview);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Preview failed";

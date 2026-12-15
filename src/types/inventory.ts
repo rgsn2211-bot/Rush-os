@@ -107,6 +107,18 @@ export interface Purchase {
   status: ReviewStatus;
   /** When stock landed (status became approved). Null until received. */
   receivedOn: string | null;
+  /**
+   * The moment the goods physically arrived, where someone recorded it.
+   *
+   * Distinct from every other time on this row: `purchasedOn` is the business
+   * date the cost and the stock belong to, `receivedOn` is the day stock
+   * landed, `createdAt` is when the row was typed. This one is the event
+   * itself, and it exists for exactly one job — ordering this delivery against
+   * a stock count dated the same day. Null means nobody recorded it, which is
+   * the truth for every row predating the column and must never be replaced
+   * with a convenient "now".
+   */
+  effectiveAt: string | null;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -239,6 +251,20 @@ export interface InventoryCount {
    * book its loss to last month. Null only on rows predating the column.
    */
   effectiveOn: string | null;
+  /**
+   * The moment the shelves were actually counted, where somebody recorded it.
+   *
+   * Distinct from all three timestamps beside it: `countedAt` is when the
+   * worker pressed submit, `createdAt` when the row was written, `reviewedAt`
+   * when the owner approved. None of those is when the counting happened, and
+   * a count submitted an hour after the shelves were walked would be ordered
+   * wrongly against a delivery that landed in between.
+   *
+   * Null means nobody recorded it — true for every count predating migration
+   * 20260820 — and is never guessed at. It is used only to order this count
+   * against deliveries dated the same day; the business date is `effectiveOn`.
+   */
+  effectiveAt: string | null;
   status: ReviewStatus;
   createdBy: string | null;
   reviewedBy: string | null;

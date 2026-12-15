@@ -11,6 +11,12 @@ export interface InsertInventoryCountInput {
   notes?: string;
   /** Business date the shrinkage is reported on. */
   effectiveOn: string;
+  /**
+   * The moment the shelves were counted, where it was recorded. Distinct from
+   * `counted_at` (when the row was submitted) on purpose: a count entered the
+   * next morning for last night's close has two different honest answers.
+   */
+  effectiveAt?: string | null;
   createdBy: string;
 }
 
@@ -38,6 +44,10 @@ export async function insertInventoryCount(
     .insert({
       notes: input.notes ?? null,
       effective_on: input.effectiveOn,
+      // Null where the submission recorded no moment. Never `now()`: the
+      // column means "when the shelves were counted", and the time the row
+      // happened to be written is already in `counted_at`.
+      effective_at: input.effectiveAt ?? null,
       created_by: input.createdBy,
       status: "needs_review",
     })
@@ -440,6 +450,7 @@ function toInventoryCount(row: any): InventoryCount {
     notes: row.notes,
     countedAt: row.counted_at,
     effectiveOn: row.effective_on ?? null,
+    effectiveAt: row.effective_at ?? null,
     status: row.status,
     createdBy: row.created_by,
     reviewedBy: row.reviewed_by,
@@ -480,36 +491,72 @@ function toInventoryCountItem(row: any): InventoryCountItem {
  * writes the shelf, the cost history, each line's value, the usage rows and the
  * status. A failure anywhere leaves nothing changed.
  */
+/**
+ * The inputs a count plan was computed from, as the staleness guard checks them.
+ *
+ * `countEffectiveAt` and `receiptOrder` are COUNT-scoped rather than
+ * item-scoped: the moment the shelves were counted, and the owner's saved
+ * answers about same-day deliveries. Both decide which deliveries the expected
+ * position includes, and neither moves a single stock figure, so no amount of
+ * per-item checking can notice them changing. `check_count_order_guard` reads
+ * these two; `check_count_guard` reads the rest.
+ */
+export interface CountGuardInput {
+  maxSeq: number;
+  pendingPurchases: string[];
+  pendingWaste: string[];
+  receiptDates: string[];
+  /** Epoch milliseconds as a string, or `-` where no time was recorded. */
+  countEffectiveAt: string;
+  /** `purchaseId:1` arrived after the count, `purchaseId:0` was on the shelf. */
+  receiptOrder: string[];
+}
+
+/** The guard in the snake_case shape both SQL appliers read. */
+function guardPayload(guard: CountGuardInput | null) {
+  if (!guard) return null;
+  return {
+    max_seq: guard.maxSeq,
+    pending_purchases: guard.pendingPurchases,
+    pending_waste: guard.pendingWaste,
+    receipt_dates: guard.receiptDates,
+    count_effective_at: guard.countEffectiveAt,
+    receipt_order: guard.receiptOrder,
+  };
+}
+
+/**
+ * One saved answer, in the shape the appliers store.
+ *
+ * `null` forgets the pair rather than answering it, which is how a judgement
+ * is withdrawn once a recorded arrival time has overtaken it.
+ */
+export interface ReceiptOrderRow {
+  purchase_id: string;
+  arrived_after: boolean | null;
+}
+
 export async function applyCountApproval(
   db: SupabaseClient,
   input: {
     countId: string;
     reviewedBy: string | null;
     lines: CountPlanLineRow[];
-    guard: {
-      maxSeq: number;
-      pendingPurchases: string[];
-      pendingWaste: string[];
-      receiptDates: string[];
-    } | null;
+    guard: CountGuardInput | null;
     expectStatus: string;
     setStatus: string;
+    /** The ordering answers to store in the same transaction. */
+    receiptOrder: ReceiptOrderRow[];
   },
 ): Promise<void> {
   const { error } = await db.rpc("apply_count_approval", {
     p_count_id: input.countId,
     p_reviewed_by: input.reviewedBy,
     p_lines: input.lines,
-    p_guard: input.guard
-      ? {
-          max_seq: input.guard.maxSeq,
-          pending_purchases: input.guard.pendingPurchases,
-          pending_waste: input.guard.pendingWaste,
-          receipt_dates: input.guard.receiptDates,
-        }
-      : null,
+    p_guard: guardPayload(input.guard),
     p_expect_status: input.expectStatus,
     p_set_status: input.setStatus,
+    p_receipt_order: input.receiptOrder,
   });
   if (error) throw error;
 }
@@ -578,15 +625,19 @@ export async function applyCountEdit(
     effectiveOn: string | null;
     lines: CountEditLineRow[];
     plan: CountPlanLineRow[];
-    guard: {
-      maxSeq: number;
-      pendingPurchases: string[];
-      pendingWaste: string[];
-      receiptDates: string[];
-    } | null;
+    guard: CountGuardInput | null;
     expectStatus: string;
     setStatus: string | null;
     revertFirst: boolean;
+    /**
+     * Whether to write `effectiveAt` at all. False leaves a recorded moment
+     * exactly as it is, which is what an edit to the notes or a quantity must
+     * do; true writes the value given, `null` included, so a wrong time can be
+     * erased back to "never recorded" on purpose.
+     */
+    setEffectiveAt: boolean;
+    effectiveAt: string | null;
+    receiptOrder: ReceiptOrderRow[];
   },
 ): Promise<void> {
   const { error } = await db.rpc("apply_count_edit", {
@@ -594,19 +645,15 @@ export async function applyCountEdit(
     p_reviewed_by: input.reviewedBy,
     p_notes: input.notes,
     p_effective_on: input.effectiveOn,
+    p_set_effective_at: input.setEffectiveAt,
+    p_effective_at: input.effectiveAt,
     p_lines: input.lines,
     p_plan: input.plan,
-    p_guard: input.guard
-      ? {
-          max_seq: input.guard.maxSeq,
-          pending_purchases: input.guard.pendingPurchases,
-          pending_waste: input.guard.pendingWaste,
-          receipt_dates: input.guard.receiptDates,
-        }
-      : null,
+    p_guard: guardPayload(input.guard),
     p_expect_status: input.expectStatus,
     p_set_status: input.setStatus,
     p_revert_first: input.revertFirst,
+    p_receipt_order: input.receiptOrder,
   });
   if (error) throw error;
 }

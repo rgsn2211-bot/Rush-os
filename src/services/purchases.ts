@@ -40,6 +40,7 @@ import {
 } from "@/lib/calculations/costing";
 import { freeOfChargeMessage } from "@/lib/validators/inventory";
 import { todayInBahrain } from "@/lib/dates";
+import { assertEffectiveAtMatches } from "@/lib/validators/effective-at";
 import {
   assertCountImpactConfirmed,
   type CountImpactConfirmation,
@@ -234,6 +235,7 @@ export async function recordPurchase(
 
   const totalFils = itemDetails.reduce((sum, d) => sum + d.lineTotalFils, 0);
   const purchasedOn = input.purchasedOn ?? today();
+  assertEffectiveAtMatches(input.effectiveAt, purchasedOn, "delivery");
 
   // An order is a plan, not a purchase: it has nothing to pay yet.
   const isPaid = status !== "ordered" && input.isPaid;
@@ -255,6 +257,7 @@ export async function recordPurchase(
     createdBy,
     status,
     receivedOn: status === "approved" ? purchasedOn : null,
+    effectiveAt: input.effectiveAt ?? null,
   });
 
   const items = await insertPurchaseItems(
@@ -425,16 +428,16 @@ export async function receivePurchaseByOwner(
    * One date for the whole receipt: the stock, its cost-history rows and
    * `received_on` must agree, or the panel's running average sorts wrongly.
    *
-   * `today()` is right HERE and is deliberately left alone, unlike
-   * `approvePurchase`. This path receives an open ORDER, where `purchased_on`
-   * is the day the order was placed — dating stock to it would push receipts
-   * weeks too early, the same error as BUG 2 in the other direction. The owner
-   * is physically taking the delivery when this runs, so today is the arrival
-   * date. (No purchase has ever used this path: 0 of 103 approved purchases
-   * were ever `ordered`. If an order is one day received days late, the fix is
-   * an "arrived on" field in `purchaseReceiveSchema`, not this date.)
+   * `purchased_on` on this path is the day the ORDER was placed, so dating
+   * stock to it would push receipts weeks too early — the same error as BUG 2
+   * in the other direction. The arrival date is what is wanted, and the form
+   * now carries it: `today()` remains the fallback for a receipt entered at
+   * the door, which is the common case, while a receipt entered days later can
+   * say so instead of being silently dated today. That is the "arrived on"
+   * field this comment used to ask for.
    */
-  const receivedOn = today();
+  const receivedOn = input.receivedOn ?? today();
+  assertEffectiveAtMatches(input.effectiveAt, receivedOn, "delivery");
 
   let totalFils = 0;
   for (const entry of input.items) {
@@ -488,7 +491,9 @@ export async function receivePurchaseByOwner(
     }
   }
 
-  await approvePurchaseRecord(db, purchaseId, totalFils, receivedOn);
+  await approvePurchaseRecord(db, purchaseId, totalFils, receivedOn, {
+    effectiveAt: input.effectiveAt ?? null,
+  });
 }
 
 /**
@@ -531,7 +536,16 @@ export async function receivePurchaseByWorker(
     });
   }
 
-  await updatePurchaseStatus(db, purchaseId, "needs_review");
+  /*
+   * The arrival moment, recorded on the way to review. A worker receipt lands
+   * no stock — the owner approves and prices it — but the goods are physically
+   * on the shelf from now, so a count taken this evening counted them, and
+   * that is exactly what `effective_at` is for.
+   */
+  await updatePurchaseStatus(db, purchaseId, "needs_review", {
+    receivedOn: input.receivedOn ?? null,
+    effectiveAt: input.effectiveAt ?? null,
+  });
 }
 
 export async function getPendingPurchases(
@@ -763,6 +777,15 @@ export async function updatePurchase(
         return map;
       }, new Map<string, number>()),
       effectiveOn: input.purchasedOn ?? existing.purchase.purchasedOn,
+      /*
+       * Passed through so the guard can see a saved ordering answer this edit
+       * would contradict. `undefined` and `null` stay distinct all the way
+       * down: one says "the time is not part of this edit", the other says
+       * "erase it".
+       */
+      ...(input.effectiveAt !== undefined
+        ? { effectiveAt: input.effectiveAt }
+        : {}),
     },
     confirmation,
   );
@@ -789,6 +812,15 @@ export async function updatePurchase(
   const canPay = status !== "ordered";
   const isPaid = canPay && input.isPaid;
   const paying = isPaid && !!input.paidMethod;
+
+  const purchasedOn = input.purchasedOn ?? existing.purchase.purchasedOn;
+  assertEffectiveAtMatches(
+    input.effectiveAt !== undefined
+      ? input.effectiveAt
+      : existing.purchase.effectiveAt,
+    purchasedOn,
+    "delivery",
+  );
 
   await updatePurchaseWithEffects(db, {
     purchaseId,
@@ -819,6 +851,14 @@ export async function updatePurchase(
     })),
     editedOn,
     actor: editedBy,
+    /*
+     * `undefined` means the edit said nothing about the arrival time, and a
+     * delivery recorded before this field existed must keep its honest
+     * "never recorded" rather than acquiring the moment its price was fixed.
+     * An explicit `null` is the owner erasing a time known to be wrong.
+     */
+    setEffectiveAt: input.effectiveAt !== undefined,
+    effectiveAt: input.effectiveAt ?? null,
   });
 }
 
@@ -859,6 +899,7 @@ export async function recordWorkerPurchase(
   const totalFils = itemDetails.reduce((sum, d) => sum + d.lineTotalFils, 0);
   const isCash = input.mode === "cash_purchase";
   const purchasedOn = input.purchasedOn ?? today();
+  assertEffectiveAtMatches(input.effectiveAt, purchasedOn, "delivery");
 
   const purchase = await insertPurchase(db, {
     supplierId: input.supplierId ?? null,
@@ -870,6 +911,13 @@ export async function recordWorkerPurchase(
     totalFils,
     createdBy,
     status: "needs_review",
+    /*
+     * When the goods actually arrived, as the worker recorded it. This is the
+     * whole point of the field: a delivery dated on a count's own day can now
+     * be ordered against that count from a fact rather than from the owner's
+     * memory weeks later.
+     */
+    effectiveAt: input.effectiveAt ?? null,
   });
 
   const items = await insertPurchaseItems(

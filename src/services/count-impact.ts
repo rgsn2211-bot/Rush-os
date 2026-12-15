@@ -1,6 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { InventoryItem } from "@/types/inventory";
-import { listApprovedCountsTouchingItems } from "@/repositories/inventory-counts";
+import {
+  getInventoryCount,
+  listApprovedCountsTouchingItems,
+} from "@/repositories/inventory-counts";
+import {
+  listCountsDecidedForPurchase,
+  savedReceiptOrderFlags,
+} from "@/repositories/count-receipt-order";
 import { getPurchase, getPurchaseItems } from "@/repositories/purchases";
 import { getWasteLog } from "@/repositories/waste";
 import { listInventoryItems } from "@/repositories/inventory-items";
@@ -78,6 +85,14 @@ export type PendingChange =
       action: "edit";
       baseQtyByItem: ReadonlyMap<string, number>;
       effectiveOn?: string;
+      /**
+       * The record's new arrival moment, where the edit sets one. `undefined`
+       * means the edit says nothing about it and the stored value stands —
+       * which is not the same as `null`, the owner erasing a time known to be
+       * wrong. Only read for the saved-answer conflicts below; the recorded
+       * moment never moves a quantity or a period.
+       */
+      effectiveAt?: string | null;
     };
 
 export interface CountImpactLine {
@@ -110,13 +125,17 @@ export interface CountImpactLine {
    */
   correctionValueFils: number;
   /**
-   * The record is dated on the count's OWN business date, where "before or
-   * after the count" cannot be settled from the data.
+   * The record is dated on the count's OWN business date, where the order
+   * cannot be settled from the dates alone.
    *
-   * If the owner answered "arrived after the count" when they approved it, the
-   * count already excluded it and needs nothing. That answer is deliberately
-   * not stored (see `receivedAfterCount`), so this cannot be resolved here —
-   * only flagged.
+   * Since migration 20260820 it usually CAN be settled: from a time recorded
+   * on both sides, or from the answer the owner saved in
+   * `count_receipt_order`. Where one of those exists the count already
+   * accounted for this delivery correctly and the flag is informational. It
+   * stays a flag rather than becoming silence because the remaining case is
+   * real — a historical record with no time and no saved answer, resting on
+   * the documented default — and that is precisely the case where a change to
+   * the record leaves the count's figures wrong with nothing to say so.
    */
   sameDay: boolean;
 }
@@ -131,12 +150,50 @@ export interface AffectedCount {
   netCorrectionValueFils: number;
 }
 
+/**
+ * A saved "did this arrive before or after the count?" answer that the change
+ * about to be made contradicts.
+ *
+ * Separate from `AffectedCount`, and for a different hazard. That one is about
+ * a PENDING record whose quantity or date the count folded in. This one is
+ * about an answer the owner SAVED, which outranks the recorded times by design
+ * — so correcting a delivery's time does not, on its own, change anything the
+ * count computes. The saved answer goes on winning, silently, with a recorded
+ * fact now sitting beside it saying otherwise. That is the one case where
+ * storing the answer (which the owner asked for, to stop being asked twice)
+ * can hold a count to a judgement its own evidence has overtaken.
+ *
+ * So the correction is allowed, and it is never silent: the owner is told
+ * which counts hold an answer about this delivery and what the times now say,
+ * and can keep the answer, clear it so the times decide, or replace it.
+ */
+export interface ReceiptOrderConflict {
+  countId: string;
+  /** The business date the count reports on. */
+  countEffectiveOn: string;
+  /** What the owner saved: true means the goods arrived after the shelf was counted. */
+  savedArrivedAfter: boolean;
+  /**
+   * What the two recorded times would say after the change, or null where one
+   * side still has no time — in which case the saved answer remains the only
+   * thing that can settle it and nothing is in conflict.
+   */
+  derivedArrivedAfter: boolean | null;
+  /**
+   * The delivery is moving off the count's own day entirely, so the question
+   * the answer answers stops existing: a date alone now settles it.
+   */
+  noLongerSameDay: boolean;
+}
+
 export interface CountImpact {
   kind: PendingChangeKind;
   recordId: string;
   counts: AffectedCount[];
   /** True when any line is dated on its count's own day, so the answer is a judgement. */
   anySameDay: boolean;
+  /** Saved ordering answers this change would contradict. */
+  orderConflicts: ReceiptOrderConflict[];
 }
 
 /** The error a guarded service throws when the owner has not confirmed yet. */
@@ -179,21 +236,41 @@ export async function describeCountImpact(
   recordId: string,
   change: PendingChange,
 ): Promise<CountImpact> {
-  const none: CountImpact = { kind, recordId, counts: [], anySameDay: false };
+  const none: CountImpact = {
+    kind,
+    recordId,
+    counts: [],
+    anySameDay: false,
+    orderConflicts: [],
+  };
+
+  /*
+   * Saved answers first, and on their own terms.
+   *
+   * This check is NOT limited to a pending record. An approved delivery is in
+   * the ledger, so the fold-in hazard below cannot touch it — but a count can
+   * still hold a saved answer about it, and correcting its time is exactly the
+   * case where that answer silently outranks the evidence. The two hazards are
+   * independent, so neither early return may skip the other.
+   */
+  const orderConflicts =
+    kind === "purchase"
+      ? await findReceiptOrderConflicts(db, recordId, change)
+      : [];
 
   const record =
     kind === "purchase"
       ? await readPendingPurchase(db, recordId)
       : await readPendingWaste(db, recordId);
   // Not pending, or gone: nothing folded it in as pending work.
-  if (!record) return none;
+  if (!record) return { ...none, orderConflicts };
 
   const counts = await listApprovedCountsTouchingItems(
     db,
     [...record.foldByItem.keys()],
     record.effectiveOn,
   );
-  if (counts.length === 0) return none;
+  if (counts.length === 0) return { ...none, orderConflicts };
 
   const items = new Map(
     (await listInventoryItems(db)).map((i) => [i.id, i]),
@@ -251,10 +328,11 @@ export async function describeCountImpact(
     });
   }
 
-  if (affected.length === 0) return none;
+  if (affected.length === 0) return { ...none, orderConflicts };
   return {
     kind,
     recordId,
+    orderConflicts,
     // Oldest first: corrections run in date order, because each count's
     // variance is derived from the position the one before it left.
     counts: affected.sort((a, b) =>
@@ -282,7 +360,9 @@ export async function assertCountImpactConfirmed(
   confirmation: CountImpactConfirmation = {},
 ): Promise<CountImpact> {
   const impact = await describeCountImpact(db, kind, recordId, change);
-  if (impact.counts.length > 0 && !confirmation.confirmCountImpact) {
+  const hasImpact =
+    impact.counts.length > 0 || impact.orderConflicts.length > 0;
+  if (hasImpact && !confirmation.confirmCountImpact) {
     throw new CountImpactError(impact);
   }
   return impact;
@@ -380,4 +460,89 @@ function describeLine(
     correctionValueFils: Math.round(correction * fallbackUnitCostFils(item)),
     sameDay: record.effectiveOn === countDate,
   };
+}
+
+/**
+ * Which counts hold a saved ordering answer about this delivery that the
+ * pending change would contradict.
+ *
+ * Only APPROVED counts. A pending count has booked nothing, so an answer
+ * attached to it describes figures that do not exist yet and will be
+ * recomputed from whatever is true when it is approved.
+ *
+ * Two kinds of contradiction, and nothing else counts as one:
+ *
+ *  - the delivery is moving off the count's own day, so the question the
+ *    answer settles stops existing — a date decides it from then on;
+ *  - both sides now carry a recorded moment and those moments imply the
+ *    opposite of what was saved.
+ *
+ * A change that leaves the delivery on the same day with no time on one side
+ * or the other is NOT a conflict: the saved answer is still the only evidence
+ * there is, and warning about it would be noise on top of a correction the
+ * owner already knows they are making.
+ */
+async function findReceiptOrderConflicts(
+  db: SupabaseClient,
+  purchaseId: string,
+  change: PendingChange,
+): Promise<ReceiptOrderConflict[]> {
+  const countIds = await listCountsDecidedForPurchase(db, purchaseId);
+  if (countIds.length === 0) return [];
+
+  const purchase = await getPurchase(db, purchaseId);
+  if (!purchase) return [];
+
+  // What the delivery will look like after the change. `remove` leaves the
+  // stored values alone — rejecting a delivery does not re-time it — and the
+  // conflict then rests on the fold-in hazard, which is already reported.
+  const nextDate =
+    change.action === "edit"
+      ? (change.effectiveOn ?? purchase.purchasedOn)
+      : purchase.purchasedOn;
+  const nextAt =
+    change.action === "edit" && change.effectiveAt !== undefined
+      ? change.effectiveAt
+      : purchase.effectiveAt;
+
+  const conflicts: ReceiptOrderConflict[] = [];
+  for (const countId of countIds) {
+    const count = await getInventoryCount(db, countId);
+    if (!count || count.status !== "approved") continue;
+    const countDate = count.effectiveOn;
+    if (!countDate) continue;
+
+    const saved = await savedReceiptOrderFlags(db, countId);
+    const savedArrivedAfter = saved.get(purchaseId);
+    if (savedArrivedAfter === undefined) continue;
+
+    const noLongerSameDay = nextDate !== countDate;
+    const derivedArrivedAfter = bothTimed(nextAt, count.effectiveAt)
+      ? Date.parse(nextAt!) > Date.parse(count.effectiveAt!)
+      : null;
+
+    const contradicts =
+      noLongerSameDay ||
+      (derivedArrivedAfter !== null &&
+        derivedArrivedAfter !== savedArrivedAfter);
+    if (!contradicts) continue;
+
+    conflicts.push({
+      countId,
+      countEffectiveOn: countDate,
+      savedArrivedAfter,
+      derivedArrivedAfter,
+      noLongerSameDay,
+    });
+  }
+  return conflicts;
+}
+
+/** Both sides carry a moment that parses, so the times can settle the order. */
+function bothTimed(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  if (a == null || b == null) return false;
+  return !Number.isNaN(Date.parse(a)) && !Number.isNaN(Date.parse(b));
 }

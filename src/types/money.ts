@@ -301,6 +301,20 @@ export interface Payable {
   dueOn: string | null;
   /** How it is expected to be paid, where that is known. */
   method: string | null;
+  /**
+   * Whether `totalFils` is a settled cost or still a worker's estimate.
+   *
+   * False for a delivery that has not been approved yet: the price on it is
+   * whatever was typed at the door, and for an order placed with no expected
+   * price that is zero. A zero adds zero, so such a delivery makes the owed
+   * total UNDERSTATED while the list beside it looks complete — the defect is
+   * not that the row is there, it is that the figure reads as the whole story.
+   *
+   * It changes no arithmetic. `getPayables` keeps every unpaid, unvoided
+   * purchase exactly as before, and the ageing is computed from the same
+   * numbers; this only lets a screen say which of them are not yet priced.
+   */
+  costConfirmed: boolean;
 }
 
 export type PayableBucket = "overdue" | "due_soon" | "later" | "undated";

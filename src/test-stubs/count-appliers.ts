@@ -108,7 +108,46 @@ export const COUNT_APPLIERS: Record<
 async function applyPlan(f: FakeDb, args: Row): Promise<void> {
   const countId = String(args.p_count_id);
   await applyPlanLines(f, countId, (args.p_lines as PlanLine[]) ?? []);
+  await saveReceiptOrder(f, countId, args);
   await setCountStatus(f, countId, args);
+}
+
+/**
+ * Mirror of `save_count_receipt_order`: upsert the owner's delivery-ordering
+ * answers on the (count, purchase) pair.
+ *
+ * Emulated here for the same mechanical reason as the plan itself — the service
+ * reads these answers back on the NEXT call, so a recorder would have a re-run
+ * find no saved answer and silently fall to the default, which is the exact bug
+ * these tests exist to catch. An empty array changes nothing and never clears.
+ */
+async function saveReceiptOrder(
+  f: FakeDb,
+  countId: string,
+  args: Row,
+): Promise<void> {
+  const order = (args.p_receipt_order as Row[]) ?? [];
+  for (const o of order) {
+    // A null answer forgets the pair, so the recorded times decide it.
+    if (o.arrived_after === null || o.arrived_after === undefined) {
+      await f
+        .from("count_receipt_order")
+        .delete()
+        .eq("count_id", countId)
+        .eq("purchase_id", o.purchase_id);
+      continue;
+    }
+    await f.from("count_receipt_order").upsert(
+      {
+        count_id: countId,
+        purchase_id: o.purchase_id,
+        arrived_after: o.arrived_after,
+        decided_by: args.p_reviewed_by ?? null,
+        decided_at: new Date().toISOString(),
+      },
+      { onConflict: "count_id,purchase_id" },
+    );
+  }
 }
 
 /**
@@ -129,6 +168,12 @@ async function applyEdit(f: FakeDb, args: Row): Promise<void> {
     .update({
       notes: args.p_notes ?? null,
       effective_on: args.p_effective_on ?? null,
+      // Only when the caller says so, exactly as the SQL does: an edit that
+      // says nothing about the time must leave a recorded moment — or a
+      // historical unknown — untouched.
+      ...(args.p_set_effective_at === true
+        ? { effective_at: args.p_effective_at ?? null }
+        : {}),
     })
     .eq("id", countId);
 
@@ -150,6 +195,8 @@ async function applyEdit(f: FakeDb, args: Row): Promise<void> {
   }
 
   await applyPlanLines(f, countId, (args.p_plan as PlanLine[]) ?? []);
+
+  await saveReceiptOrder(f, countId, args);
 
   // A pending count is only corrected, not reviewed: its status is left alone.
   if (args.p_set_status !== null && args.p_set_status !== undefined) {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { effectiveAt, refineEffectiveAt } from "./effective-at";
 
 /**
  * Zod validators for Phase 1 inputs. These run at the API boundary (and can be
@@ -181,21 +182,34 @@ export const purchaseItemSchema = z
   .object(receivedLine)
   .superRefine(costedLine);
 
-export const purchaseCreateSchema = z.object({
-  supplierId: z.string().uuid().optional(),
-  purchasedOn: z.string().date().optional(),
-  isPaid: z.boolean().default(false),
-  paidMethod: z.enum(["cash", "bank"]).optional(),
-  /**
-   * When the money actually left the account. Its own fact, like an expense's
-   * `paid_on`: without it an edit that marks a purchase paid dates the cash to
-   * the day the goods arrived, which is how 865.000 BHD of November payments
-   * ended up in August and September periods before B2-5.
-   */
-  paidOn: z.string().date().optional(),
-  dueDate: z.string().date().optional(),
-  items: z.array(purchaseItemSchema).min(1, "Add at least one item"),
-});
+export const purchaseCreateSchema = z
+  .object({
+    supplierId: z.string().uuid().optional(),
+    purchasedOn: z.string().date().optional(),
+    isPaid: z.boolean().default(false),
+    paidMethod: z.enum(["cash", "bank"]).optional(),
+    /**
+     * When the money actually left the account. Its own fact, like an expense's
+     * `paid_on`: without it an edit that marks a purchase paid dates the cash to
+     * the day the goods arrived, which is how 865.000 BHD of November payments
+     * ended up in August and September periods before B2-5.
+     */
+    paidOn: z.string().date().optional(),
+    dueDate: z.string().date().optional(),
+    /**
+     * The moment the goods physically arrived, where someone recorded it.
+     *
+     * Only ever used to order this delivery against a stock count dated the same
+     * day. Which day the stock lands on is still `purchasedOn` — this never
+     * moves a quantity, a value or a period.
+     *
+     * Absent leaves a recorded moment — or a historical unknown — alone, so
+     * correcting a supplier or a price does not hand an old delivery the time it
+     * was edited. An explicit `null` erases a time known to be wrong.
+     */
+    effectiveAt: effectiveAt.nullable().optional(),
+    items: z.array(purchaseItemSchema).min(1, "Add at least one item"),  })
+  .superRefine(refineEffectiveAt("purchasedOn", "delivery"));
 export type PurchaseCreateInput = z.infer<typeof purchaseCreateSchema>;
 
 export const workerPurchaseItemSchema = z.object({
@@ -205,13 +219,22 @@ export const workerPurchaseItemSchema = z.object({
   expiryDate: z.string().date().optional(),
 });
 
-export const workerPurchaseCreateSchema = z.object({
-  supplierId: z.string().uuid().optional(),
-  purchasedOn: z.string().date().optional(),
-  isPaid: z.boolean().default(false),
-  mode: z.enum(["supplier_delivery", "cash_purchase"]),
-  items: z.array(workerPurchaseItemSchema).min(1, "Add at least one item"),
-});
+export const workerPurchaseCreateSchema = z
+  .object({
+    supplierId: z.string().uuid().optional(),
+    purchasedOn: z.string().date().optional(),
+    isPaid: z.boolean().default(false),
+    mode: z.enum(["supplier_delivery", "cash_purchase"]),
+    /**
+     * The moment the goods physically arrived, where someone recorded it.
+     *
+     * Only ever used to order this delivery against a stock count dated the same
+     * day. Which day the stock lands on is still `purchasedOn` — this never
+     * moves a quantity, a value or a period.
+     */
+    effectiveAt: effectiveAt.optional(),
+    items: z.array(workerPurchaseItemSchema).min(1, "Add at least one item"),  })
+  .superRefine(refineEffectiveAt("purchasedOn", "delivery"));
 export type WorkerPurchaseCreateInput = z.infer<
   typeof workerPurchaseCreateSchema
 >;
@@ -271,7 +294,25 @@ export const purchaseReceiveItemSchema = z.object({
   expiryDate: z.string().date().optional(),
 });
 
-export const purchaseReceiveSchema = z.object({
-  items: z.array(purchaseReceiveItemSchema).min(1, "Add at least one item"),
-});
+export const purchaseReceiveSchema = z
+  .object({
+    /**
+     * When the order actually arrived. Receiving an order has always dated the
+     * stock to `today()`, on the reasoning that the person is taking the
+     * delivery as they type — true for a receipt entered at the door, wrong for
+     * one entered days later, and the comment in `receivePurchaseByOwner` named
+     * this field as the fix. Omitted, the old behaviour stands exactly.
+     */
+    receivedOn: z.string().date().optional(),
+    /**
+     * The moment the goods physically arrived, where someone recorded it.
+     *
+     * Only ever used to order this delivery against a stock count dated the same
+     * day. Which day the stock lands on is still `purchasedOn` — this never
+     * moves a quantity, a value or a period.
+     */
+    effectiveAt: effectiveAt.optional(),
+    items: z.array(purchaseReceiveItemSchema).min(1, "Add at least one item"),
+  })
+  .superRefine(refineEffectiveAt("receivedOn", "delivery"));
 export type PurchaseReceiveInput = z.infer<typeof purchaseReceiveSchema>;

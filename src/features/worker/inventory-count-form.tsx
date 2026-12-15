@@ -12,6 +12,7 @@ import { stockToBaseQty } from "@/lib/calculations/costing";
 import { countSanityWarning } from "@/lib/calculations/count-sanity";
 import { ClipboardList, Trash2, AlertTriangle, X } from "lucide-react";
 import { firstValidationMessage } from "@/lib/validation-message";
+import { bahrainInstant, nowTimeInBahrain } from "@/lib/dates";
 
 interface Props {
   items: InventoryItemOps[];
@@ -109,6 +110,14 @@ export function InventoryCountForm({
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState("");
   const [effectiveOn, setEffectiveOn] = useState(today);
+  /*
+   * When the shelves were actually counted, prefilled with the shop's clock.
+   *
+   * One box, and no extra taps on a normal submit. It exists because a
+   * delivery dated on this same day cannot otherwise be placed before or after
+   * the count, and the owner was being asked to remember which, weeks later.
+   */
+  const [countedAtTime, setCountedAtTime] = useState(nowTimeInBahrain());
   const [ownCounts, setOwnCounts] = useState<InventoryCount[]>(initial);
   const [confirmingPartial, setConfirmingPartial] = useState(false);
 
@@ -192,6 +201,9 @@ export function InventoryCountForm({
       body: JSON.stringify({
         notes: notes.trim() || undefined,
         effectiveOn,
+        // Cleared box means no moment recorded, which is honest; a fabricated
+        // one would not be.
+        effectiveAt: bahrainInstant(effectiveOn, countedAtTime) ?? undefined,
         items: payloadItems,
       }),
     });
@@ -214,6 +226,7 @@ export function InventoryCountForm({
     setCounts({});
     setNotes("");
     setEffectiveOn(today);
+    setCountedAtTime(nowTimeInBahrain());
     setLoading(false);
     router.refresh();
   }
@@ -308,18 +321,39 @@ export function InventoryCountForm({
 
         <Card className="mb-4">
           <CardContent>
-            <Label htmlFor="effectiveOn">Apply losses to</Label>
-            <Input
-              id="effectiveOn"
-              type="date"
-              value={effectiveOn}
-              onChange={(e) => setEffectiveOn(e.target.value)}
-              className="max-w-[200px] font-mono"
-            />
+            <div className="flex flex-wrap gap-3">
+              <div>
+                <Label htmlFor="effectiveOn">Apply losses to</Label>
+                <Input
+                  id="effectiveOn"
+                  type="date"
+                  value={effectiveOn}
+                  onChange={(e) => setEffectiveOn(e.target.value)}
+                  className="max-w-[200px] font-mono"
+                />
+              </div>
+              <div>
+                <Label htmlFor="countedAtTime">Counted at</Label>
+                <Input
+                  id="countedAtTime"
+                  type="time"
+                  value={countedAtTime}
+                  onChange={(e) => setCountedAtTime(e.target.value)}
+                  className="max-w-[140px] font-mono"
+                />
+              </div>
+            </div>
             <p className="text-ink-3 mt-2 text-xs">
               Leave as today unless you are counting for a month that has
               already finished — then pick a date in that month so the loss is
-              reported there.
+              reported there. The time lets a delivery that arrived the same
+              day be placed before or after your count.
+            </p>
+            <p className="text-ink-3 mt-2 text-xs">
+              Counts reconcile exactly only against end-of-day quantities. Sales
+              arrive from the POS as a daily total per item, so a count taken
+              mid-trading cannot be matched against the part of the day already
+              sold — the time does not change that.
             </p>
 
             <div className="mt-4">

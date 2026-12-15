@@ -115,7 +115,12 @@ Supabase + Vercel.
   Money lives in two accounts: register and bank. Confirming/reconciling a
   settlement posts the received amount into the bank. Recording an expense
   auto-deducts from the appropriate account (Cash → register, others → bank);
-  deleting an expense reverses the deduction.
+  deleting an expense reverses the deduction. Payables carry
+  `costConfirmed`: a delivery awaiting the owner's cost check is priced at
+  whatever the worker typed (often zero), so the owed total is a FLOOR — those
+  rows are marked "Not yet priced", their amount is prefixed `≥`, and the tile
+  notes how many. The filter and `ageingOf` are unchanged; no audited figure
+  moves.
 - Owner mobile "More" menu (slide-up sheet for pages not in bottom nav)
 - Inventory Count (worker submits blind count → owner reviews variances on a
   detail page → approve reconciles stock; owner can also "remove record" —
@@ -144,12 +149,30 @@ Supabase + Vercel.
   residual" in `docs/audit/INVENTORY-COUNT-ACCURACY.md`. See also
   `src/services/count-approval-order.test.ts` and
   `supabase/tests/count_reconciliation.sql`.
-- **A delivery dated on the count's own day is ambiguous** — movements carry a
-  date, not a time. The default is that the goods were on the shelf when
-  counted (right for counting at or after close); the review page lists each
-  same-day delivery with an "arrived after the count" toggle. The answer is
-  passed per approval as `receivedAfterCount` and deliberately NOT stored, so a
-  stale answer can never be reused.
+- **Deliveries and counts record WHEN they happened** (`effective_at`, migration
+  `20260820`): nullable, no default, no backfill — NULL means nobody wrote the
+  moment down, which is the truth for every pre-migration row, and nothing is
+  invented. `effective_on` / `purchased_on` stay the sole authority for WHICH
+  DAY a movement belongs to; `effective_at` only orders events within a day, and
+  a save is refused when the two contradict (`src/lib/validators/effective-at.ts`,
+  compared in Bahrain time via `bahrainInstant` / `bahrainDateOf`, never UTC).
+  The forms that capture it prefill the shop's clock; the forms that CORRECT it
+  deliberately do not, so an unrelated edit cannot fabricate a time.
+- **A delivery dated on the count's own day is settled, not asked.**
+  `resolveSameDayOrder` takes, in order: an answer the owner saved
+  (`count_receipt_order`), then `effective_at` on both sides, then the
+  documented default (goods were on the shelf — right for counting at or after
+  close). The answer travelling with a request (`receivedAfterCount`) outranks
+  all three; **a present list is complete over the same-day set, an absent one
+  is silence**, and the same test decides what gets written, so plan and record
+  cannot disagree. Answers are written INSIDE the approval transaction
+  (`save_count_receipt_order`) — there is no repository writer — so both re-run
+  paths read the same answer and book identical figures. A corrected date or
+  time that contradicts a saved answer is reported in `orderConflicts` and
+  refused until confirmed; the owner can keep it, clear it
+  (`forgetSavedOrderFor`) or replace it. **Timestamps do not make mid-day counts
+  reconcile**: POS Sales By Item is a daily total per item, so the day's sales
+  cannot be split around the count. See `supabase/tests/count_order_atomicity.sql`.
 - **Approving a count is ONE transaction** (`apply_count_approval`, migration
   `20260819`; reverting is `revert_count_stock`). The service computes a plan —
   per line, a signed quantity and value delta plus the position it was computed

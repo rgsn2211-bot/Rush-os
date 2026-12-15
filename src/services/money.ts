@@ -542,6 +542,14 @@ export async function getPayables(db: SupabaseClient): Promise<Payable[]> {
       recognisedOn: p.receivedOn ?? p.purchasedOn,
       dueOn: p.dueDate,
       method: p.paidMethod ?? null,
+      /*
+       * An approved purchase has been through the owner's cost check; anything
+       * else carries whatever price was entered at the door, or none.
+       *
+       * Note what this does NOT do: the filter above is unchanged, so no row
+       * enters or leaves the owed total and no audited figure moves by a fil.
+       */
+      costConfirmed: p.status === "approved",
     }));
 
   const unpaidExpenses: Payable[] = expenses.map((e) => ({
@@ -552,6 +560,9 @@ export async function getPayables(db: SupabaseClient): Promise<Payable[]> {
     recognisedOn: e.recognisedOn,
     dueOn: e.dueOn,
     method: e.method,
+    // An expense is entered by the owner at its real amount; there is no
+    // review step in which the figure could still change.
+    costConfirmed: true,
   }));
 
   return [...unpaidPurchases, ...unpaidExpenses];

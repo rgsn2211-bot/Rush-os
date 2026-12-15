@@ -19,6 +19,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { firstValidationMessage } from "@/lib/validation-message";
+import { bahrainInstant, nowTimeInBahrain, todayInBahrain } from "@/lib/dates";
 
 export interface ReceiveLineInput {
   purchaseItemId: string;
@@ -90,6 +91,17 @@ export function PurchaseActions({
   );
 
   const canReceive = status === "ordered";
+  /*
+   * When the goods actually arrived.
+   *
+   * Receiving used to date the stock to today on the reasoning that whoever is
+   * typing is taking the delivery as they type — true at the door, wrong for a
+   * receipt entered days later. The time beside it is only ever used to order
+   * this delivery against a stock count dated the same day; it never moves a
+   * quantity, a value or a period.
+   */
+  const [arrivedOn, setArrivedOn] = useState(todayInBahrain());
+  const [arrivedAtTime, setArrivedAtTime] = useState(nowTimeInBahrain());
   const canPay = !isPaid && status !== "voided";
 
   function patchRow(i: number, patch: Partial<LineState>) {
@@ -125,6 +137,10 @@ export function PurchaseActions({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        ...(arrivedOn ? { receivedOn: arrivedOn } : {}),
+        ...(arrivedOn && arrivedAtTime
+          ? { effectiveAt: bahrainInstant(arrivedOn, arrivedAtTime) }
+          : {}),
         items: lines.map((l, i) => ({
           purchaseItemId: l.purchaseItemId,
           purchaseQty: rows[i].qty,
@@ -197,6 +213,32 @@ export function PurchaseActions({
               {prepaid
                 ? " — this order is prepaid, so the cost is already set."
                 : " and the final cost. Stock lands on save."}
+            </p>
+            <div className="mb-3 grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-xs">Arrived on</Label>
+                <Input
+                  type="date"
+                  value={arrivedOn}
+                  onChange={(e) => setArrivedOn(e.target.value)}
+                  className="font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs">Time</Label>
+                <Input
+                  type="time"
+                  value={arrivedAtTime}
+                  onChange={(e) => setArrivedAtTime(e.target.value)}
+                  className="font-mono"
+                />
+              </div>
+            </div>
+            <p className="text-ink-3 mb-3 text-xs leading-relaxed">
+              Change these if the delivery came earlier than today. The time is
+              what lets a stock count taken the same day know whether these
+              goods were on the shelf yet — nobody is asked to remember it
+              later.
             </p>
             {lines.map((l, i) => {
               const baseQty = purchaseToBaseQty(
