@@ -11,6 +11,12 @@ export interface InsertInventoryCountInput {
   notes?: string;
   /** Business date the shrinkage is reported on. */
   effectiveOn: string;
+  /**
+   * The moment the shelves were counted, where it was recorded. Distinct from
+   * `counted_at` (when the row was submitted) on purpose: a count entered the
+   * next morning for last night's close has two different honest answers.
+   */
+  effectiveAt?: string | null;
   createdBy: string;
 }
 
@@ -38,6 +44,10 @@ export async function insertInventoryCount(
     .insert({
       notes: input.notes ?? null,
       effective_on: input.effectiveOn,
+      // Null where the submission recorded no moment. Never `now()`: the
+      // column means "when the shelves were counted", and the time the row
+      // happened to be written is already in `counted_at`.
+      effective_at: input.effectiveAt ?? null,
       created_by: input.createdBy,
       status: "needs_review",
     })

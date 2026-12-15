@@ -532,8 +532,12 @@ describe("a delivery dated on the count's own day", () => {
      * nothing is written.
      */
     const { f, purchaseId, countId } = await setup();
-    expect(f.tables.purchases[0].effective_at).toBeUndefined();
-    expect(f.tables.inventory_counts[0].effective_at).toBeUndefined();
+    // No moment on either side. `?? null` because an explicit null and an
+    // absent column mean the same thing here — "nobody recorded this" — and
+    // the guard is about that meaning, not about which of the two the writer
+    // happened to produce.
+    expect(f.tables.purchases[0].effective_at ?? null).toBeNull();
+    expect(f.tables.inventory_counts[0].effective_at ?? null).toBeNull();
 
     await reviewCount(db(f), countId, "approve", OWNER);
     await ownerApprovesPurchase(f, purchaseId);

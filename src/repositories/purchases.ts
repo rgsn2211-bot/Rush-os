@@ -18,6 +18,12 @@ export interface InsertPurchaseInput {
   createdBy: string;
   status?: ReviewStatus;
   receivedOn?: string | null;
+  /**
+   * The moment the goods physically arrived, where it was recorded. Null means
+   * nobody recorded it — the honest state for every row that predates the
+   * column, and never to be replaced with `now()` as a convenience.
+   */
+  effectiveAt?: string | null;
 }
 
 export interface InsertPurchaseItemInput {
@@ -170,6 +176,9 @@ export async function insertPurchase(
       ...(input.receivedOn !== undefined
         ? { received_on: input.receivedOn }
         : {}),
+      ...(input.effectiveAt !== undefined
+        ? { effective_at: input.effectiveAt }
+        : {}),
     })
     .select("*")
     .single();
@@ -247,6 +256,13 @@ export async function updatePurchaseWithEffects(
     /** Business date for the reversal and the replacement. See updatePurchase. */
     editedOn: string;
     actor: string;
+    /**
+     * Whether to write `effectiveAt` at all. False leaves a recorded arrival
+     * time — or a historical unknown — exactly as it is, which is what an edit
+     * to a supplier or a price must do.
+     */
+    setEffectiveAt: boolean;
+    effectiveAt: string | null;
   },
 ): Promise<void> {
   const { error } = await db.rpc("update_purchase_with_effects", {
@@ -268,6 +284,8 @@ export async function updatePurchaseWithEffects(
     })),
     p_edited_on: input.editedOn,
     p_actor: input.actor,
+    p_set_effective_at: input.setEffectiveAt,
+    p_effective_at: input.effectiveAt,
   });
   if (error) throw error;
 }
@@ -289,6 +307,13 @@ export async function approvePurchaseRecord(
   id: string,
   totalFils: number,
   receivedOn: string,
+  /**
+   * `effectiveAt` only when the caller has one to record. Omitted leaves any
+   * existing value alone — approving a receipt is not the moment the goods
+   * arrived, and stamping it here would overwrite a time the worker recorded
+   * with the time the owner got round to it.
+   */
+  extra: { effectiveAt?: string | null } = {},
 ): Promise<void> {
   const { error } = await db
     .from("purchases")
@@ -296,6 +321,9 @@ export async function approvePurchaseRecord(
       status: "approved",
       total_fils: totalFils,
       received_on: receivedOn,
+      ...(extra.effectiveAt != null
+        ? { effective_at: extra.effectiveAt }
+        : {}),
     })
     .eq("id", id);
 
@@ -304,16 +332,22 @@ export async function approvePurchaseRecord(
 
 /**
  * Move a purchase to a new lifecycle status (e.g. worker receipt
- * ordered -> needs_review). Optionally stamps received_on when it lands.
+ * ordered -> needs_review). Optionally stamps received_on when it lands, and
+ * the moment it arrived where the person recording it said so.
+ *
+ * Both are written only when a value is given: a status change is not evidence
+ * about when anything physically happened, and overwriting either with "now"
+ * is how a recorded fact turns into the time somebody pressed a button.
  */
 export async function updatePurchaseStatus(
   db: SupabaseClient,
   id: string,
   status: ReviewStatus,
-  receivedOn?: string,
+  arrival: { receivedOn?: string | null; effectiveAt?: string | null } = {},
 ): Promise<void> {
   const patch: Record<string, unknown> = { status };
-  if (receivedOn !== undefined) patch.received_on = receivedOn;
+  if (arrival.receivedOn != null) patch.received_on = arrival.receivedOn;
+  if (arrival.effectiveAt != null) patch.effective_at = arrival.effectiveAt;
   const { error } = await db.from("purchases").update(patch).eq("id", id);
   if (error) throw error;
 }
@@ -602,6 +636,10 @@ function toPurchase(row: any): Purchase {
     imagePath: row.image_path,
     status: row.status,
     receivedOn: row.received_on ?? null,
+    // `== null` catches undefined too: a row selected without this column
+    // would otherwise become the string "undefined" further downstream, which
+    // is not nullish and so survives every `??` guard after it.
+    effectiveAt: row.effective_at == null ? null : String(row.effective_at),
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

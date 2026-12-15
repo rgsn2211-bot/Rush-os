@@ -2036,7 +2036,7 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
-      /** (p_purchase_id uuid, p_supplier_id uuid, p_purchased_on date, p_is_paid boolean, p_paid_method text, p_paid_on date, p_due_date date, p_total_fils bigint, p_lines jsonb, p_edited_on date, p_actor uuid) returns uuid */
+      /** (p_purchase_id uuid, p_supplier_id uuid, p_purchased_on date, p_is_paid boolean, p_paid_method text, p_paid_on date, p_due_date date, p_total_fils bigint, p_lines jsonb, p_edited_on date, p_actor uuid, p_set_effective_at boolean, p_effective_at timestamp with time zone) returns uuid */
       update_purchase_with_effects: {
         Args: Record<string, unknown>;
         Returns: unknown;

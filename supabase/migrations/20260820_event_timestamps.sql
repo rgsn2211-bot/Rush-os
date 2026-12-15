@@ -750,3 +750,191 @@ GRANT EXECUTE ON FUNCTION public.apply_count_edit(
   uuid, uuid, text, date, boolean, timestamptz, jsonb, jsonb, jsonb, text,
   text, boolean, jsonb
 ) TO authenticated;
+
+
+-- ---------------------------------------------------------------------------
+-- 9. Correcting a delivery's time belongs in its edit transaction
+-- ---------------------------------------------------------------------------
+--
+-- `update_purchase_with_effects` (20260805) already un-lands the old lines,
+-- replaces them, re-lands the new ones and re-posts the payment as one
+-- transaction. The arrival time is now one of the things an edit changes, and
+-- it decides which deliveries an approved count's expected position includes,
+-- so writing it separately would leave a failure able to move the time without
+-- the quantities, or the other way round.
+--
+-- The body below is the 20260805 function verbatim, extracted rather than
+-- retyped, with exactly two changes: the two trailing parameters, and
+-- `effective_at` in the header UPDATE. Everything else -- the status gate, the
+-- landed/unlanded decision, the line replacement, the payment reversal and the
+-- row-count check -- is byte-identical to the deployed version.
+
+DROP FUNCTION IF EXISTS public.update_purchase_with_effects(
+  uuid, uuid, date, boolean, text, date, date, bigint, jsonb, date, uuid
+);
+
+CREATE FUNCTION public.update_purchase_with_effects(
+  p_purchase_id  uuid,
+  p_supplier_id  uuid,
+  p_purchased_on date,
+  p_is_paid      boolean,
+  p_paid_method  text,
+  p_paid_on      date,
+  p_due_date     date,
+  p_total_fils   bigint,
+  p_lines        jsonb,
+  p_edited_on    date,
+  p_actor        uuid,
+  p_set_effective_at boolean,
+  p_effective_at     timestamptz
+) RETURNS uuid
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_status   text;
+  v_landed   boolean;
+  v_line     record;
+  v_expected int;
+  v_inserted int;
+BEGIN
+  IF jsonb_typeof(p_lines) <> 'array' OR jsonb_array_length(p_lines) = 0 THEN
+    RAISE EXCEPTION 'A purchase must have at least one line';
+  END IF;
+
+  SELECT status INTO v_status
+    FROM purchases WHERE id = p_purchase_id FOR UPDATE;
+
+  IF v_status IS NULL THEN
+    RAISE EXCEPTION 'Purchase not found';
+  END IF;
+  IF v_status = 'voided' THEN
+    RAISE EXCEPTION 'Cannot edit a voided purchase';
+  END IF;
+
+  -- Only an approved purchase ever moved stock.
+  v_landed := v_status = 'approved';
+
+  -- 1. Take the old lines back out of stock.
+  IF v_landed THEN
+    FOR v_line IN
+      SELECT inventory_item_id, base_qty, line_total_fils
+        FROM purchase_items WHERE purchase_id = p_purchase_id
+    LOOP
+      PERFORM public.apply_stock_delta(
+        v_line.inventory_item_id,
+        -v_line.base_qty,
+        -v_line.line_total_fils,
+        -- Its own source type, not a negative 'purchase': the breakdown panel
+        -- ranks purchase prices, and a reversal is not a price.
+        'purchase_reverse',
+        p_purchase_id,
+        p_edited_on,
+        NULL,
+        'replaced by an edit',
+        false
+      );
+    END LOOP;
+  END IF;
+
+  -- 2. Remove any payment movement (approved-and-paid, or a worker cash
+  --    purchase). Re-posted below if the edit is still paid.
+  DELETE FROM cash_movements
+   WHERE source_type = 'purchase_payment' AND source_id = p_purchase_id;
+
+  -- 3. Replace the lines.
+  DELETE FROM purchase_items WHERE purchase_id = p_purchase_id;
+
+  INSERT INTO purchase_items (
+    purchase_id, inventory_item_id, purchase_qty, base_qty,
+    unit_cost_fils, line_total_fils, expiry_date
+  )
+  SELECT p_purchase_id,
+         (l->>'inventory_item_id')::uuid,
+         (l->>'purchase_qty')::numeric,
+         (l->>'base_qty')::numeric,
+         (l->>'unit_cost_fils')::bigint,
+         (l->>'line_total_fils')::bigint,
+         CASE WHEN NULLIF(l->>'expiry_date', '') IS NULL THEN NULL
+              ELSE (l->>'expiry_date')::date END
+    FROM jsonb_array_elements(p_lines) AS l;
+
+  -- Every line asked for must be there. If a policy silently filtered one, the
+  -- header total would describe goods the purchase no longer lists.
+  v_expected := jsonb_array_length(p_lines);
+  SELECT count(*) INTO v_inserted
+    FROM purchase_items WHERE purchase_id = p_purchase_id;
+  IF v_inserted <> v_expected THEN
+    RAISE EXCEPTION 'expected % purchase lines, found %', v_expected, v_inserted;
+  END IF;
+
+  -- 4. Header.
+  UPDATE purchases
+     SET supplier_id  = p_supplier_id,
+         purchased_on = p_purchased_on,
+         is_paid      = p_is_paid,
+         paid_method  = p_paid_method,
+         paid_on      = p_paid_on,
+         due_date     = p_due_date,
+         total_fils   = p_total_fils,
+         -- Only when the caller says so. An edit to a supplier or a price must
+         -- leave a recorded arrival time -- or a historical unknown -- exactly
+         -- as it was; an explicit NULL erases a time known to be wrong.
+         effective_at = CASE WHEN p_set_effective_at THEN p_effective_at
+                             ELSE effective_at END,
+         updated_at   = now()
+   WHERE id = p_purchase_id;
+
+  -- 5. Land the new lines.
+  IF v_landed THEN
+    FOR v_line IN
+      SELECT inventory_item_id, base_qty, line_total_fils, unit_cost_fils
+        FROM purchase_items WHERE purchase_id = p_purchase_id
+    LOOP
+      PERFORM public.apply_stock_delta(
+        v_line.inventory_item_id,
+        v_line.base_qty,
+        v_line.line_total_fils,
+        'purchase',
+        p_purchase_id,
+        p_edited_on,
+        v_line.unit_cost_fils,
+        NULL,
+        true
+      );
+    END LOOP;
+  END IF;
+
+  -- 6. Re-post the payment. Guarded in the service by assertPayable, and again
+  --    here: "paid" with nothing posted is the permanent-payable defect.
+  IF p_is_paid AND p_paid_method IS NOT NULL AND p_total_fils > 0 THEN
+    INSERT INTO cash_movements (
+      direction, reason, amount_fils, method, occurred_on,
+      affects_pl, account, source_type, source_id, created_by
+    ) VALUES (
+      'out', 'Purchase payment', p_total_fils,
+      CASE WHEN p_paid_method = 'cash' THEN 'Cash' ELSE 'Bank transfer' END,
+      COALESCE(p_paid_on, p_edited_on),
+      false,
+      CASE WHEN p_paid_method = 'cash' THEN 'register' ELSE 'bank' END,
+      'purchase_payment', p_purchase_id, p_actor
+    );
+  ELSIF p_is_paid THEN
+    RAISE EXCEPTION
+      'A paid purchase needs a payment method and a non-zero total';
+  END IF;
+
+  RETURN p_purchase_id;
+END;
+$$;
+
+COMMENT ON FUNCTION public.update_purchase_with_effects IS
+  'Edit a purchase in one transaction: un-land its old lines, drop any payment '
+  'movement, replace the lines, update the header (the recorded arrival time '
+  'included, when the caller asks for it), re-land the new lines and re-post '
+  'the payment. Whether stock moves is decided from the locked status, not '
+  'from one the caller read earlier. Runs as the caller, so RLS applies.';
+
+GRANT EXECUTE ON FUNCTION public.update_purchase_with_effects(
+  uuid, uuid, date, boolean, text, date, date, bigint, jsonb, date, uuid,
+  boolean, timestamptz
+) TO authenticated;

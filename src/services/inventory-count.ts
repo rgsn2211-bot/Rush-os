@@ -60,6 +60,7 @@ import type {
 import { savedReceiptOrderFlags } from "@/repositories/count-receipt-order";
 import { fallbackUnitCostFils } from "./inventory-costing";
 import { todayInBahrain } from "@/lib/dates";
+import { assertEffectiveAtMatches } from "@/lib/validators/effective-at";
 import { randomUUID } from "crypto";
 
 /**
@@ -96,9 +97,19 @@ export async function submitCount(
     };
   });
 
+  const effectiveOn = input.effectiveOn ?? todayInBahrain();
+  /*
+   * Re-checked here and not only in the schema: `effectiveOn` is optional on
+   * the way in and falls back to today, so the pair that actually gets stored
+   * is only knowable once that fallback has been applied. A request carrying a
+   * time but no date would otherwise skip the check entirely.
+   */
+  assertEffectiveAtMatches(input.effectiveAt, effectiveOn, "count");
+
   const count = await insertInventoryCount(db, {
     notes: input.notes,
-    effectiveOn: input.effectiveOn ?? todayInBahrain(),
+    effectiveOn,
+    effectiveAt: input.effectiveAt ?? null,
     createdBy,
   });
 
@@ -1021,6 +1032,17 @@ export async function editCount(
   const notes = input.notes !== undefined ? input.notes : count.notes;
   const effectiveOn =
     input.effectiveOn !== undefined ? input.effectiveOn : count.effectiveOn;
+
+  /*
+   * The pair as it will be stored: an edit that changes only the date must
+   * still agree with a time recorded earlier, and one that changes only the
+   * time must still agree with the stored date.
+   */
+  assertEffectiveAtMatches(
+    input.effectiveAt !== undefined ? input.effectiveAt : count.effectiveAt,
+    effectiveOn,
+    "count",
+  );
 
   const { rows, planLines } = await buildReplacementLines(db, id, input);
 

@@ -107,6 +107,18 @@ export interface Purchase {
   status: ReviewStatus;
   /** When stock landed (status became approved). Null until received. */
   receivedOn: string | null;
+  /**
+   * The moment the goods physically arrived, where someone recorded it.
+   *
+   * Distinct from every other time on this row: `purchasedOn` is the business
+   * date the cost and the stock belong to, `receivedOn` is the day stock
+   * landed, `createdAt` is when the row was typed. This one is the event
+   * itself, and it exists for exactly one job — ordering this delivery against
+   * a stock count dated the same day. Null means nobody recorded it, which is
+   * the truth for every row predating the column and must never be replaced
+   * with a convenient "now".
+   */
+  effectiveAt: string | null;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
