@@ -220,6 +220,22 @@ export interface CountApprovalOptions {
    * figures are recomputed and the approval is refused if anything moved.
    */
   fingerprint?: string;
+  /**
+   * Deliveries whose SAVED answer the owner is withdrawing, so the recorded
+   * times decide instead.
+   *
+   * A saved answer outranks the times by design — it is what the owner decided
+   * about two specific events — which is right until a real arrival time
+   * exists for that delivery, at which point the judgement it replaced is no
+   * longer the best evidence there is. This is the way back out.
+   *
+   * It is applied in BOTH directions at once: the plan is built as though the
+   * answer were already gone, so the figures follow the times, and the same
+   * transaction deletes the row. Computing the plan with the old answer and
+   * deleting afterwards would book one thing and then make a later re-run book
+   * another.
+   */
+  forgetSavedOrderFor?: readonly string[];
 }
 
 /**
@@ -306,13 +322,59 @@ function receiptOrderRows(
   options: CountApprovalOptions,
 ): ReceiptOrderRow[] {
   if (!options.saveSameDayAnswer) return [];
-  if (options.receivedAfterCount === undefined) return [];
+
+  const forgotten = new Set(options.forgetSavedOrderFor ?? []);
+  const answering = options.receivedAfterCount !== undefined;
+  // Nothing to say: no answer travelling with the request and nothing being
+  // withdrawn. Writing here would invent an answer the owner never gave.
+  if (!answering && forgotten.size === 0) return [];
 
   const answered = new Set(options.receivedAfterCount);
-  return sameDayOrder.map((r) => ({
-    purchase_id: r.purchaseId,
-    arrived_after: answered.has(r.purchaseId),
-  }));
+  const rows: ReceiptOrderRow[] = [];
+  for (const r of sameDayOrder) {
+    if (forgotten.has(r.purchaseId)) {
+      /*
+       * `null` forgets the pair. Not `false`: "I no longer claim to know" and
+       * "it arrived before the count" are different statements, and recording
+       * the second when the owner said the first would replace one judgement
+       * with another they never made.
+       */
+      rows.push({ purchase_id: r.purchaseId, arrived_after: null });
+    } else if (answering) {
+      rows.push({
+        purchase_id: r.purchaseId,
+        arrived_after: answered.has(r.purchaseId),
+      });
+    }
+  }
+  /*
+   * A withdrawal for a delivery that is no longer dated on this count's day
+   * has no entry in `sameDayOrder` to hang off — the ordering question stopped
+   * existing when the date moved. The row is still there and still claims an
+   * answer, so it is cleared too rather than left to confuse the next reader.
+   */
+  for (const id of forgotten) {
+    if (!sameDayOrder.some((r) => r.purchaseId === id)) {
+      rows.push({ purchase_id: id, arrived_after: null });
+    }
+  }
+  return rows;
+}
+
+/**
+ * The saved answers, minus the ones being withdrawn.
+ *
+ * Kept as its own function so the plan and the write cannot disagree about
+ * which answers are in force: both read from `forgetSavedOrderFor`.
+ */
+function withoutForgotten(
+  saved: ReadonlyMap<string, boolean>,
+  forget: readonly string[] | undefined,
+): ReadonlyMap<string, boolean> {
+  if (!forget || forget.length === 0) return saved;
+  const out = new Map(saved);
+  for (const id of forget) out.delete(id);
+  return out;
 }
 
 /**
@@ -347,7 +409,10 @@ async function countPositionOptions(
     excludeSourceId: count.id,
     receivedAfterCount: options.receivedAfterCount,
     countEffectiveAt: count.effectiveAt,
-    savedReceiptOrder: await savedReceiptOrderFlags(db, count.id),
+    savedReceiptOrder: withoutForgotten(
+      await savedReceiptOrderFlags(db, count.id),
+      options.forgetSavedOrderFor,
+    ),
     liveDeltaByItem,
   };
 }

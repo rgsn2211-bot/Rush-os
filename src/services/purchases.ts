@@ -777,6 +777,15 @@ export async function updatePurchase(
         return map;
       }, new Map<string, number>()),
       effectiveOn: input.purchasedOn ?? existing.purchase.purchasedOn,
+      /*
+       * Passed through so the guard can see a saved ordering answer this edit
+       * would contradict. `undefined` and `null` stay distinct all the way
+       * down: one says "the time is not part of this edit", the other says
+       * "erase it".
+       */
+      ...(input.effectiveAt !== undefined
+        ? { effectiveAt: input.effectiveAt }
+        : {}),
     },
     confirmation,
   );

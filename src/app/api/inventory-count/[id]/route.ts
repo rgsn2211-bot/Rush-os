@@ -34,16 +34,20 @@ export async function PATCH(
       await voidApprovedCount(db, id, authUser.id);
     } else if (parsed.data.action === "rerun") {
       /*
-       * The same-day question is asked again rather than remembered: it is a
-       * judgement about one delivery, and a re-run is exactly the moment a
-       * stale answer would do damage.
+       * A re-run carrying no same-day answer reads back the one already saved,
+       * so both re-run buttons book the same figures. `forgetSavedOrderFor`
+       * withdraws a saved answer in the same transaction, which is how a
+       * corrected arrival time is allowed to take over from a judgement made
+       * when nothing could settle the order.
        */
       await reconcileCount(db, id, authUser.id, {
         receivedAfterCount: parsed.data.receivedAfterCount,
+        forgetSavedOrderFor: parsed.data.forgetSavedOrderFor,
       });
     } else {
       await reviewCount(db, id, parsed.data.action, authUser.id, {
         receivedAfterCount: parsed.data.receivedAfterCount,
+        forgetSavedOrderFor: parsed.data.forgetSavedOrderFor,
         fingerprint: parsed.data.fingerprint,
       });
     }

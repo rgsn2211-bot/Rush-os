@@ -525,10 +525,15 @@ function guardPayload(guard: CountGuardInput | null) {
   };
 }
 
-/** One saved answer, in the shape the appliers store. */
+/**
+ * One saved answer, in the shape the appliers store.
+ *
+ * `null` forgets the pair rather than answering it, which is how a judgement
+ * is withdrawn once a recorded arrival time has overtaken it.
+ */
 export interface ReceiptOrderRow {
   purchase_id: string;
-  arrived_after: boolean;
+  arrived_after: boolean | null;
 }
 
 export async function applyCountApproval(

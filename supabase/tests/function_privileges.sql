@@ -177,7 +177,7 @@ BEGIN
     'save_count_receipt_order(uuid,uuid,jsonb)',
     'apply_count_plan_lines(uuid,jsonb)',
     'apply_stock_delta(uuid,numeric,bigint,text,uuid,date,numeric,text,boolean)',
-    'update_purchase_with_effects(uuid,uuid,date,boolean,text,date,date,bigint,jsonb,date,uuid)',
+    'update_purchase_with_effects(uuid,uuid,date,boolean,text,date,date,bigint,jsonb,date,uuid,boolean,timestamptz)',
     'approve_daily_closing(uuid,bigint,bigint,bigint,jsonb,uuid)'
   ] LOOP
     IF NOT has_function_privilege('authenticated', 'public.' || v_fn, 'EXECUTE')

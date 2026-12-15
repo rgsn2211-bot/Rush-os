@@ -125,3 +125,27 @@ export async function listCountsDecidedForPurchase(
   );
   return [...new Set(data.map((r) => String(r.count_id)))];
 }
+
+/**
+ * Forget the saved answer for one (count, delivery) pair.
+ *
+ * The way back out of a judgement that has been overtaken by a fact. A saved
+ * answer outranks the recorded times on purpose — it is what the owner decided
+ * about two specific events — but once a real arrival time exists for that
+ * delivery, the judgement it replaced is no longer the best evidence
+ * available. Deleting the row lets the times decide; it does not record a
+ * different answer, because "I no longer claim to know" and "it arrived
+ * before" are different statements.
+ */
+export async function forgetReceiptOrder(
+  db: SupabaseClient,
+  countId: string,
+  purchaseId: string,
+): Promise<void> {
+  const { error } = await db
+    .from("count_receipt_order")
+    .delete()
+    .eq("count_id", countId)
+    .eq("purchase_id", purchaseId);
+  if (error) throw new Error(error.message);
+}

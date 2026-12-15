@@ -472,6 +472,20 @@ BEGIN
     RETURN;
   END IF;
 
+  -- A null answer FORGETS the pair. "I no longer claim to know" is a third
+  -- statement, distinct from before and after, and it is the way back out once
+  -- a real arrival time has overtaken a judgement: delete the row and the
+  -- recorded times decide. Writing `false` instead would be a claim the owner
+  -- did not make.
+  DELETE FROM count_receipt_order
+   WHERE count_id = p_count_id
+     AND purchase_id IN (
+       SELECT (o->>'purchase_id')::uuid
+         FROM jsonb_array_elements(p_receipt_order) AS o
+        WHERE o->'arrived_after' = 'null'::jsonb
+           OR o->'arrived_after' IS NULL
+     );
+
   INSERT INTO count_receipt_order (
     count_id, purchase_id, arrived_after, decided_by, decided_at
   )
@@ -481,6 +495,7 @@ BEGIN
          p_decided_by,
          now()
     FROM jsonb_array_elements(p_receipt_order) AS o
+   WHERE o->'arrived_after' IN ('true'::jsonb, 'false'::jsonb)
   ON CONFLICT (count_id, purchase_id) DO UPDATE
     SET arrived_after = EXCLUDED.arrived_after,
         decided_by    = EXCLUDED.decided_by,
@@ -491,7 +506,9 @@ $$;
 COMMENT ON FUNCTION public.save_count_receipt_order IS
   'Upsert the owner''s delivery-ordering answers for one count. Called from '
   'inside apply_count_approval and apply_count_edit so the answers commit with '
-  'the figures they produced. An empty array is a no-op, never a clear.';
+  'the figures they produced. An empty array is a no-op, never a clear; an '
+  'element whose arrived_after is null forgets that pair, so the recorded '
+  'times decide it from then on.';
 
 REVOKE EXECUTE ON FUNCTION public.save_count_receipt_order(uuid, uuid, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.save_count_receipt_order(uuid, uuid, jsonb)

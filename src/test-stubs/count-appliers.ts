@@ -128,6 +128,15 @@ async function saveReceiptOrder(
 ): Promise<void> {
   const order = (args.p_receipt_order as Row[]) ?? [];
   for (const o of order) {
+    // A null answer forgets the pair, so the recorded times decide it.
+    if (o.arrived_after === null || o.arrived_after === undefined) {
+      await f
+        .from("count_receipt_order")
+        .delete()
+        .eq("count_id", countId)
+        .eq("purchase_id", o.purchase_id);
+      continue;
+    }
     await f.from("count_receipt_order").upsert(
       {
         count_id: countId,

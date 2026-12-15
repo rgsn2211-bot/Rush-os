@@ -115,5 +115,15 @@ export const inventoryCountReviewSchema = z.object({
    */
   action: z.enum(["approve", "reject", "void", "rerun"]),
   receivedAfterCount,
+  /**
+   * Deliveries whose SAVED ordering answer the owner is withdrawing, so the
+   * recorded times decide instead.
+   *
+   * The way back out of a judgement a fact has overtaken: the answer was saved
+   * because nothing could settle the order at the time, and it outranks the
+   * timestamps on purpose. Once a real arrival time exists, keeping it would
+   * hold the count to the older evidence.
+   */
+  forgetSavedOrderFor: z.array(z.string().uuid()).optional(),
   fingerprint: previewFingerprint,
 });
