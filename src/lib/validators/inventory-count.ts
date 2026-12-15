@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { effectiveAt, refineEffectiveAt } from "./effective-at";
 
 /**
  * The business date a count's shrinkage is reported on. Independent of when
@@ -20,11 +21,19 @@ const countLine = z.object({
  * service converts it to base units and snapshots the expected on-hand before
  * storing. Items the worker did not count are simply omitted from the array.
  */
-export const inventoryCountCreateSchema = z.object({
-  notes: z.string().trim().optional(),
-  effectiveOn: effectiveOn.optional(),
-  items: z.array(countLine).min(1, "Count at least one item"),
-});
+export const inventoryCountCreateSchema = z
+  .object({
+    notes: z.string().trim().optional(),
+    effectiveOn: effectiveOn.optional(),
+    /**
+     * When the shelves were actually counted. The worker form prefills the
+     * current Bahrain time and lets it be changed; a submission that omits it
+     * records no moment at all rather than a convenient one.
+     */
+    effectiveAt: effectiveAt.optional(),
+    items: z.array(countLine).min(1, "Count at least one item"),
+  })
+  .superRefine(refineEffectiveAt("effectiveOn", "count"));
 export type InventoryCountCreateInput = z.infer<
   typeof inventoryCountCreateSchema
 >;
@@ -35,11 +44,19 @@ export type InventoryCountCreateInput = z.infer<
  * quantity, drop a line, or add an item the worker missed. Editing an approved
  * count re-runs the reconciliation, so stock follows the corrected numbers.
  */
-export const inventoryCountEditSchema = z.object({
-  notes: z.string().trim().nullable().optional(),
-  effectiveOn: effectiveOn.optional(),
-  items: z.array(countLine).min(1, "A count needs at least one item"),
-});
+export const inventoryCountEditSchema = z
+  .object({
+    notes: z.string().trim().nullable().optional(),
+    effectiveOn: effectiveOn.optional(),
+    /**
+     * Absent leaves a recorded moment — or a historical unknown — exactly as it
+     * is. An explicit `null` erases a time the owner knows to be wrong, which
+     * is a different intention and has to be expressible.
+     */
+    effectiveAt: effectiveAt.nullable().optional(),
+    items: z.array(countLine).min(1, "A count needs at least one item"),
+  })
+  .superRefine(refineEffectiveAt("effectiveOn", "count"));
 export type InventoryCountEditInput = z.infer<typeof inventoryCountEditSchema>;
 
 /**

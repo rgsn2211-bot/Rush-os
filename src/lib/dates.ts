@@ -119,3 +119,62 @@ export function resolvePeriod(from?: string, to?: string): Period {
   const [lo, hi] = from <= to ? [from, to] : [to, from];
   return { fromInclusive: lo, toExclusive: addDays(hi, 1), toInclusive: hi };
 }
+
+/**
+ * The current Bahrain wall-clock time as `HH:MM`, for prefilling a time input.
+ *
+ * `<input type="time">` wants local wall-clock, and the browser's locale is not
+ * necessarily Bahrain's — a worker on a phone set to another zone would be
+ * offered the wrong time. Formatting through the shop's zone makes the default
+ * the shop's clock wherever the device thinks it is.
+ */
+export function nowTimeInBahrain(): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: BAHRAIN_TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date());
+}
+
+/**
+ * A Bahrain business date and wall-clock time, as the UTC instant they name.
+ *
+ * The pair the forms collect — `2026-12-12` and `20:30` — is a wall-clock
+ * reading in the shop, and it has to be stored as the instant it refers to.
+ * Doing that by string concatenation (`${date}T${time}:00Z`) would claim the
+ * shop's clock is UTC and put every recorded time three hours early, which is
+ * the same class of error as the UTC `today()` this file exists to prevent.
+ *
+ * Bahrain is UTC+3 all year with no daylight saving, so the offset is a
+ * constant rather than something to look up per date.
+ *
+ * Returns null for input that is not a date and a time, so a half-filled form
+ * records nothing rather than an invented moment.
+ */
+export function bahrainInstant(
+  date: string,
+  time: string,
+): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  if (!/^\d{2}:\d{2}(:\d{2})?$/.test(time)) return null;
+  const withSeconds = time.length === 5 ? `${time}:00` : time;
+  const ms = Date.parse(`${date}T${withSeconds}+03:00`);
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+}
+
+/**
+ * The Bahrain business date an instant falls on.
+ *
+ * The inverse of `bahrainInstant`, and what the consistency check compares
+ * against: a timestamp whose Bahrain date is not the record's business date is
+ * a contradiction, and the two must be reconciled by a person rather than one
+ * of them being quietly reinterpreted.
+ */
+export function bahrainDateOf(instant: string): string | null {
+  const ms = Date.parse(instant);
+  if (Number.isNaN(ms)) return null;
+  return new Intl.DateTimeFormat("en-CA", { timeZone: BAHRAIN_TZ }).format(
+    new Date(ms),
+  );
+}

@@ -248,3 +248,505 @@ BEGIN
   END IF;
 END;
 $$;
+
+
+-- ---------------------------------------------------------------------------
+-- 5. A pending receipt's recorded time is a guarded input too
+-- ---------------------------------------------------------------------------
+--
+-- The `pending_purchases` term above spells a receipt awaiting approval as
+-- `id:purchased_on`. A pending delivery is precisely the kind that gets counted
+-- on its own day, so its time decides whether its quantity sits inside the
+-- expected position -- and a time edited between the preview and the approval
+-- would move that with no ledger row and no stock figure changing, which is the
+-- one class of change the rest of the guard cannot see.
+--
+-- Replaced rather than added to, so there is one spelling of "which pending
+-- receipts, as at what moment" instead of two lists that can disagree.
+
+CREATE OR REPLACE FUNCTION public.check_count_guard(
+  p_item_ids uuid[],
+  p_guard    jsonb
+) RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_seq  bigint;
+  v_got  text[];
+  v_want text[];
+BEGIN
+  IF p_guard IS NULL OR p_guard = 'null'::jsonb THEN
+    RETURN;
+  END IF;
+
+  SELECT coalesce(max(seq), 0) INTO v_seq
+    FROM inventory_cost_history WHERE inventory_item_id = ANY(p_item_ids);
+  IF v_seq <> (p_guard->>'max_seq')::bigint THEN
+    RAISE EXCEPTION
+      'COUNT_PREVIEW_STALE: stock moved while this count was being approved '
+      '(ledger at %, expected %)', v_seq, p_guard->>'max_seq';
+  END IF;
+
+  -- Receipts still awaiting approval: on the shelf, not in the ledger. Their
+  -- recorded arrival time is part of the term, for the reason above.
+  SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
+    SELECT DISTINCT p.id::text || ':' || p.purchased_on::text || ':' ||
+           coalesce((extract(epoch from p.effective_at) * 1000)::bigint::text,
+                    '-') AS x
+      FROM purchase_items pi
+      JOIN purchases p ON p.id = pi.purchase_id
+     WHERE p.status = 'needs_review'
+       AND pi.inventory_item_id = ANY(p_item_ids)
+  ) s;
+  SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
+    FROM jsonb_array_elements_text(
+           coalesce(p_guard->'pending_purchases', '[]'::jsonb)) AS y;
+  IF v_got <> v_want THEN
+    RAISE EXCEPTION
+      'COUNT_PREVIEW_STALE: the receipts awaiting approval changed while this '
+      'count was being approved';
+  END IF;
+
+  -- Waste still awaiting approval: off the shelf, not in the ledger.
+  SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
+    SELECT DISTINCT w.id::text || ':' ||
+           coalesce(w.effective_on, w.occurred_at::date)::text AS x
+      FROM waste_logs w
+     WHERE w.status = 'needs_review'
+       AND w.inventory_item_id = ANY(p_item_ids)
+  ) s;
+  SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
+    FROM jsonb_array_elements_text(
+           coalesce(p_guard->'pending_waste', '[]'::jsonb)) AS y;
+  IF v_got <> v_want THEN
+    RAISE EXCEPTION
+      'COUNT_PREVIEW_STALE: the waste awaiting approval changed while this '
+      'count was being approved';
+  END IF;
+
+  -- The date AND the recorded time landed receipts are attributed to. An edit
+  -- to either re-orders a movement against the count with the shelf untouched.
+  SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
+    SELECT DISTINCT p.id::text || ':' || p.purchased_on::text || ':' ||
+           coalesce((extract(epoch from p.effective_at) * 1000)::bigint::text,
+                    '-') AS x
+      FROM inventory_cost_history h
+      JOIN purchases p ON p.id = h.source_id
+     WHERE h.inventory_item_id = ANY(p_item_ids)
+       AND h.source_type IN ('purchase', 'purchase_reverse')
+  ) s;
+  SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
+    FROM jsonb_array_elements_text(
+           coalesce(p_guard->'receipt_dates', '[]'::jsonb)) AS y;
+  IF v_got <> v_want THEN
+    RAISE EXCEPTION
+      'COUNT_PREVIEW_STALE: a receipt was re-dated or re-timed while this '
+      'count was being approved';
+  END IF;
+END;
+$$;
+
+
+-- ---------------------------------------------------------------------------
+-- 6. The count's own two ordering inputs
+-- ---------------------------------------------------------------------------
+--
+-- `check_count_guard` is keyed on ITEMS, which is right for everything that
+-- moves a shelf. Two inputs to the same arithmetic are keyed on the COUNT
+-- instead, and so have nowhere to live there:
+--
+--   * the count's own `effective_at` -- one half of every same-day comparison;
+--   * the saved answers in `count_receipt_order` -- which outrank the times.
+--
+-- Both decide whether a delivery's quantity is inside the expected position,
+-- and neither touches stock, so the preview the owner read can be invalidated
+-- by a change to either with every other guard term still matching. A second
+-- browser tab correcting a time, or clearing a saved answer, between the
+-- preview and the approval is the concrete case.
+--
+-- Separate function rather than a third parameter on check_count_guard: that
+-- one is called by name from the appliers shipped in 20260819 and its grants
+-- are keyed to its signature. A new function leaves it untouched.
+
+CREATE OR REPLACE FUNCTION public.check_count_order_guard(
+  p_count_id uuid,
+  p_guard    jsonb
+) RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_at   text;
+  v_got  text[];
+  v_want text[];
+BEGIN
+  IF p_guard IS NULL OR p_guard = 'null'::jsonb THEN
+    RETURN;
+  END IF;
+
+  -- Absent from the guard entirely: a caller that predates these terms. Checked
+  -- by `?` rather than by a NULL value, because '-' (no time recorded) is
+  -- itself a meaningful value that must be verified.
+  IF p_guard ? 'count_effective_at' THEN
+    SELECT coalesce((extract(epoch from effective_at) * 1000)::bigint::text, '-')
+      INTO v_at
+      FROM inventory_counts WHERE id = p_count_id;
+    IF v_at IS DISTINCT FROM (p_guard->>'count_effective_at') THEN
+      RAISE EXCEPTION
+        'COUNT_PREVIEW_STALE: the time this count was taken changed while it '
+        'was being approved';
+    END IF;
+  END IF;
+
+  IF p_guard ? 'receipt_order' THEN
+    SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_got FROM (
+      SELECT purchase_id::text || ':' ||
+             CASE WHEN arrived_after THEN '1' ELSE '0' END AS x
+        FROM count_receipt_order WHERE count_id = p_count_id
+    ) s;
+    SELECT coalesce(array_agg(y ORDER BY y), '{}') INTO v_want
+      FROM jsonb_array_elements_text(
+             coalesce(p_guard->'receipt_order', '[]'::jsonb)) AS y;
+    IF v_got <> v_want THEN
+      RAISE EXCEPTION
+        'COUNT_PREVIEW_STALE: a saved delivery-ordering answer for this count '
+        'changed while it was being approved';
+    END IF;
+  END IF;
+END;
+$$;
+
+COMMENT ON FUNCTION public.check_count_order_guard IS
+  'Refuse a count plan whose two COUNT-scoped ordering inputs have moved since '
+  'it was computed: the count''s own effective_at, and the saved answers in '
+  'count_receipt_order. Both change which deliveries the expected position '
+  'includes without moving any stock, so no item-keyed guard term can see them.';
+
+REVOKE EXECUTE ON FUNCTION public.check_count_order_guard(uuid, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.check_count_order_guard(uuid, jsonb)
+  TO authenticated;
+
+
+-- ---------------------------------------------------------------------------
+-- 7. Saving the ordering answers is part of the approval, not a write after it
+-- ---------------------------------------------------------------------------
+--
+-- The answers were written by the service immediately after the applier
+-- returned. Two statements, two transactions: the stock adjustment could commit
+-- and the answers then fail -- a browser closed, a token expired, a policy
+-- refusal -- leaving an approved count whose figures depend on an answer that
+-- no longer exists anywhere. The next re-run would silently fall back to the
+-- derived or default ordering and book different figures from the ones the
+-- owner approved.
+--
+-- So the answers move inside the appliers. Both gain a `p_receipt_order`
+-- parameter and write it between applying the lines and setting the status: one
+-- transaction over the shelf, the ledger, the answers and the status.
+--
+-- Each element: { purchase_id, arrived_after }. An empty array writes nothing
+-- and deletes nothing -- a path that never showed the panel must not be read as
+-- clearing answers the owner gave on a path that did.
+--
+-- The old signatures are DROPped rather than left in place: an added parameter
+-- makes a second overload, and a six-argument call would then be ambiguous
+-- between them. Dropping and recreating inside one migration transaction means
+-- there is no moment when the function is missing.
+
+-- The write itself, factored out so both appliers store answers identically and
+-- there is one place where "an empty array changes nothing" is true.
+--
+-- SECURITY INVOKER (the default), so the owner-only RLS policy on
+-- count_receipt_order applies exactly as it does to a direct write: a worker
+-- calling an applier cannot save an ordering answer through it.
+
+CREATE OR REPLACE FUNCTION public.save_count_receipt_order(
+  p_count_id      uuid,
+  p_decided_by    uuid,
+  p_receipt_order jsonb
+) RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF p_receipt_order IS NULL
+     OR jsonb_typeof(p_receipt_order) <> 'array'
+     OR jsonb_array_length(p_receipt_order) = 0 THEN
+    RETURN;
+  END IF;
+
+  INSERT INTO count_receipt_order (
+    count_id, purchase_id, arrived_after, decided_by, decided_at
+  )
+  SELECT p_count_id,
+         (o->>'purchase_id')::uuid,
+         (o->>'arrived_after')::boolean,
+         p_decided_by,
+         now()
+    FROM jsonb_array_elements(p_receipt_order) AS o
+  ON CONFLICT (count_id, purchase_id) DO UPDATE
+    SET arrived_after = EXCLUDED.arrived_after,
+        decided_by    = EXCLUDED.decided_by,
+        decided_at    = EXCLUDED.decided_at;
+END;
+$$;
+
+COMMENT ON FUNCTION public.save_count_receipt_order IS
+  'Upsert the owner''s delivery-ordering answers for one count. Called from '
+  'inside apply_count_approval and apply_count_edit so the answers commit with '
+  'the figures they produced. An empty array is a no-op, never a clear.';
+
+REVOKE EXECUTE ON FUNCTION public.save_count_receipt_order(uuid, uuid, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.save_count_receipt_order(uuid, uuid, jsonb)
+  TO authenticated;
+
+
+DROP FUNCTION IF EXISTS public.apply_count_approval(
+  uuid, uuid, jsonb, jsonb, text, text
+);
+
+CREATE FUNCTION public.apply_count_approval(
+  p_count_id      uuid,
+  p_reviewed_by   uuid,
+  p_lines         jsonb,
+  p_guard         jsonb,
+  p_expect_status text,
+  p_set_status    text,
+  p_receipt_order jsonb
+) RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_status   text;
+  v_item_ids uuid[];
+  v_applied  int;
+BEGIN
+  IF jsonb_typeof(p_lines) <> 'array' THEN
+    RAISE EXCEPTION 'The count plan must be an array';
+  END IF;
+
+  -- 1. The count, locked. Two approvals of the same count now queue here, and
+  --    the loser sees the status the winner left behind.
+  SELECT status INTO v_status
+    FROM inventory_counts WHERE id = p_count_id FOR UPDATE;
+
+  IF v_status IS NULL THEN
+    RAISE EXCEPTION 'Count not found';
+  END IF;
+  IF v_status <> p_expect_status THEN
+    RAISE EXCEPTION
+      'COUNT_NOT_PENDING: this count is %, not % — it may already have been reviewed',
+      v_status, p_expect_status;
+  END IF;
+
+  -- 2. The two count-scoped ordering inputs, checked whether or not there are
+  --    lines to apply: an empty plan still saves answers and still sets the
+  --    status, and both are wrong if the ordering moved underneath them.
+  PERFORM public.check_count_order_guard(p_count_id, p_guard);
+
+  IF jsonb_array_length(p_lines) > 0 THEN
+    SELECT array_agg(DISTINCT (l->>'inventory_item_id')::uuid)
+      INTO v_item_ids
+      FROM jsonb_array_elements(p_lines) AS l;
+
+    -- 3. Lock every item the plan touches, in id order so two counts sharing
+    --    items cannot deadlock against each other.
+    PERFORM 1 FROM inventory_items
+     WHERE id = ANY(v_item_ids) ORDER BY id FOR UPDATE;
+
+    -- 4. The guard. Anything here failing means the plan was computed against a
+    --    position that has since moved, so every figure in it is suspect and
+    --    the whole transaction is abandoned.
+    PERFORM public.check_count_guard(v_item_ids, p_guard);
+
+    -- 5. Apply the lines.
+    v_applied := public.apply_count_plan_lines(p_count_id, p_lines);
+  END IF;
+
+  -- 6. The owner's ordering answers, in the same transaction as the figures
+  --    they produced. An answer is never stored for an approval that failed.
+  PERFORM public.save_count_receipt_order(p_count_id, p_reviewed_by, p_receipt_order);
+
+  -- 7. The status, last, so a failure anywhere above leaves the count exactly
+  --    as the owner found it.
+  UPDATE inventory_counts
+     SET status      = p_set_status::review_status,
+         reviewed_by = p_reviewed_by,
+         reviewed_at = now(),
+         updated_at  = now()
+   WHERE id = p_count_id;
+END;
+$$;
+
+COMMENT ON FUNCTION public.apply_count_approval IS
+  'Apply a count reconciliation plan computed in the service, in one '
+  'transaction: the shelf, its cost-history row, each line''s value, the usage '
+  'rows, the owner''s saved delivery-ordering answers and the status. Locks the '
+  'count and every item it touches, refuses a count that is not in the expected '
+  'status (so a retry or a concurrent approval cannot adjust twice), and '
+  'refuses the whole plan if the position it was computed from has moved. An '
+  'empty plan still saves the answers and sets the status. Runs as the caller, '
+  'so RLS applies.';
+
+GRANT EXECUTE ON FUNCTION public.apply_count_approval(
+  uuid, uuid, jsonb, jsonb, text, text, jsonb
+) TO authenticated;
+
+
+-- ---------------------------------------------------------------------------
+-- 8. The same, for correcting a count
+-- ---------------------------------------------------------------------------
+--
+-- `apply_count_edit` gains the answers for the reason above, and the count's
+-- own `effective_at` because correcting the time IS an edit: the owner opens
+-- the panel, writes "I counted at 14:30", and the figures that follow from it
+-- have to be rebuilt in the same transaction as the time itself. Saving the
+-- time and re-running as two steps is the window this closes.
+--
+-- `p_set_effective_at` is not ceremony. Most edits touch the notes or a
+-- quantity and say nothing about the time, and a plain `p_effective_at`
+-- parameter could not tell "leave it as it is" from "clear it": both arrive as
+-- NULL. Overwriting a recorded moment -- or inventing one -- because an
+-- unrelated field was edited is precisely what must not happen, so the two are
+-- separate: FALSE leaves the column untouched, TRUE writes exactly what was
+-- passed, NULL included, which is how a wrong time is deliberately erased back
+-- to "never recorded".
+
+DROP FUNCTION IF EXISTS public.apply_count_edit(
+  uuid, uuid, text, date, jsonb, jsonb, jsonb, text, text, boolean
+);
+
+CREATE FUNCTION public.apply_count_edit(
+  p_count_id          uuid,
+  p_reviewed_by       uuid,
+  p_notes             text,
+  p_effective_on      date,
+  p_set_effective_at  boolean,
+  p_effective_at      timestamptz,
+  p_lines             jsonb,
+  p_plan              jsonb,
+  p_guard             jsonb,
+  p_expect_status     text,
+  p_set_status        text,
+  p_revert_first      boolean,
+  p_receipt_order     jsonb
+) RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_status   text;
+  v_item_ids uuid[];
+  v_expected int;
+  v_inserted int;
+BEGIN
+  IF jsonb_typeof(p_lines) <> 'array' OR jsonb_array_length(p_lines) = 0 THEN
+    RAISE EXCEPTION 'A count must keep at least one line';
+  END IF;
+  IF jsonb_typeof(p_plan) <> 'array' THEN
+    RAISE EXCEPTION 'The count plan must be an array';
+  END IF;
+
+  -- 1. The count, locked, so an edit and an approval cannot interleave.
+  SELECT status INTO v_status
+    FROM inventory_counts WHERE id = p_count_id FOR UPDATE;
+
+  IF v_status IS NULL THEN
+    RAISE EXCEPTION 'Count not found';
+  END IF;
+  IF v_status <> p_expect_status THEN
+    RAISE EXCEPTION
+      'COUNT_NOT_PENDING: this count is %, not % — it may already have been reviewed',
+      v_status, p_expect_status;
+  END IF;
+
+  -- 2. Lock every item either the old lines or the new ones touch, in id
+  --    order. The old lines matter because reverting moves their stock.
+  SELECT array_agg(DISTINCT id) INTO v_item_ids FROM (
+    SELECT (l->>'inventory_item_id')::uuid AS id
+      FROM jsonb_array_elements(p_lines) AS l
+    UNION
+    SELECT inventory_item_id FROM inventory_count_items
+     WHERE count_id = p_count_id
+  ) s;
+
+  PERFORM 1 FROM inventory_items
+   WHERE id = ANY(v_item_ids) ORDER BY id FOR UPDATE;
+
+  -- 3. The guard, before the revert touches anything: the plan was computed
+  --    from the ledger, the times and the saved answers as they stand now.
+  PERFORM public.check_count_guard(v_item_ids, p_guard);
+  PERFORM public.check_count_order_guard(p_count_id, p_guard);
+
+  -- 4. Take the old effect off.
+  IF p_revert_first THEN
+    PERFORM public.revert_count_stock(p_count_id);
+  END IF;
+
+  -- 5. The header. The moment the shelves were counted moves only when the
+  --    caller says so -- see p_set_effective_at above.
+  UPDATE inventory_counts
+     SET notes        = p_notes,
+         effective_on = p_effective_on,
+         effective_at = CASE WHEN p_set_effective_at THEN p_effective_at
+                             ELSE effective_at END,
+         updated_at   = now()
+   WHERE id = p_count_id;
+
+  -- 6. The lines. Replaced wholesale, ids and all, so the plan computed in the
+  --    service can address them.
+  DELETE FROM inventory_count_items WHERE count_id = p_count_id;
+
+  INSERT INTO inventory_count_items (
+    id, count_id, inventory_item_id, expected_base_qty, counted_base_qty,
+    variance_base_qty, value_fils, excluded_at, excluded_by,
+    excluded_kept_stock
+  )
+  SELECT (l->>'id')::uuid,
+         p_count_id,
+         (l->>'inventory_item_id')::uuid,
+         (l->>'expected_base_qty')::numeric,
+         (l->>'counted_base_qty')::numeric,
+         (l->>'variance_base_qty')::numeric,
+         0,
+         NULLIF(l->>'excluded_at', '')::timestamptz,
+         NULLIF(l->>'excluded_by', '')::uuid,
+         CASE WHEN NULLIF(l->>'excluded_kept_stock', '') IS NULL THEN NULL
+              ELSE (l->>'excluded_kept_stock')::boolean END
+    FROM jsonb_array_elements(p_lines) AS l;
+
+  -- Every line asked for must be there. A policy silently filtering one would
+  -- leave the count describing a shelf it no longer lists.
+  v_expected := jsonb_array_length(p_lines);
+  SELECT count(*) INTO v_inserted
+    FROM inventory_count_items WHERE count_id = p_count_id;
+  IF v_inserted <> v_expected THEN
+    RAISE EXCEPTION 'expected % count lines, found %', v_expected, v_inserted;
+  END IF;
+
+  -- 7. Put the new effect on.
+  PERFORM public.apply_count_plan_lines(p_count_id, p_plan);
+
+  -- 8. The ordering answers the new effect was computed from.
+  PERFORM public.save_count_receipt_order(p_count_id, p_reviewed_by, p_receipt_order);
+
+  -- 9. The status, last.
+  IF p_set_status IS NOT NULL THEN
+    UPDATE inventory_counts
+       SET status      = p_set_status::review_status,
+           reviewed_by = p_reviewed_by,
+           reviewed_at = now(),
+           updated_at  = now()
+     WHERE id = p_count_id;
+  END IF;
+END;
+$$;
+
+COMMENT ON FUNCTION public.apply_count_edit IS
+  'Correct a count in one transaction: revert its stock effect (for an approved '
+  'count), replace its header and lines, re-apply a plan computed in the '
+  'service against the position the revert leaves, and store the delivery- '
+  'ordering answers that plan used. A failure anywhere leaves the count, its '
+  'lines and the shelf exactly as they were. Runs as the caller, so RLS '
+  'applies.';
+
+GRANT EXECUTE ON FUNCTION public.apply_count_edit(
+  uuid, uuid, text, date, boolean, timestamptz, jsonb, jsonb, jsonb, text,
+  text, boolean, jsonb
+) TO authenticated;

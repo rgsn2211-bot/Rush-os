@@ -180,7 +180,7 @@ BEGIN
   PERFORM public.apply_count_approval(
     'a0300000-0000-4000-8000-000000000001'::uuid,
     'a0000000-0000-4000-8000-00000000000a'::uuid,
-    a0_plan(), a0_guard(), 'needs_review', 'approved');
+    a0_plan(), a0_guard(), 'needs_review', 'approved', '[]'::jsonb);
 
   SELECT stock_base_qty, stock_value_fils INTO v_qty, v_val
     FROM inventory_items
@@ -247,7 +247,7 @@ BEGIN
     PERFORM public.apply_count_approval(
       'a0300000-0000-4000-8000-000000000001'::uuid,
       'a0000000-0000-4000-8000-00000000000a'::uuid,
-      v_bad, a0_guard(), 'needs_review', 'approved');
+      v_bad, a0_guard(), 'needs_review', 'approved', '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -296,13 +296,13 @@ BEGIN
   PERFORM public.apply_count_approval(
     'a0300000-0000-4000-8000-000000000001'::uuid,
     'a0000000-0000-4000-8000-00000000000a'::uuid,
-    a0_plan(), a0_guard(), 'needs_review', 'approved');
+    a0_plan(), a0_guard(), 'needs_review', 'approved', '[]'::jsonb);
 
   BEGIN
     PERFORM public.apply_count_approval(
       'a0300000-0000-4000-8000-000000000001'::uuid,
       'a0000000-0000-4000-8000-00000000000a'::uuid,
-      a0_plan(), a0_guard(), 'needs_review', 'approved');
+      a0_plan(), a0_guard(), 'needs_review', 'approved', '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -338,7 +338,7 @@ BEGIN
     PERFORM public.apply_count_approval(
       'a0300000-0000-4000-8000-000000000001'::uuid,
       'a0000000-0000-4000-8000-00000000000a'::uuid,
-      a0_plan(), a0_guard(), 'needs_review', 'approved');
+      a0_plan(), a0_guard(), 'needs_review', 'approved', '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -366,7 +366,7 @@ BEGIN
       a0_plan(),
       jsonb_set(a0_guard(), '{max_seq}',
                 to_jsonb((a0_guard()->>'max_seq')::bigint - 1)),
-      'needs_review', 'approved');
+      'needs_review', 'approved', '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -390,7 +390,7 @@ BEGIN
       'a0000000-0000-4000-8000-00000000000a'::uuid,
       a0_plan(),
       jsonb_set(a0_guard(), '{pending_purchases}', '[]'::jsonb),
-      'needs_review', 'approved');
+      'needs_review', 'approved', '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -406,7 +406,7 @@ BEGIN
       a0_plan(),
       jsonb_set(a0_guard(), '{pending_purchases}',
         jsonb_build_array('a0200000-0000-4000-8000-000000000001:2026-11-28')),
-      'needs_review', 'approved');
+      'needs_review', 'approved', '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -446,7 +446,7 @@ BEGIN
     PERFORM public.apply_count_approval(
       'a0300000-0000-4000-8000-000000000001'::uuid,
       'a0000000-0000-4000-8000-00000000000a'::uuid,
-      a0_plan(), v_guard, 'needs_review', 'approved');
+      a0_plan(), v_guard, 'needs_review', 'approved', '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -485,7 +485,7 @@ BEGIN
       'a0000000-0000-4000-8000-00000000000a'::uuid,
       a0_plan(),
       jsonb_set(a0_guard(), '{pending_waste}', '[]'::jsonb),
-      'needs_review', 'approved');
+      'needs_review', 'approved', '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -499,7 +499,7 @@ BEGIN
   PERFORM public.apply_count_approval(
     'a0300000-0000-4000-8000-000000000001'::uuid,
     'a0000000-0000-4000-8000-00000000000a'::uuid,
-    a0_plan(), a0_guard(), 'needs_review', 'approved');
+    a0_plan(), a0_guard(), 'needs_review', 'approved', '[]'::jsonb);
   SELECT status INTO v_status FROM inventory_counts
    WHERE id = 'a0300000-0000-4000-8000-000000000001'::uuid;
   PERFORM ok(v_status = 'approved',
@@ -518,7 +518,7 @@ BEGIN
   PERFORM public.apply_count_approval(
     'a0300000-0000-4000-8000-000000000001'::uuid,
     'a0000000-0000-4000-8000-00000000000a'::uuid,
-    a0_plan(), a0_guard(), 'needs_review', 'approved');
+    a0_plan(), a0_guard(), 'needs_review', 'approved', '[]'::jsonb);
 
   -- A POS sale lands after approval: reverting must put the count back without
   -- touching the sale.
@@ -569,7 +569,7 @@ BEGIN
     PERFORM public.apply_count_approval(
       'a0300000-0000-4000-8000-000000000001'::uuid,
       'a0000000-0000-4000-8000-00000000000b'::uuid,
-      a0_plan(), NULL, 'needs_review', 'approved');
+      a0_plan(), NULL, 'needs_review', 'approved', '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -639,7 +639,7 @@ BEGIN
       'qty_before', 10000, 'value_before', 5000,
       'usage', jsonb_build_object(
         'qty_base', 1000, 'cogs_fils', 500, 'usage_class', 'shrinkage'))),
-    NULL, 'needs_review', 'approved');
+    NULL, 'needs_review', 'approved', '[]'::jsonb);
 
   -- 7a. Approved afterwards: the books land on what was counted. This is the
   --     guarantee the whole fix exists for, and it holds.
@@ -683,7 +683,7 @@ BEGIN
       'qty_before', 10000, 'value_before', 5000,
       'usage', jsonb_build_object(
         'qty_base', 1000, 'cogs_fils', 500, 'usage_class', 'shrinkage'))),
-    NULL, 'needs_review', 'approved');
+    NULL, 'needs_review', 'approved', '[]'::jsonb);
 
   UPDATE purchases SET status = 'voided'
    WHERE id = 'a0200000-0000-4000-8000-000000000001'::uuid;
@@ -711,7 +711,7 @@ BEGIN
       'qty_before', 10000, 'value_before', 5000,
       'usage', jsonb_build_object(
         'qty_base', -11000, 'cogs_fils', -5500, 'usage_class', 'overage'))),
-    NULL, 'approved', 'approved');
+    NULL, 'approved', 'approved', '[]'::jsonb);
 
   SELECT stock_base_qty INTO v_qty FROM inventory_items
    WHERE id = 'a0100000-0000-4000-8000-000000000001'::uuid;
@@ -791,7 +791,7 @@ BEGIN
   PERFORM public.apply_count_approval(
     'a0300000-0000-4000-8000-000000000001'::uuid,
     'a0000000-0000-4000-8000-00000000000a'::uuid,
-    a0_plan(), a0_guard(), 'needs_review', 'approved');
+    a0_plan(), a0_guard(), 'needs_review', 'approved', '[]'::jsonb);
 END $$;
 
 -- 8a. The correction lands on the recounted figure, through the revert.
@@ -809,9 +809,9 @@ BEGIN
   PERFORM public.apply_count_edit(
     'a0300000-0000-4000-8000-000000000001'::uuid,
     'a0000000-0000-4000-8000-00000000000a'::uuid,
-    'recounted the milk', '2026-12-01',
+    'recounted the milk', '2026-12-01', false, NULL,
     a0_edit_lines(), a0_edit_plan(), NULL,
-    'approved', 'approved', true);
+    'approved', 'approved', true, '[]'::jsonb);
 
   SELECT stock_base_qty, stock_value_fils INTO v_qty, v_val
     FROM inventory_items
@@ -880,9 +880,9 @@ BEGIN
     PERFORM public.apply_count_edit(
       'a0300000-0000-4000-8000-000000000001'::uuid,
       'a0000000-0000-4000-8000-00000000000a'::uuid,
-      'half-applied', '2026-10-01',
+      'half-applied', '2026-10-01', false, NULL,
       jsonb_build_array(a0_edit_lines() -> 0), v_bad, NULL,
-      'approved', 'approved', true);
+      'approved', 'approved', true, '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -930,10 +930,10 @@ BEGIN
     PERFORM public.apply_count_edit(
       'a0300000-0000-4000-8000-000000000001'::uuid,
       'a0000000-0000-4000-8000-00000000000a'::uuid,
-      NULL, '2026-12-01',
+      NULL, '2026-12-01', false, NULL,
       a0_edit_lines(), a0_edit_plan(), NULL,
       -- The service sends this for a count it read as still pending.
-      'needs_review', NULL, false);
+      'needs_review', NULL, false, '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;
@@ -965,9 +965,9 @@ BEGIN
     PERFORM public.apply_count_edit(
       'a0300000-0000-4000-8000-000000000001'::uuid,
       'a0000000-0000-4000-8000-00000000000a'::uuid,
-      NULL, '2026-12-01',
+      NULL, '2026-12-01', false, NULL,
       a0_edit_lines(), a0_edit_plan(), v_stale,
-      'approved', 'approved', true);
+      'approved', 'approved', true, '[]'::jsonb);
     v_err := NULL;
   EXCEPTION WHEN others THEN v_err := SQLERRM;
   END;

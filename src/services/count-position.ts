@@ -63,18 +63,51 @@ export interface ItemPosition {
  * the transaction if any has moved.
  *
  * Live stock is not here: it is guarded per line, because each line already
- * carries the position its own delta was computed against. These four are the
+ * carries the position its own delta was computed against. These six are the
  * inputs that can move WITHOUT live stock moving.
  */
+/**
+ * A moment, spelled the one way Postgres and JavaScript spell it identically.
+ *
+ * EPOCH MILLISECONDS as a decimal string. Postgres renders a timestamptz as
+ * `2026-12-01 19:00:00+00` and PostgREST hands JavaScript
+ * `2026-12-01T19:00:00+00:00`; those two never compare equal, so a guard term
+ * built from either rendering would refuse every approval involving a timed
+ * delivery. `extract(epoch ...) * 1000` and `Date.parse` agree exactly, with no
+ * zone text, separator or format for the two sides to disagree about.
+ *
+ * `-` for a moment nobody recorded, so that a record gaining its FIRST time is
+ * a change the guard notices rather than one that vanishes into a NULL.
+ */
+export function stampOf(at: string | null | undefined): string {
+  if (at == null) return "-";
+  const ms = Date.parse(at);
+  return Number.isNaN(ms) ? "-" : String(ms);
+}
+
 export interface CountGuard {
   /** Highest ledger row seen for these items — catches a movement that nets to zero. */
   maxSeq: number;
-  /** `id:date` per receipt awaiting approval: on the shelf, not in the ledger. */
+  /** `id:date:time` per receipt awaiting approval: on the shelf, not in the ledger. */
   pendingPurchases: string[];
   /** `id:date` per waste entry awaiting approval: off the shelf, not in the ledger. */
   pendingWaste: string[];
-  /** `id:date` per landed receipt — an edit to `purchased_on` re-dates a movement. */
+  /** `id:date:time` per landed receipt — editing either re-orders a movement. */
   receiptDates: string[];
+  /**
+   * The count's own moment, epoch milliseconds or `-`.
+   *
+   * One half of every same-day comparison. Correcting it in a second tab while
+   * the review page is open would change which deliveries the expected position
+   * includes, with every item-keyed term above still matching exactly.
+   */
+  countEffectiveAt: string;
+  /**
+   * The saved answers for this count: `purchaseId:1` after, `purchaseId:0` on
+   * the shelf. They outrank the recorded times, so clearing or flipping one
+   * moves the figures as surely as re-timing a delivery does.
+   */
+  receiptOrder: string[];
 }
 
 export interface CountPositions {
@@ -163,6 +196,8 @@ export async function buildCountPositions(
         pendingPurchases: [],
         pendingWaste: [],
         receiptDates: [],
+        countEffectiveAt: stampOf(options.countEffectiveAt ?? null),
+        receiptOrder: [],
       },
     };
   }
@@ -371,11 +406,21 @@ export async function buildCountPositions(
    */
   const guard: CountGuard = {
     maxSeq: history.reduce((max, h) => (h.seq > max ? h.seq : max), 0),
+    /*
+     * `id:purchased_on:effective_at`. A receipt awaiting approval is exactly
+     * the kind that gets counted on its own day, so re-timing one moves the
+     * expected position with no ledger row and no stock figure to show for it.
+     */
     pendingPurchases: [
       ...new Set(
         unlanded
           .filter((l) => wanted.has(l.inventoryItemId))
-          .map((l) => `${l.purchaseId}:${l.purchasedOn}`),
+          .map(
+            (l) =>
+              `${l.purchaseId}:${l.purchasedOn}:${stampOf(
+                receiptTimes.get(l.purchaseId) ?? null,
+              )}`,
+          ),
       ),
     ].sort(),
     pendingWaste: [
@@ -407,13 +452,25 @@ export async function buildCountPositions(
              * with a timed receipt. An integer of milliseconds is the one
              * spelling both languages produce identically.
              */
-            const at = receiptTimes.get(id);
-            const ms = at == null ? null : Date.parse(at);
-            const stamp = ms === null || Number.isNaN(ms) ? "-" : String(ms);
-            return `${id}:${receiptDates.get(id)}:${stamp}`;
+            return `${id}:${receiptDates.get(id)}:${stampOf(
+              receiptTimes.get(id) ?? null,
+            )}`;
           }),
       ),
     ].sort(),
+    countEffectiveAt: stampOf(options.countEffectiveAt ?? null),
+    /*
+     * What is saved, read back from the same map the resolver consulted — NOT
+     * the resolutions it produced. The guard's question is "has the stored
+     * answer changed since the plan was computed?", and a derived or default
+     * resolution was never stored, so including it would compare a row that
+     * does not exist against one that does and refuse every such approval.
+     */
+    receiptOrder: [
+      ...(options.savedReceiptOrder ?? new Map<string, boolean>()),
+    ]
+      .map(([id, after]) => `${id}:${after ? 1 : 0}`)
+      .sort(),
   };
 
   return {

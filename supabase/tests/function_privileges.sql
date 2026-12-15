@@ -169,10 +169,12 @@ DO $t$
 DECLARE v_fn text; v_missing text := '';
 BEGIN
   FOREACH v_fn IN ARRAY ARRAY[
-    'apply_count_approval(uuid,uuid,jsonb,jsonb,text,text)',
-    'apply_count_edit(uuid,uuid,text,date,jsonb,jsonb,jsonb,text,text,boolean)',
+    'apply_count_approval(uuid,uuid,jsonb,jsonb,text,text,jsonb)',
+    'apply_count_edit(uuid,uuid,text,date,boolean,timestamptz,jsonb,jsonb,jsonb,text,text,boolean,jsonb)',
     'revert_count_stock(uuid)',
     'check_count_guard(uuid[],jsonb)',
+    'check_count_order_guard(uuid,jsonb)',
+    'save_count_receipt_order(uuid,uuid,jsonb)',
     'apply_count_plan_lines(uuid,jsonb)',
     'apply_stock_delta(uuid,numeric,bigint,text,uuid,date,numeric,text,boolean)',
     'update_purchase_with_effects(uuid,uuid,date,boolean,text,date,date,bigint,jsonb,date,uuid)',
@@ -203,7 +205,7 @@ BEGIN
     PERFORM public.apply_count_approval(
       'e0300000-0000-4000-8000-000000000001'::uuid,
       'e0000000-0000-4000-8000-00000000000a'::uuid,
-      e0_plan(90), e0_guard(), 'needs_review', 'approved');
+      e0_plan(90), e0_guard(), 'needs_review', 'approved', '[]'::jsonb);
     EXECUTE 'reset role';
   EXCEPTION WHEN others THEN
     v_err := SQLERRM; EXECUTE 'reset role';
@@ -245,7 +247,7 @@ BEGIN
     PERFORM public.apply_count_edit(
       'e0300000-0000-4000-8000-000000000001'::uuid,
       'e0000000-0000-4000-8000-00000000000a'::uuid,
-      'corrected to 95', '2026-12-01'::date,
+      'corrected to 95', '2026-12-01'::date, false, NULL,
       e0_line_set(95),
       jsonb_build_array(jsonb_build_object(
         'line_id', 'e0400000-0000-4000-8000-000000000001',
@@ -256,7 +258,7 @@ BEGIN
         'qty_before', 100, 'value_before', 2000,
         'usage', jsonb_build_object(
           'qty_base', 5, 'cogs_fils', 100, 'usage_class', 'shrinkage'))),
-      e0_guard(), 'approved', 'approved', true);
+      e0_guard(), 'approved', 'approved', true, '[]'::jsonb);
     EXECUTE 'reset role';
   EXCEPTION WHEN others THEN
     v_err := SQLERRM; EXECUTE 'reset role';
@@ -379,7 +381,7 @@ BEGIN
     PERFORM public.apply_count_approval(
       'e0300000-0000-4000-8000-000000000001'::uuid,
       'e0000000-0000-4000-8000-00000000000b'::uuid,
-      e0_plan(90), e0_guard(), 'needs_review', 'approved');
+      e0_plan(90), e0_guard(), 'needs_review', 'approved', '[]'::jsonb);
     EXECUTE 'reset role';
   EXCEPTION WHEN others THEN
     v_err := SQLERRM; EXECUTE 'reset role';

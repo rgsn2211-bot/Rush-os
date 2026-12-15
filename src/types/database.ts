@@ -7,7 +7,7 @@
  * schema production has: the migrations under supabase/migrations await the
  * owner's approval before being applied there.
  *
- * 42 tables, 4 views, 3 enums, 44 functions.
+ * 42 tables, 4 views, 3 enums, 46 functions.
  */
 
 export type Json =
@@ -1826,12 +1826,12 @@ export interface Database {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
-      /** (p_count_id uuid, p_reviewed_by uuid, p_lines jsonb, p_guard jsonb, p_expect_status text, p_set_status text) returns void */
+      /** (p_count_id uuid, p_reviewed_by uuid, p_lines jsonb, p_guard jsonb, p_expect_status text, p_set_status text, p_receipt_order jsonb) returns void */
       apply_count_approval: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
-      /** (p_count_id uuid, p_reviewed_by uuid, p_notes text, p_effective_on date, p_lines jsonb, p_plan jsonb, p_guard jsonb, p_expect_status text, p_set_status text, p_revert_first boolean) returns void */
+      /** (p_count_id uuid, p_reviewed_by uuid, p_notes text, p_effective_on date, p_set_effective_at boolean, p_effective_at timestamp with time zone, p_lines jsonb, p_plan jsonb, p_guard jsonb, p_expect_status text, p_set_status text, p_revert_first boolean, p_receipt_order jsonb) returns void */
       apply_count_edit: {
         Args: Record<string, unknown>;
         Returns: unknown;
@@ -1853,6 +1853,11 @@ export interface Database {
       };
       /** (p_item_ids uuid[], p_guard jsonb) returns void */
       check_count_guard: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_count_id uuid, p_guard jsonb) returns void */
+      check_count_order_guard: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };
@@ -1988,6 +1993,11 @@ export interface Database {
       };
       /** (p_commit boolean, p_actor uuid DEFAULT NULL::uuid, p_channel text DEFAULT NULL::text, p_platform text DEFAULT NULL::text) returns SETOF settlement_allocation_plan */
       run_settlement_allocation_backfill: {
+        Args: Record<string, unknown>;
+        Returns: unknown;
+      };
+      /** (p_count_id uuid, p_decided_by uuid, p_receipt_order jsonb) returns void */
+      save_count_receipt_order: {
         Args: Record<string, unknown>;
         Returns: unknown;
       };

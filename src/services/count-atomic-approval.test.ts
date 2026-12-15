@@ -236,8 +236,18 @@ describe("the plan carries the inputs it was computed from", () => {
     // Both pending movements are part of the expected position, so both have
     // to be re-checked at write time — they can appear or be approved away
     // without the shelf moving at all.
-    expect(guard.pending_purchases).toEqual([`${purchase.id}:${COUNT_DAY}`]);
+    //
+    // A pending receipt carries its recorded arrival time as well, `-` here
+    // because this fixture records none: a delivery awaiting approval is
+    // exactly the kind that gets counted on its own day, so re-timing one
+    // moves the expected position with no ledger row to show for it. Waste has
+    // no such ambiguity — it is never "on the shelf after the count".
+    expect(guard.pending_purchases).toEqual([`${purchase.id}:${COUNT_DAY}:-`]);
     expect(guard.pending_waste).toEqual([`${waste.id}:${COUNT_DAY}`]);
+    // The two count-scoped terms: no time recorded on this count, and no saved
+    // answer, both stated rather than absent so a change to either is visible.
+    expect(guard.count_effective_at).toBe("-");
+    expect(guard.receipt_order).toEqual([]);
   });
 
   it("spells a landed receipt as id:date:time, matching check_count_guard", async () => {
