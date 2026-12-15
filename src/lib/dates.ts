@@ -178,3 +178,27 @@ export function bahrainDateOf(instant: string): string | null {
     new Date(ms),
   );
 }
+
+/**
+ * A stored instant as the `HH:MM` reading it had on the shop's clock, or `""`.
+ *
+ * What a time input needs to show an already-recorded moment. Blank for a
+ * record that has no moment, so the box stays empty and the form leaves the
+ * unknown alone instead of offering a fabricated `00:00` for the owner to save
+ * by accident.
+ *
+ * Read through Bahrain time because that is what was typed and what the
+ * business date is keyed on: a delivery that arrived at 01:00 renders as the
+ * previous day's 22:00 if the UTC hour is shown instead.
+ */
+export function bahrainTimeOf(instant: string | null | undefined): string {
+  if (!instant) return "";
+  const ms = Date.parse(instant);
+  if (Number.isNaN(ms)) return "";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: BAHRAIN_TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(ms));
+}

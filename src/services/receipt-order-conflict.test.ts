@@ -352,6 +352,7 @@ describe("clearing a saved answer so the times decide", () => {
 
   it("replaces an answer when the owner gives a different one", async () => {
     const { f, purchaseId, countId } = await savedAnswer();
+    expect(await listUsageBySource(db(f), "count", countId)).toHaveLength(0);
 
     // "Actually, it was already here." Sent as an empty flag list with the
     // save enabled, which is what the review page does when every toggle is off.
@@ -361,5 +362,61 @@ describe("clearing a saved answer so the times decide", () => {
     expect(saved).toHaveLength(1);
     expect(saved[0].purchaseId).toBe(purchaseId);
     expect(saved[0].arrivedAfter).toBe(false);
+
+    /*
+     * And the FIGURES follow it, which is the half that nearly shipped broken.
+     * A present answer is complete over the same-day set, so leaving an id out
+     * of it says "that one was already here" rather than saying nothing: the
+     * 12 L the delivery brought is back in the expected position and the count
+     * is short by it. Were the answer read as silence, the saved "after" would
+     * still have planned the figures while the opposite was written beside
+     * them, and the next re-run would have moved the money on its own.
+     */
+    const usage = await listUsageBySource(db(f), "count", countId);
+    expect(usage).toHaveLength(1);
+    expect(usage[0].qtyBase).toBe(12_000);
+    expect(usage[0].usageClass).toBe("shrinkage");
+  });
+
+  it("keeps a saved answer for a delivery the owner did not ask about", async () => {
+    /*
+     * The completeness above is bounded by the SAME-DAY set: a present answer
+     * settles the deliveries the panel could have shown and nothing else. A
+     * saved answer for a delivery dated some other day is not contradicted by
+     * a list that never mentioned it, because that delivery's ordering
+     * question does not arise on this count at all.
+     */
+    const { f, countId } = await savedAnswer();
+
+    const { purchase: elsewhere } = await recordWorkerPurchase(
+      db(f),
+      {
+        purchasedOn: LATER,
+        isPaid: false,
+        mode: "supplier_delivery",
+        items: [
+          { inventoryItemId: "item-milk", purchaseQty: 1, unitCostFils: 6_000 },
+        ],
+      },
+      WORKER,
+    );
+    // Seeded straight into the table: there is no repository writer, because
+    // the only legitimate writes happen inside the approval transaction.
+    await db(f)
+      .from("count_receipt_order")
+      .insert([
+        {
+          count_id: countId,
+          purchase_id: elsewhere.id,
+          arrived_after: true,
+          decided_by: OWNER,
+          decided_at: `${LATER}T09:00:00Z`,
+        },
+      ]);
+
+    await reconcileCount(db(f), countId, OWNER, { receivedAfterCount: [] });
+
+    const saved = await listSavedReceiptOrder(db(f), countId);
+    expect(saved.get(elsewhere.id)?.arrivedAfter).toBe(true);
   });
 });

@@ -154,6 +154,7 @@ export function MoneyDashboard({
         <Overview
           summary={summary}
           projection={projection}
+          payablesAgeing={payablesAgeing}
           lock={lock}
           onForm={setForm}
           onTab={setTab}
@@ -211,17 +212,32 @@ export function MoneyDashboard({
 function Overview({
   summary,
   projection,
+  payablesAgeing,
   lock,
   onForm,
   onTab,
 }: {
   summary: MoneySummary;
   projection: CashFlowProjection;
+  payablesAgeing: PayableAgeing;
   lock: PeriodLockState;
   onForm: (f: FormKind) => void;
   onTab: (t: Tab) => void;
 }) {
   const shouldHaveFils = summary.totalMoneyFils + projection.expectedIncomingFils;
+  /*
+   * Deliveries in the owed total whose cost is still a worker's estimate.
+   *
+   * Noted beside the figure rather than added to it: nobody knows what the
+   * right number is until the owner approves each one, and inventing one would
+   * be worse than saying the total is a floor.
+   */
+  const unpricedPayables = [
+    ...payablesAgeing.overdue,
+    ...payablesAgeing.dueSoon,
+    ...payablesAgeing.later,
+    ...payablesAgeing.undated,
+  ].filter((p) => !p.costConfirmed).length;
   return (
     <div>
       {/* What I have */}
@@ -264,6 +280,13 @@ function Overview({
           label="Unpaid / payables"
           value={`${formatFils(summary.payablesFils)} BHD`}
           accent="var(--color-rush-red)"
+          note={
+            unpricedPayables > 0
+              ? unpricedPayables === 1
+                ? "+ 1 delivery not yet priced"
+                : `+ ${unpricedPayables} deliveries not yet priced`
+              : undefined
+          }
         />
       </div>
 

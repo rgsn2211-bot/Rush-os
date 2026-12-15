@@ -345,19 +345,30 @@ export async function buildCountPositions(
    * and it sits above the saved decision so the preview's figures move as they
    * click, before anything is written.
    *
-   * Note what is NOT done here: an id absent from `receivedAfterCount` is not
-   * read as "the owner said before". Today's callers pass only the ids they
-   * mean to flag, so treating absence as an answer would invent one. The
-   * service records the full answer explicitly when it saves.
+   * A list that is PRESENT is a complete answer over the same-day set, not a
+   * set of additions: an id in it arrived after, an id left out of it arrived
+   * before. That is what lets the owner untick a delivery a saved answer says
+   * arrived after and watch the figures move. An ABSENT list (`undefined`) is
+   * silence — every path that never showed the panel — and answers nothing,
+   * so the saved decision, then the times, then the default still apply.
+   *
+   * The same present/absent test decides what gets WRITTEN
+   * (`receiptOrderRows`), so the figures a count is planned from and the
+   * answer recorded against it cannot disagree. Reading an id missing from a
+   * present list as silence instead would book the saved ordering and then
+   * save its opposite, and the next re-run would move the money.
    */
-  const inFlight = new Set(options.receivedAfterCount ?? []);
+  const answering = options.receivedAfterCount !== undefined;
+  const flagged = new Set(options.receivedAfterCount ?? []);
   const resolutions = resolveSameDayOrder(
     sameDayPurchaseIds,
     options.countEffectiveAt ?? null,
     receiptTimes,
     new Map([
       ...(options.savedReceiptOrder ?? new Map<string, boolean>()),
-      ...[...inFlight].map((id) => [id, true] as const),
+      ...(answering
+        ? sameDayPurchaseIds.map((id) => [id, flagged.has(id)] as const)
+        : []),
     ]),
   );
 

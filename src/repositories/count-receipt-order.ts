@@ -70,37 +70,16 @@ export async function savedReceiptOrderFlags(
   return new Map([...saved].map(([id, s]) => [id, s.arrivedAfter]));
 }
 
-/**
- * Record the owner's answer for one count.
+/*
+ * There is deliberately no writer here.
  *
- * `answers` carries a decision for EVERY same-day delivery the owner was shown,
- * including the ones they left alone — `false` is a real answer ("it was
- * already on the shelf") and is deliberately distinguishable from no row at all
- * ("nobody has been asked"). The resolver treats the two differently, and a
- * review page that could not tell them apart would present a guess as a
- * judgement.
- *
- * Upsert on the pair, so answering again overwrites rather than accumulating.
+ * The owner's answers are written by `save_count_receipt_order`, inside the
+ * same transaction as the stock adjustment they were measured with — a
+ * successful count must never be left without the answers it was planned from,
+ * and answers must never survive an approval that failed. A second writer on
+ * this side would be a way to break that by accident, so the only ways in are
+ * `apply_count_approval` and `apply_count_edit`.
  */
-export async function saveReceiptOrder(
-  db: SupabaseClient,
-  countId: string,
-  answers: ReadonlyMap<string, boolean>,
-  decidedBy: string,
-): Promise<void> {
-  if (answers.size === 0) return;
-  const rows = [...answers].map(([purchaseId, arrivedAfter]) => ({
-    count_id: countId,
-    purchase_id: purchaseId,
-    arrived_after: arrivedAfter,
-    decided_by: decidedBy,
-    decided_at: new Date().toISOString(),
-  }));
-  const { error } = await db
-    .from("count_receipt_order")
-    .upsert(rows, { onConflict: "count_id,purchase_id" });
-  if (error) throw new Error(error.message);
-}
 
 /**
  * Which counts hold a saved decision about this purchase.

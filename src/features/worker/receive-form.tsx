@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Package, Banknote, AlertTriangle, Check } from "lucide-react";
 import { firstValidationMessage } from "@/lib/validation-message";
+import { bahrainInstant, nowTimeInBahrain, todayInBahrain } from "@/lib/dates";
 
 interface ReceiveLine {
   inventoryItemId: string;
@@ -47,6 +48,21 @@ export function ReceiveForm({ inventoryItems, suppliers }: ReceiveFormProps) {
   const [done, setDone] = useState(false);
 
   const [supplierId, setSupplierId] = useState("");
+  /*
+   * When the delivery actually arrived, prefilled with the shop's own clock.
+   *
+   * It used to be `new Date().toISOString().split("T")[0]` — always today, and
+   * read off UTC, so anything entered between midnight and 03:00 Bahrain was
+   * filed under yesterday. `todayInBahrain()` exists to prevent exactly that.
+   *
+   * The time is here because a delivery and a stock count dated the same day
+   * cannot otherwise be put in order, and the owner was being asked to remember
+   * which came first weeks later. Prefilled and editable: a worker recording a
+   * delivery as it lands changes nothing, one catching up at the end of a shift
+   * types the real time.
+   */
+  const [arrivedOn, setArrivedOn] = useState(todayInBahrain());
+  const [arrivedAtTime, setArrivedAtTime] = useState(nowTimeInBahrain());
   const [lines, setLines] = useState<ReceiveLine[]>([]);
   const [showPicker, setShowPicker] = useState(false);
 
@@ -109,7 +125,10 @@ export function ReceiveForm({ inventoryItems, suppliers }: ReceiveFormProps) {
 
     const body = {
       supplierId: supplierId || undefined,
-      purchasedOn: new Date().toISOString().split("T")[0],
+      purchasedOn: arrivedOn,
+      // Null where the time box was cleared: no moment recorded beats a made-up
+      // one, and the ordering then falls back to the documented default.
+      effectiveAt: bahrainInstant(arrivedOn, arrivedAtTime) ?? undefined,
       isPaid: isCash,
       mode,
       items: lines.map((l) => ({
@@ -208,6 +227,35 @@ export function ReceiveForm({ inventoryItems, suppliers }: ReceiveFormProps) {
           </p>
         </div>
       )}
+
+      {/* When it arrived */}
+      <Card className="mb-4">
+        <CardContent>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label htmlFor="arrivedOn">Arrived on</Label>
+              <Input
+                id="arrivedOn"
+                type="date"
+                value={arrivedOn}
+                onChange={(e) => setArrivedOn(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="arrivedAtTime">Time</Label>
+              <Input
+                id="arrivedAtTime"
+                type="time"
+                value={arrivedAtTime}
+                onChange={(e) => setArrivedAtTime(e.target.value)}
+              />
+            </div>
+          </div>
+          <p className="text-ink-light mt-2 text-xs">
+            Change these if you are recording a delivery that arrived earlier.
+          </p>
+        </CardContent>
+      </Card>
 
       {/* Supplier picker */}
       {!isCash && (

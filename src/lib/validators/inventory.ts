@@ -312,6 +312,7 @@ export const purchaseReceiveSchema = z
      * moves a quantity, a value or a period.
      */
     effectiveAt: effectiveAt.optional(),
-    items: z.array(purchaseReceiveItemSchema).min(1, "Add at least one item"),  })
+    items: z.array(purchaseReceiveItemSchema).min(1, "Add at least one item"),
+  })
   .superRefine(refineEffectiveAt("receivedOn", "delivery"));
 export type PurchaseReceiveInput = z.infer<typeof purchaseReceiveSchema>;

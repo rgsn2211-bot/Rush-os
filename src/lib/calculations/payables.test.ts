@@ -13,6 +13,9 @@ function payable(over: Partial<Payable> = {}): Payable {
     recognisedOn: "2026-11-01",
     dueOn: "2026-12-10",
     method: "Bank transfer",
+    // The ageing arithmetic does not read this and must not start to: a bill
+    // whose cost is still an estimate is just as overdue as one that is not.
+    costConfirmed: true,
     ...over,
   };
 }

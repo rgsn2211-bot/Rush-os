@@ -4,7 +4,10 @@ import { useState } from "react";
 import { AlertTriangle, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatFils } from "@/lib/calculations/currency";
-import type { CountImpact } from "@/services/count-impact";
+import type {
+  CountImpact,
+  ReceiptOrderConflict,
+} from "@/services/count-impact";
 
 /**
  * The warning, the confirmation and the remedy for a change to a pending
@@ -133,6 +136,21 @@ export function CountImpactNotice({
 
   const { impact } = guard;
   const noun = impact.kind === "purchase" ? "delivery" : "waste entry";
+  const conflicts = impact.orderConflicts;
+  /*
+   * Two different things can be wrong, and a change can trip either or both.
+   *
+   * `counts` are counts whose STOCK the change puts out: they folded this
+   * pending record into what they expected to find, so moving it leaves the
+   * shelf wrong until each is re-run.
+   *
+   * `orderConflicts` are counts whose stock may be perfectly fine but whose
+   * SAVED ANSWER about this delivery no longer matches the times recorded
+   * either side of it. Nothing is automatically right or wrong there — the
+   * owner decides whether the judgement or the clock is the better evidence —
+   * so it is shown, never resolved silently.
+   */
+  const stockAffected = impact.counts.length > 0;
 
   return (
     <div className="bg-rush-amber-bg flex gap-3 rounded-xl px-4 py-3 text-left">
@@ -140,53 +158,82 @@ export function CountImpactNotice({
       <div className="min-w-0 flex-1 text-sm">
         {guard.phase === "review" ? (
           <div className="text-ink font-semibold">
-            {impact.counts.length === 1
-              ? "An approved stock count counted this " + noun
-              : `${impact.counts.length} approved stock counts counted this ${noun}`}
+            {stockAffected
+              ? impact.counts.length === 1
+                ? "An approved stock count counted this " + noun
+                : `${impact.counts.length} approved stock counts counted this ${noun}`
+              : conflicts.length === 1
+                ? "An approved count holds a saved answer about this delivery"
+                : `${conflicts.length} approved counts hold a saved answer about this delivery`}
           </div>
         ) : (
           <div className="text-ink font-semibold">
-            Stock is now wrong on{" "}
-            {impact.counts.length === 1
-              ? "one count"
-              : `${impact.counts.length} counts`}{" "}
-            — re-run each one
+            {stockAffected
+              ? `Stock is now wrong on ${
+                  impact.counts.length === 1 ? "one count" : `${impact.counts.length} counts`
+                } — re-run each one`
+              : "Review the saved delivery-order answers"}
           </div>
         )}
 
-        <p className="text-ink-2 mt-1 text-xs leading-relaxed">
-          {guard.phase === "review" ? (
-            <>
-              The {noun} was still waiting for approval when the shelf was
-              counted, so the count expected it and set stock on the assumption
-              it would land. {actionLabel} and the count&apos;s stock will be
-              wrong until the count is re-run against the corrected books.
-            </>
-          ) : (
-            <>
-              Re-running keeps every counted number and measures it again
-              against the books as they now stand. Nothing else about the count
-              changes.
-            </>
-          )}
-        </p>
+        {stockAffected && (
+          <p className="text-ink-2 mt-1 text-xs leading-relaxed">
+            {guard.phase === "review" ? (
+              <>
+                The {noun} was still waiting for approval when the shelf was
+                counted, so the count expected it and set stock on the
+                assumption it would land. {actionLabel} and the count&apos;s
+                stock will be wrong until the count is re-run against the
+                corrected books.
+              </>
+            ) : (
+              <>
+                Re-running keeps every counted number and measures it again
+                against the books as they now stand. Nothing else about the
+                count changes.
+              </>
+            )}
+          </p>
+        )}
 
-        <ul className="mt-3 space-y-2">
-          {impact.counts.map((count) => (
-            <CountRow
-              key={count.countId}
-              count={count}
-              phase={guard.phase}
-            />
-          ))}
-        </ul>
+        {stockAffected && (
+          <ul className="mt-3 space-y-2">
+            {impact.counts.map((count) => (
+              <CountRow
+                key={count.countId}
+                count={count}
+                phase={guard.phase}
+              />
+            ))}
+          </ul>
+        )}
+
+        {conflicts.length > 0 && (
+          <>
+            <p className="text-ink-2 mt-3 text-xs leading-relaxed">
+              You answered, for {conflicts.length === 1 ? "this count" : "these counts"},
+              whether this delivery was on the shelf when it was counted. That
+              answer is saved and outranks the clock, because it is a judgement
+              about two specific events — so a corrected time does not quietly
+              overturn it. {actionLabel} and the two will disagree. Open the
+              count to keep your answer, clear it so the recorded times decide,
+              or give a different one.
+            </p>
+            <ul className="mt-2 space-y-2">
+              {conflicts.map((c) => (
+                <ConflictRow key={c.countId} conflict={c} />
+              ))}
+            </ul>
+          </>
+        )}
 
         {impact.anySameDay && guard.phase === "review" && (
           <p className="text-ink-2 mt-3 text-xs leading-relaxed">
-            One line arrived on the count&apos;s own day. Stock movements carry
-            a date and not a time, so if you told the system it arrived after
-            the shelf was counted, that count already left it out and needs
-            nothing.
+            One line is dated on the count&apos;s own day. Where an arrival time
+            was recorded on both sides, the order was worked out from the two
+            times; otherwise the count treated the goods as already on the shelf
+            unless you said otherwise. A count that left this line out needs
+            nothing from you.
           </p>
         )}
 
@@ -257,6 +304,45 @@ function CountRow({
           </li>
         ))}
       </ul>
+    </li>
+  );
+}
+
+/**
+ * One count whose saved ordering answer the change would contradict.
+ *
+ * No re-run button: re-running would simply re-apply the saved answer, which is
+ * the thing in question. The owner is sent to the count, where the answer can
+ * be kept, cleared or replaced and the figures previewed before anything is
+ * booked.
+ */
+function ConflictRow({ conflict }: { conflict: ReceiptOrderConflict }) {
+  const saidAfter = conflict.savedArrivedAfter;
+  return (
+    <li className="border-line bg-card rounded-lg border px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-ink text-xs font-semibold">
+          Count of {conflict.countEffectiveOn}
+        </span>
+        <a
+          href={`/owner/inventory-count/${conflict.countId}`}
+          className="text-navy text-xs font-semibold hover:underline"
+        >
+          Open the count
+        </a>
+      </div>
+      <p className="text-ink-2 mt-1 text-xs leading-relaxed">
+        You said it arrived{" "}
+        <span className="font-semibold">
+          {saidAfter ? "after the count" : "before the count"}
+        </span>
+        .{" "}
+        {conflict.noLongerSameDay
+          ? "After this change it is no longer dated on the count's own day, so the dates settle the order on their own and the answer has nothing left to answer."
+          : `The recorded times would say it arrived ${
+              conflict.derivedArrivedAfter ? "after" : "before"
+            } — the opposite.`}
+      </p>
     </li>
   );
 }

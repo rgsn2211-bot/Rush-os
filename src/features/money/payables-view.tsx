@@ -91,8 +91,40 @@ export function PayablesView({
     },
   ];
 
+  /*
+   * Deliveries still waiting for the owner's cost check.
+   *
+   * Their price is whatever was typed at the door, and an order placed with no
+   * expected price carries zero — which adds zero to the total while the row
+   * sits in the list looking complete. Counting them here is the whole point:
+   * the figure stays exactly as it was, and stops being read as the whole
+   * story.
+   */
+  const unpriced = [
+    ...ageing.overdue,
+    ...ageing.dueSoon,
+    ...ageing.later,
+    ...ageing.undated,
+  ].filter((p) => !p.costConfirmed);
+
   return (
     <div>
+      {unpriced.length > 0 && (
+        <Card className="mb-4 border-amber-300 bg-amber-50/60 p-4">
+          <div className="text-ink text-sm font-semibold">
+            {unpriced.length === 1
+              ? "1 delivery here is not yet priced"
+              : `${unpriced.length} deliveries here are not yet priced`}
+          </div>
+          <p className="text-ink-2 mt-1 text-xs leading-relaxed">
+            The amount shown is what was entered at the door, which for an order
+            placed without an expected price is nothing at all. What you owe is
+            therefore at least these totals and possibly more — approve each
+            delivery to settle its cost.
+          </p>
+        </Card>
+      )}
+
       <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {groups.map((g) => (
           <Card key={g.bucket} className="p-4">
@@ -144,6 +176,11 @@ export function PayablesView({
                           <Badge variant={row.kind === "expense" ? "default" : "blue"}>
                             {row.kind === "expense" ? "Expense" : "Purchase"}
                           </Badge>
+                          {!row.costConfirmed && (
+                            <Badge variant="amber" className="ml-1">
+                              Not yet priced
+                            </Badge>
+                          )}
                         </td>
                         <td className="text-ink-3 px-4 py-2.5">
                           {row.dueOn ?? "—"}
@@ -154,6 +191,7 @@ export function PayablesView({
                           )}
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono font-bold">
+                          {row.costConfirmed ? "" : "≥ "}
                           {formatFils(row.totalFils)}
                         </td>
                         <td className="px-4 py-2.5 text-right">

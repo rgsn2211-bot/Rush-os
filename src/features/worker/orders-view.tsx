@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Package, Check } from "lucide-react";
+import { bahrainInstant, nowTimeInBahrain, todayInBahrain } from "@/lib/dates";
 
 export interface OrderLine {
   purchaseItemId: string;
@@ -91,6 +92,17 @@ function OrderCard({ order }: { order: OrderRow }) {
   const [expiry, setExpiry] = useState<Record<string, string>>(
     Object.fromEntries(order.lines.map((l) => [l.purchaseItemId, l.expiryDate ?? ""])),
   );
+  /*
+   * When the van actually came. Prefilled with now, because the usual case is
+   * a worker typing this at the door — but editable, because the other case is
+   * a delivery logged after the rush.
+   *
+   * The time is the whole reason the owner is no longer asked, weeks later,
+   * whether a delivery beat the stock count. It is recorded once, here, by the
+   * person who was standing there.
+   */
+  const [arrivedOn, setArrivedOn] = useState(todayInBahrain());
+  const [arrivedAtTime, setArrivedAtTime] = useState(nowTimeInBahrain());
 
   async function receive() {
     setError(null);
@@ -106,6 +118,10 @@ function OrderCard({ order }: { order: OrderRow }) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        ...(arrivedOn ? { receivedOn: arrivedOn } : {}),
+        ...(arrivedOn && arrivedAtTime
+          ? { effectiveAt: bahrainInstant(arrivedOn, arrivedAtTime) }
+          : {}),
         items: order.lines.map((l) => ({
           purchaseItemId: l.purchaseItemId,
           purchaseQty: qty[l.purchaseItemId] || 0,
@@ -160,6 +176,26 @@ function OrderCard({ order }: { order: OrderRow }) {
               Enter the quantity that actually arrived. The owner reviews and
               enters cost before stock updates.
             </p>
+            <div className="mb-3 grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-xs">Arrived on</Label>
+                <Input
+                  type="date"
+                  value={arrivedOn}
+                  onChange={(e) => setArrivedOn(e.target.value)}
+                  className="font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs">Time</Label>
+                <Input
+                  type="time"
+                  value={arrivedAtTime}
+                  onChange={(e) => setArrivedAtTime(e.target.value)}
+                  className="font-mono"
+                />
+              </div>
+            </div>
             {order.lines.map((l) => (
               <div key={l.purchaseItemId} className="border-line-2 border-t py-3 first:border-t-0">
                 <div className="mb-2 text-sm font-semibold">{l.name}</div>
