@@ -108,8 +108,13 @@ done
 # which are the deploy.
 #
 # Verified 2026-12-08 against the hosted project: 20260818.
+# Moved to 20260819 on 2026-12-15: 20260819_atomic_count_approval.sql was
+# applied to production on 2026-12-08 (all five functions verified by
+# scripts/deploy/verify-functions.sql). Leaving it at 20260818 would have
+# counted an already-live migration as part of the deploy in hand, which is
+# the exact bug the note above describes.
 SEED_BASELINE="20260726_purchase_unit_cost_precision.sql"
-LAST_APPLIED="20260818_worker_view_grants.sql"
+LAST_APPLIED="20260819_atomic_count_approval.sql"
 
 db() {
   if [ -n "$DB_URL" ]; then echo "$DB_URL"

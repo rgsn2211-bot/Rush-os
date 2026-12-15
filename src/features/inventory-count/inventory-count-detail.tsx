@@ -249,8 +249,16 @@ export function InventoryCountDetail({ count, items, preview }: Props) {
          *   box blank on one that never had one -> say nothing, so correcting
          *     a quantity leaves the unknown moment unknown.
          */
-        ...(countedAtTime && effectiveOn
-          ? { effectiveAt: bahrainInstant(effectiveOn, countedAtTime) }
+        ...(countedAtTime && (effectiveOn || count.effectiveOn)
+          ? {
+              effectiveAt: bahrainInstant(
+                // Blanking the date while leaving a time typed must not be
+                // read as clearing the time: the count keeps the date it has,
+                // so the moment is still built against that day.
+                effectiveOn || count.effectiveOn!,
+                countedAtTime,
+              ),
+            }
           : count.effectiveAt
             ? { effectiveAt: null }
             : {}),

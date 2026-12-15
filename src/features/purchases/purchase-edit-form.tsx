@@ -172,8 +172,15 @@ export function PurchaseEditForm({
        *   box blank on one that never had one -> say nothing (undefined), so
        *     an unrelated correction leaves the unknown moment unknown.
        */
-      ...(arrivedAtTime
-        ? { effectiveAt: bahrainInstant(purchasedOn, arrivedAtTime) }
+      ...(arrivedAtTime && (purchasedOn || purchase.purchasedOn)
+        ? {
+            effectiveAt: bahrainInstant(
+              // As above: an emptied date field leaves the stored date in
+              // place, so the time is built against that rather than erased.
+              purchasedOn || purchase.purchasedOn,
+              arrivedAtTime,
+            ),
+          }
         : purchase.effectiveAt
           ? { effectiveAt: null }
           : {}),

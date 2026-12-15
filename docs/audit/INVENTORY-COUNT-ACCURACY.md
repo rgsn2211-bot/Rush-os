@@ -97,15 +97,74 @@ row, no usage row — so a balanced count leaves no rows behind.
 
 ### Same-day deliveries
 
-Stock movements carry a **date, not a time**, so whether a delivery dated on the
-count's own day was on the shelf when the shelf was counted cannot be derived
-from the data — only asked. The documented default is that it **was** on the
-shelf, which is right for a shop counting at or after close.
+A delivery dated on the count's own day may or may not have been on the shelf
+when the shelf was counted. Until `20260820` a movement carried a **date and no
+time**, so the order could not be derived at all — only asked, and asked again
+on every re-run, which meant asking the owner weeks later to remember a delivery
+time. That was the defect this section now describes the fix for.
 
-The override travels per approval as `receivedAfterCount: string[]` and is
-deliberately **not stored**: the review page asks every time reconciliation runs
-(approve or edit), so a stale answer can never be silently reused. It also
-avoids a schema migration.
+**`effective_at`** (migration `20260820`) records the real moment on a delivery
+(`purchases.effective_at`) and on a count (`inventory_counts.effective_at`). It
+is **nullable with no default and was not backfilled**: NULL means *nobody
+recorded it*, which is the truth for every row that predates the migration, and
+nothing is invented. The business date — `purchased_on` / `effective_on` — stays
+the sole authority for which day a movement belongs to; `effective_at` only
+orders events **within** a day, and a save is refused when the two contradict
+(`src/lib/validators/effective-at.ts`, compared in **Bahrain** time, never UTC).
+
+The order of one (count, delivery) pair is settled by
+`resolveSameDayOrder` (`src/lib/calculations/stock-position.ts`), in this
+precedence:
+
+1. **An answer the owner saved** in `count_receipt_order` for that exact pair.
+2. **Derived** from `effective_at` on both sides, compared as instants so `Z`
+   and `+03:00` renderings of one moment tie. A tie resolves to on-the-shelf.
+3. **The documented default**: the goods were already on the shelf — right for a
+   shop counting at or after close.
+
+A saved answer outranks the clock on purpose: it is a human judgement about two
+specific events, recorded deliberately, and a judgement about a fixed pair of
+events does not rot. What *can* invalidate it is a change to either event, and
+that is what `findReceiptOrderConflicts` (`src/services/count-impact.ts`)
+detects — a corrected date or time that the saved answer now contradicts is
+refused with 409 until confirmed, and the owner can keep the answer, clear it so
+the times decide (`forgetSavedOrderFor`), or replace it.
+
+The answer travelling with a request (`receivedAfterCount`) outranks all three,
+so the preview's figures move as the owner clicks. **A present list is a
+complete answer over the same-day set** — an id in it arrived after, an id left
+out of it arrived before — and an **absent** list is silence, which answers
+nothing. The same present/absent test decides what gets written, so the figures
+a count is planned from and the answer recorded against it cannot disagree.
+
+**The answers are written inside the approval transaction**
+(`save_count_receipt_order`, called from `apply_count_approval` and
+`apply_count_edit` between applying the lines and setting the status). There is
+deliberately **no repository writer**: a successful count must never be left
+without the answers it was planned from, and an answer must never survive an
+approval that failed. `supabase/tests/count_order_atomicity.sql` asserts both
+directions on a real engine.
+
+#### Where a timestamp does NOT help
+
+- **Mid-day counts still do not reconcile.** A count taken during trading has
+  two unknown terms: that day's deliveries, and that day's sales *up to the
+  moment of counting*. Timestamps fix the first. The second is unobtainable —
+  POS **Sales By Item** is a period total per item with no timestamps of any
+  kind (`docs/pos/file-structure.md`), so the day's usage cannot be split into
+  before and after. A count at or after close has no sales term, and that is
+  the only kind that reconciles exactly. This is a procedural rule, not
+  something the software can solve, and the count form says so.
+- **The same-day set is still selected by `purchases.purchased_on`**
+  (`getPurchaseReceiptTiming` → `ReceiptDates` → `sameDayReceipts`), not by
+  `received_on`. For a delivery the worker records at the door — the common
+  case — those are the same day. For an **order placed in advance and received
+  later** they are not, so the pair is matched against the day the order was
+  placed. Recording a real arrival time makes the derivation give the right
+  answer anyway (goods that arrived on the 6th compare as after a count on the
+  4th), but the *selection* is still by the order date. Changing it would move
+  what a re-run of an existing count computes, so it is deliberately left
+  alone and noted here rather than fixed in passing.
 
 ### Preview and staleness
 
@@ -118,6 +177,29 @@ the click cannot book figures the owner never saw. The check runs before any
 write, so a refusal leaves the count untouched.
 
 Callers that pass no fingerprint (scripts, a historical re-run) are not gated.
+
+Since `20260820` the guard also covers the two **count-scoped** ordering inputs,
+which change which deliveries the expected position includes without moving any
+stock, so no item-keyed term can see them:
+
+| Guard key | What it pins |
+|---|---|
+| `count_effective_at` | The count's own recorded moment, as epoch milliseconds, or `-` for none |
+| `receipt_order` | Every saved answer for this count, as `purchase_id:0|1` |
+| `pending_purchases` | Now `id:purchased_on:epoch-millis`, so a corrected arrival time is a change |
+
+Both are checked by **key presence** (`p_guard ? 'key'`), not by a non-null
+value, because `-` is itself a meaningful reading that must be verified rather
+than skipped — and a guard from a caller that predates the terms still applies
+the rest. `check_count_order_guard` reads **without locking**, which is safe
+only because the appliers take `SELECT … FOR UPDATE` on `inventory_counts`
+first and every writer of either input must take that same lock; its SQL comment
+says so.
+
+Every cross-language comparison is spelled in **epoch milliseconds**, never as
+text: Postgres renders a `timestamptz` as `2026-12-01 19:00:00+00` while
+PostgREST hands JavaScript `2026-12-01T19:00:00+00:00`, and comparing those as
+strings would have refused every approval of a timed receipt as stale.
 
 ---
 
@@ -312,9 +394,20 @@ It is reachable twice over, on purpose:
 - from the count's own page at any time, so a browser closed half way through
   cannot leave the stock wrong with nowhere to put it right.
 
-The same-day "arrived after the count" question is asked again for a re-run
-rather than remembered — the toggles are shown on an approved count for exactly
-that, since a stale answer would do its damage precisely here.
+The same-day answer is **saved** against the count (`count_receipt_order`) and
+read back by both re-run paths, so neither has a payload to lose and both book
+identical figures. That was the point of storing it: the warning panel's re-run
+used to post `{action:"rerun"}` alone, so a count re-run from there and the same
+count re-run from its own page could produce different numbers. The toggles are
+still shown on an approved count, now seeded from the answer in force, and the
+panel says which of the three settled it.
+
+A change that contradicts a saved answer — a corrected date or time, or a
+delivery moving off the count's day — is reported in `orderConflicts` beside the
+stock impact and refused until confirmed. The conflict rows carry **no re-run
+button**, deliberately: re-running would simply re-apply the answer in question.
+The owner is sent to the count, where the answer can be kept, cleared or
+replaced and the figures previewed before anything is booked.
 
 #### The one restriction this adds
 
@@ -380,6 +473,17 @@ decision for the owner, not a change to slip into a verification pass.
 - **Partial counts are deliberate and supported.** A blank writes no line. The
   form always confirms when there are blanks, listing every skipped item, and
   offers "Continue counting" or "Confirm and submit partial count".
+- **One time box, prefilled with the shop's clock.** "Counted at" sits beside
+  "Apply losses to" on the count form, and "Arrived on" + "Time" on both receive
+  forms, each prefilled from `todayInBahrain()` / `nowTimeInBahrain()` and
+  editable. A normal submit needs no extra taps; a delivery logged after the
+  rush can say when it actually came. The pair is converted by
+  `bahrainInstant(date, time)`, which applies the `+03:00` offset — concatenating
+  a `Z` would record every event three hours early, the same class of error as
+  the UTC `today()` that `src/lib/dates.ts` exists to prevent.
+- **The count form states the end-of-day rule.** Because Sales By Item carries
+  only daily totals, it says plainly that a count reconciles exactly only
+  against end-of-day quantities. Short, factual, non-blocking.
 
 Counting is blind by **convention, not access control**: `InventoryItemOps`
 already carries `stockBaseQty` to the worker's browser, and the worker inventory
@@ -402,6 +506,39 @@ page displays on-hand. The count form simply does not show it.
   that the stock change was deliberately kept — which is what distinguishes it
   from a void, where the stock went back. Only the usage rows go, which is what
   takes it out of the reports.
+- **Correction forms do NOT prefill a time.** The owner's purchase edit and
+  count edit each take a time box initialised from what is stored, and blank
+  where nothing is. That box is opened weeks later to fix something else, and a
+  helpful default would turn "nobody wrote it down" into a fabricated fact.
+  Three intentions travel distinctly: a time typed is recorded, a cleared box on
+  a record that had one erases it (`effectiveAt: null`), and an untouched blank
+  says nothing at all (field omitted → `p_set_effective_at = false`). Emptying
+  the *date* while a time is typed does not erase the time: the stored date is
+  used instead.
+- **The review page says where each ordering answer came from** — "Saved by
+  you", "Worked out from the recorded times", "Assumed on the shelf — no times
+  recorded" — with each delivery's recorded time or "time not recorded", and a
+  "Clear saved answer" action that previews the figures the clock would give
+  before anything is booked. The three are different degrees of confidence, and
+  showing an assumption as though it were a judgement is how the owner ended up
+  being asked to remember a delivery time weeks after the fact.
+
+---
+
+## Payables and unpriced deliveries
+
+`Payable.costConfirmed` (`src/types/money.ts`) is false for a delivery still
+awaiting the owner's cost check. Its price is whatever was typed at the door,
+and an order drafted with no expected price carries **zero** — so a zero-cost
+pending delivery makes the owed total understated while the list beside it looks
+complete. The defect was never that the row is there; it is that the figure
+reads as the whole story.
+
+The fix is to **say so, not to change the arithmetic**: `getPayables` keeps the
+same `status !== "voided" && !isPaid` filter, `ageingOf` is untouched, and no
+audited figure moves by a fil. Payables marks those rows "Not yet priced",
+prefixes their amount with `≥`, and the Money tile notes "+ N deliveries not yet
+priced" beside the total.
 
 ---
 

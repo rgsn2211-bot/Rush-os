@@ -351,3 +351,123 @@ describe("correcting an approved count is one transaction", () => {
     expect(await listUsageBySource(db(f), "count", countId)).toHaveLength(1);
   });
 });
+
+/**
+ * A count's own recorded moment survives an edit that is not about it.
+ *
+ * The owner opens this form weeks later to fix a quantity. Writing `now()` into
+ * `effective_at` then would turn "nobody wrote the time down" into "counted at
+ * the moment I corrected it", and the same-day delivery question would start
+ * answering itself from a fabrication. The engine-level proof is
+ * `supabase/tests/count_order_atomicity.sql` case 7; this is the service deciding
+ * which of the three things to ask for.
+ */
+describe("a count's recorded moment across an edit", () => {
+  const AT = "2026-12-01T17:30:00.000Z"; // 20:30 in Bahrain on the count's day
+
+  async function timedCount(f: FakeDb) {
+    const count = await submitCount(
+      db(f),
+      {
+        effectiveOn: COUNT_DAY,
+        effectiveAt: AT,
+        items: [{ inventoryItemId: "item-milk", countedStockQty: 9 }],
+      },
+      WORKER,
+    );
+    await reviewCount(db(f), count.id, "approve", OWNER);
+    return count.id;
+  }
+
+  it("leaves an unrecorded moment unrecorded", async () => {
+    const f = seed();
+    const countId = await approvedCount(f, 9);
+    f.rpcCalls.length = 0;
+
+    await editCount(
+      db(f),
+      countId,
+      { items: [{ inventoryItemId: "item-milk", countedStockQty: 9.5 }] },
+      OWNER,
+    );
+
+    expect(f.rpcCalls[0].args).toMatchObject({ p_set_effective_at: false });
+    const row = f.tables.inventory_counts.find((c) => c.id === countId)!;
+    // An explicit null and an absent column say the same thing here: nobody
+    // recorded the moment, and the edit did not invent one.
+    expect(row.effective_at ?? null).toBeNull();
+  });
+
+  it("leaves a recorded one alone", async () => {
+    const f = seed();
+    const countId = await timedCount(f);
+    f.rpcCalls.length = 0;
+
+    await editCount(
+      db(f),
+      countId,
+      { items: [{ inventoryItemId: "item-milk", countedStockQty: 9.5 }] },
+      OWNER,
+    );
+
+    expect(f.rpcCalls[0].args).toMatchObject({ p_set_effective_at: false });
+    expect(
+      f.tables.inventory_counts.find((c) => c.id === countId)!.effective_at,
+    ).toBe(AT);
+  });
+
+  it("writes a corrected one, and erases a wrong one on an explicit null", async () => {
+    const f = seed();
+    const countId = await timedCount(f);
+    const corrected = "2026-12-01T11:00:00.000Z"; // 14:00 in Bahrain
+
+    await editCount(
+      db(f),
+      countId,
+      {
+        effectiveAt: corrected,
+        items: [{ inventoryItemId: "item-milk", countedStockQty: 9.5 }],
+      },
+      OWNER,
+    );
+    expect(
+      f.tables.inventory_counts.find((c) => c.id === countId)!.effective_at,
+    ).toBe(corrected);
+
+    await editCount(
+      db(f),
+      countId,
+      {
+        effectiveAt: null,
+        items: [{ inventoryItemId: "item-milk", countedStockQty: 9.5 }],
+      },
+      OWNER,
+    );
+    expect(
+      f.tables.inventory_counts.find((c) => c.id === countId)!.effective_at,
+    ).toBeNull();
+  });
+
+  it("refuses a corrected moment that lands on another day", async () => {
+    const f = seed();
+    const countId = await timedCount(f);
+    f.rpcCalls.length = 0;
+
+    await expect(
+      editCount(
+        db(f),
+        countId,
+        {
+          // 09:00 Bahrain on the 2nd — a day the count does not report on.
+          effectiveAt: "2026-12-02T06:00:00.000Z",
+          items: [{ inventoryItemId: "item-milk", countedStockQty: 9.5 }],
+        },
+        OWNER,
+      ),
+    ).rejects.toThrow(/2026-12-01/);
+
+    // And nothing was asked of the database: the service refuses the pair
+    // before it builds a plan, so the UI is not the only thing checking.
+    expect(f.rpcCalls).toHaveLength(0);
+  });
+});

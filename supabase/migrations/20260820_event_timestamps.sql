@@ -419,7 +419,15 @@ COMMENT ON FUNCTION public.check_count_order_guard IS
   'Refuse a count plan whose two COUNT-scoped ordering inputs have moved since '
   'it was computed: the count''s own effective_at, and the saved answers in '
   'count_receipt_order. Both change which deliveries the expected position '
-  'includes without moving any stock, so no item-keyed guard term can see them.';
+  'includes without moving any stock, so no item-keyed guard term can see them. '
+  'CALL IT ONLY WITH THE inventory_counts ROW ALREADY LOCKED FOR UPDATE. It '
+  'reads without locking, which is safe only because every writer of either '
+  'input -- an UPDATE of the count row, or save_count_receipt_order, reachable '
+  'only from the two appliers -- must take that same row lock first, so a '
+  'concurrent change either commits before the lock and is caught here, or '
+  'waits behind it. Called without the lock, the read is a plain READ '
+  'COMMITTED snapshot and a change committing between it and the write would '
+  'pass unseen.';
 
 REVOKE EXECUTE ON FUNCTION public.check_count_order_guard(uuid, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.check_count_order_guard(uuid, jsonb)

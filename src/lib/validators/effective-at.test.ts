@@ -18,7 +18,10 @@ import {
   inventoryCountCreateSchema,
   inventoryCountEditSchema,
 } from "./inventory-count";
-import { workerPurchaseCreateSchema } from "./inventory";
+import {
+  purchaseReceiveSchema,
+  workerPurchaseCreateSchema,
+} from "./inventory";
 
 const ITEM = "11111111-1111-4111-8111-111111111111";
 
@@ -146,6 +149,55 @@ describe("the schemas that carry it", () => {
         ...base,
         purchasedOn: "2026-12-04",
         effectiveAt: bahrainInstant("2026-12-04", "08:15"),
+      }).success,
+    ).toBe(true);
+  });
+
+  it("applies it to receiving an order, against the ARRIVAL date", () => {
+    /*
+     * The one schema where the business date is not `purchasedOn`.
+     * `purchased_on` on an order is the day it was PLACED, which can be weeks
+     * earlier; what the time has to agree with is the day the goods came.
+     * Comparing against the order date instead would refuse every ordinary
+     * receipt of an order placed in advance.
+     */
+    const base = { items: [{ purchaseItemId: ITEM, purchaseQty: 2 }] };
+
+    expect(
+      purchaseReceiveSchema.safeParse({
+        ...base,
+        receivedOn: "2026-12-04",
+        effectiveAt: bahrainInstant("2026-12-04", "08:15"),
+      }).success,
+    ).toBe(true);
+
+    expect(
+      purchaseReceiveSchema.safeParse({
+        ...base,
+        receivedOn: "2026-12-04",
+        effectiveAt: "2026-12-06T09:00:00Z",
+      }).success,
+    ).toBe(false);
+
+    // And a receipt that says neither is still a receipt: the forms prefill
+    // both, but nothing here demands them.
+    expect(purchaseReceiveSchema.safeParse(base).success).toBe(true);
+  });
+
+  it("accepts what the receive panels actually send at midnight", () => {
+    /*
+     * 00:30 in Bahrain is 21:30 UTC the PREVIOUS day. A worker logging a late
+     * delivery sends that instant with today's Bahrain date beside it, and the
+     * pair has to pass — a UTC comparison would reject the shop's own
+     * midnight.
+     */
+    const at = bahrainInstant("2026-12-04", "00:30");
+    expect(at).toBe("2026-12-03T21:30:00.000Z");
+    expect(
+      purchaseReceiveSchema.safeParse({
+        items: [{ purchaseItemId: ITEM, purchaseQty: 1 }],
+        receivedOn: "2026-12-04",
+        effectiveAt: at,
       }).success,
     ).toBe(true);
   });
